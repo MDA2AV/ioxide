@@ -47,6 +47,10 @@ public sealed unsafe partial class TcpConnection
     // like FlushArmedMs - clearing it would cost the recv path a store.
     internal long ReadParkedMs;
 
+    // Shared ring: the reactor's count of buffers handed back when it last restarted this connection's recv parked on
+    // -ENOBUFS. Left from an earlier life it is lower than anything still counted, so it does no harm.
+    internal long StarvedRestartMark;
+
     // The last sweep that found a flush in flight. Nothing stamps a flush's completion - that is
     // the send path's hottest point - so this is when the server was last seen sending.
     internal long FlushSeenMs;

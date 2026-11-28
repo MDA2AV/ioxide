@@ -71,6 +71,12 @@ public sealed unsafe partial class Reactor
 
         RunDeferredWriteShutdowns();
 
+        if (_recvStarved.Count > 0 && !_starvedRestarted)
+        {
+            RescueStarvedRecvs();
+        }
+        _starvedRestarted = false;
+
         bool starved = _recvStarved.Count > 0;
         if (starved && _incremental)
         {
