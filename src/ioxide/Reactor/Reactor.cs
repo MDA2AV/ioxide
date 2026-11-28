@@ -197,7 +197,12 @@ public sealed unsafe partial class Reactor
         }
         conn.Slot = slot;
         conn.TagGen = ++_tcpGeneration;
-        conn.Movable = _fleet.Length > 0;
+        bool movable = _fleet.Length > 0;
+        if (movable)
+        {
+            conn.PrepareMove();   // first: a connection that can move has its side object
+        }
+        conn.Movable = movable;
         conn.Stamp = (ushort)(conn.Movable ? conn.Generation : conn.TagGen);
         _slots[slot] = conn;
     }

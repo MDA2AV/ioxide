@@ -11,25 +11,33 @@ public sealed unsafe partial class TcpConnection
     // the giver, which passes it on.
     private Reactor _reactor;
 
-    // The same, or the reactor it was given to. Only the thread of the one serving it writes it (or StrandOn).
-    private Reactor _home;
+    // What only a connection that can move keeps (ConnectionMove), made the first time one of a fleet's reactors takes this
+    // object (Track) and kept for its later lives. One that can't move has this one reference for all of it, so the fields
+    // its requests touch lie as they did before connections could move.
+    private ConnectionMove? _move;
 
-    // Where it is going while it is between two reactors, sent back home included, and where it is otherwise: what a hop
-    // through its host follows once the reactor it was posted to has stopped (ConnectionHost.Hop).
-    private Reactor _destination;
+    // Its side object, made if need be with what a connection outside a move has: its reactor, at home, going nowhere.
+    private ConnectionMove Moving => _move ?? MakeMove();
 
-    internal Reactor Destination => Volatile.Read(ref _destination);
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private ConnectionMove MakeMove() => _move = new ConnectionMove { Home = _reactor, Destination = _reactor };
+
+    // Before Movable is set: a connection that can move has its side object.
+    internal void PrepareMove() => _ = Moving;
+
+    internal Reactor Destination => _move is { } move ? Volatile.Read(ref move.Destination) : _reactor;
 
     // A taker that couldn't take it sends it back: home is where it is going now, though it is still the taker's to the
     // home's own thread until home takes it again.
-    internal void HeadFor(Reactor home) => Volatile.Write(ref _destination, home);
+    internal void HeadFor(Reactor home) => Volatile.Write(ref Moving.Destination, home);
 
     // A stopped reactor that was to take it never did, and closed it: it is that one's, for every thread, so what follows
     // it there ends as what was posted to that reactor did.
     internal void StrandOn(Reactor stopped)
     {
-        Volatile.Write(ref _destination, stopped);
-        Volatile.Write(ref _home, stopped);
+        ConnectionMove move = Moving;
+        Volatile.Write(ref move.Destination, stopped);
+        Volatile.Write(ref move.Home, stopped);
         Volatile.Write(ref _reactor, stopped);
     }
 
@@ -56,7 +64,7 @@ public sealed unsafe partial class TcpConnection
 
             // In this order: a home read here that a later reactor wrote brings that reactor's own arrival with it, so
             // the read below then finds it, and not this thread's.
-            Reactor home = Volatile.Read(ref _home);
+            Reactor home = _move is { } move ? Volatile.Read(ref move.Home) : _reactor;
             Reactor serving = Volatile.Read(ref _reactor);
             return serving.OnReactorThread ? home : serving;
         }
@@ -79,13 +87,26 @@ public sealed unsafe partial class TcpConnection
     internal const int MoveWaiting    = 2;   // no recv armed: what the peer sends stays in the socket until the next one is
     internal const int MoveGiven      = 3;   // out of the giver's table, not in the taker's yet
 
-    internal int MoveState;
+    // Kept by the side object; a connection without one is in no move.
+    internal int MoveState
+    {
+        get => _move is { } move ? move.State : MoveNone;
+        set => Moving.State = value;
+    }
 
     /// <summary>Where it is going. Meaningful in a move; written with its state.</summary>
-    internal Reactor? MoveTo;
+    internal Reactor? MoveTo
+    {
+        get => _move?.To;
+        set => Moving.To = value;
+    }
 
     /// <summary>When its recv was cancelled.</summary>
-    internal long MoveSinceMs;
+    internal long MoveSinceMs
+    {
+        get => _move?.SinceMs ?? 0;
+        set => Moving.SinceMs = value;
+    }
 
     // The tags of its operations name its slot and this, which the reactor gives it with the slot (Track): a new one on
     // every reactor it comes to, where Generation stays with the life.
@@ -100,21 +121,33 @@ public sealed unsafe partial class TcpConnection
     // which the hand-back checks, as a tag from another reactor can be the same.
     internal ushort Stamp;
 
-    // What its reactor spent on it, handler included, in the tick being weighed and in the last one before that saw it.
     // What its receives took over the tick its reactor last weighed it in (TcpOptions.Rebalance), and for which look: the
     // look's number, or minus it once it was looked at for giving.
-    internal long Weight;
-    internal long WeighedTick = long.MinValue;
+    internal long Weight
+    {
+        get => _move?.Weight ?? 0;
+        set => Moving.Weight = value;
+    }
 
-    // Recv buffers handed back, against those taken out of the queue. Not atomic: two threads returning at once can lose
-    // one, and then the connection looks as if it held a buffer and stays where it is.
-    private long _returned;
+    internal long WeighedTick
+    {
+        get => _move?.WeighedTick ?? long.MinValue;
+        set => Moving.WeighedTick = value;
+    }
 
-    // After the return itself: a reactor that sees it counted has the buffer, or has it queued.
-    private void CountReturned() => Volatile.Write(ref _returned, _returned + 1);
+    // After the return itself: a reactor that sees it counted has the buffer, or has it queued. Only a connection that can
+    // move counts (Movable), which has its side object.
+    private void CountReturned()
+    {
+        ConnectionMove move = Moving;
+        Volatile.Write(ref move.Returned, move.Returned + 1);
+    }
+
+    /// <summary>Recv buffers handed back in this life, by a connection that can move; none by another.</summary>
+    internal long Returned => _move is { } move ? Volatile.Read(ref move.Returned) : 0;
 
     /// <summary>Everything received was taken, and handed back.</summary>
-    internal bool HoldsNothing => _recv.IsEmpty() && _recv.TakenCount == Volatile.Read(ref _returned);
+    internal bool HoldsNothing => _recv.IsEmpty() && _recv.TakenCount == Returned;
 
     /// <summary>A read waits, so the connection isn't closed either: its close would have ended it.</summary>
     internal bool ReadParked => Volatile.Read(ref _readWaiter) is { } waiter && waiter != Claimed && waiter != ClaimedWoken;
@@ -127,21 +160,23 @@ public sealed unsafe partial class TcpConnection
     // The giver, on its thread, as it lets go: what its thread still does for the connection goes to the taker.
     internal void LeaveFor(Reactor target)
     {
-        MoveState = MoveGiven;
+        ConnectionMove move = Moving;
+        move.State = MoveGiven;
         Slot = -1;   // which finds nothing
-        Volatile.Write(ref _destination, target);
-        Volatile.Write(ref _home, target);
+        Volatile.Write(ref move.Destination, target);
+        Volatile.Write(ref move.Home, target);
     }
 
     // The taker, on its thread, with a slot of its own given to it.
     internal void ArriveOn(Reactor reactor)
     {
-        MoveState = MoveNone;
-        MoveTo = null;
-        Weight = 0;
-        WeighedTick = long.MinValue;
-        Volatile.Write(ref _destination, reactor);
-        Volatile.Write(ref _home, reactor);
+        ConnectionMove move = Moving;
+        move.State = MoveNone;
+        move.To = null;
+        move.Weight = 0;
+        move.WeighedTick = long.MinValue;
+        Volatile.Write(ref move.Destination, reactor);
+        Volatile.Write(ref move.Home, reactor);
         Volatile.Write(ref _reactor, reactor);
     }
 
@@ -153,11 +188,47 @@ public sealed unsafe partial class TcpConnection
 
     private void ClearMove()
     {
-        MoveState = MoveNone;
-        MoveTo = null;
         Pinned = false;
-        Weight = 0;
-        WeighedTick = long.MinValue;
-        Volatile.Write(ref _returned, 0);
+        if (_move is { } move)
+        {
+            move.State = MoveNone;
+            move.To = null;
+            move.Weight = 0;
+            move.WeighedTick = long.MinValue;
+            Volatile.Write(ref move.Returned, 0);
+        }
     }
+}
+
+/// <summary>
+/// What a connection that can change reactors keeps beside it (<see cref="TcpOptions.Rebalance"/>), out of the connection
+/// object: without Rebalance a connection is laid out as it was before connections could move, so what a request touches
+/// of it lies on as few cache lines as it did. Made once per connection object, on the first reactor of a fleet to take
+/// it, and kept for its later lives.
+/// </summary>
+internal sealed class ConnectionMove
+{
+    // The same as the reactor serving it, or the reactor it was given to. Only the thread of the one serving it writes it
+    // (or StrandOn).
+    internal Reactor Home = null!;
+
+    // Where it is going while it is between two reactors, sent back home included, and where it is otherwise: what a hop
+    // through its host follows once the reactor it was posted to has stopped (ConnectionHost.Hop).
+    internal Reactor Destination = null!;
+
+    // Its follower (TcpConnection.RingHost), made the first time it is asked for: the object's lives share it.
+    internal ConnectionHost? RingHost;
+
+    // Where it is in a move (TcpConnection.MoveNone and on), where to, and since when its recv was cancelled.
+    internal int State;
+    internal Reactor? To;
+    internal long SinceMs;
+
+    // TcpConnection.Weight and WeighedTick.
+    internal long Weight;
+    internal long WeighedTick = long.MinValue;
+
+    // Recv buffers handed back, against those taken out of the queue. Not atomic: two threads returning at once can lose
+    // one, and then the connection looks as if it held a buffer and stays where it is.
+    internal long Returned;
 }

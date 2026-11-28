@@ -2,9 +2,6 @@ namespace ioxide;
 
 public sealed unsafe partial class TcpConnection
 {
-    // A fleet's connection's follower, made the first time it is asked for: the object's lives share it.
-    private ConnectionHost? _ringHost;
-
     /// <summary>
     /// This connection's reactor wherever the connection is, to keep where code would keep the reactor, for the
     /// connection's life: <c>await new ReactorSwitch(connection.RingHost)</c> gets back to it from anywhere. Without
@@ -31,12 +28,12 @@ public sealed unsafe partial class TcpConnection
     /// <c>await new ReactorSwitch(connection.RingHost)</c>: one asked for anywhere else while the connection is between
     /// two reactors can get lost.
     /// </remarks>
-    public IRingHost RingHost => Movable ? _ringHost ?? CreateRingHost() : _reactor;
+    public IRingHost RingHost => Movable ? Moving.RingHost ?? CreateRingHost() : _reactor;
 
     private ConnectionHost CreateRingHost()
     {
         var host = new ConnectionHost(this);
-        return Interlocked.CompareExchange(ref _ringHost, host, null) ?? host;
+        return Interlocked.CompareExchange(ref Moving.RingHost, host, null) ?? host;
     }
 }
 

@@ -105,8 +105,6 @@ public sealed unsafe partial class TcpConnection
     public TcpConnection(Reactor reactor, int fd, int writeSlabSize = 1024 * 16, int recvQueueEntries = 64, WriteOverflowStrategy overflow = WriteOverflowStrategy.Grow)
     {
         _reactor = reactor;
-        _home = reactor;
-        _destination = reactor;
         ClientFd = fd;
         _writeSlabSize = writeSlabSize;
         _baseSlabSize = writeSlabSize;

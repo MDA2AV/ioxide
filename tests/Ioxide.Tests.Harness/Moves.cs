@@ -23,7 +23,7 @@ public static class Moves
             began = StartMove(reactor, conn, target);
             if (began && patient)
             {
-                SinceField(conn) = long.MaxValue / 2;
+                SetSince(conn, long.MaxValue / 2);
             }
         });
         return began;
@@ -52,7 +52,7 @@ public static class Moves
     public const int None = 0, Cancelling = 1, Waiting = 2, Given = 3;
 
     /// <summary>A move at <see cref="Waiting"/> is given up by its reactor's next pass, if the connection isn't idle by then.</summary>
-    public static void GiveUp(TcpConnection conn) => OnItsReactor(conn, _ => SinceField(conn) = 0);
+    public static void GiveUp(TcpConnection conn) => OnItsReactor(conn, _ => SetSince(conn, 0));
 
     /// <summary>Runs on the connection's reactor, whichever it is by then, and waits for it.</summary>
     public static void OnItsReactor(TcpConnection conn, Action<Reactor> body)
@@ -226,13 +226,13 @@ public static class Moves
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "StartMove")]
     public static extern bool StartMove(Reactor reactor, TcpConnection conn, Reactor target);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "MoveState")]
-    private static extern ref int StateField(TcpConnection conn);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_MoveState")]
+    private static extern int MoveStateOf(TcpConnection conn);
 
-    public static int StateOf(TcpConnection conn) => Volatile.Read(ref StateField(conn));
+    public static int StateOf(TcpConnection conn) => MoveStateOf(conn);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "MoveSinceMs")]
-    private static extern ref long SinceField(TcpConnection conn);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_MoveSinceMs")]
+    private static extern void SetSince(TcpConnection conn, long value);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Slot")]
     public static extern ref int SlotOf(TcpConnection conn);

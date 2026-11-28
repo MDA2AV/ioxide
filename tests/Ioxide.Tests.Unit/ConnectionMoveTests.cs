@@ -139,7 +139,7 @@ internal static class ConnectionMoveTests
             Assert.Equal((ushort)conn.TagGen, item.Gen);
             conn.ReturnBuffer(in item);
             conn.ReturnBuffers([item.AsMemoryManager()]);
-            Assert.Equal(0L, ReturnedOf(conn));
+            Assert.Equal(0L, conn.Returned);
         });
 
         runner.Test("move: a fleet's connection carries its life in its receives, wherever it goes, and counts what it hands back", () =>
@@ -158,7 +158,7 @@ internal static class ConnectionMoveTests
             Assert.True(conn.TryGetItem(Snapshot(conn), out SpscRecvRing.Item item), "nothing was received");
             Assert.Equal((ushort)conn.Generation, item.Gen);
             conn.ReturnBuffer(in item);
-            Assert.Equal(1L, ReturnedOf(conn));
+            Assert.Equal(1L, conn.Returned);
 
             Untrack(a, conn);
             conn.LeaveFor(b);
@@ -380,9 +380,6 @@ internal static class ConnectionMoveTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "JoinFleet")]
     private static extern void JoinFleet(Reactor reactor);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_returned")]
-    private static extern ref long ReturnedOf(TcpConnection conn);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_returnQ")]
     private static extern ref Mpsc<ushort> ReturnQOf(Reactor reactor);
