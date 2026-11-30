@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using ioxide;
 using ioxide.timer;
@@ -11,9 +12,10 @@ namespace Ioxide.Tests;
 /// <summary>
 /// The two refs, the reactor's and the handler's, against a handler that lets go twice: a release in its body and another
 /// in a finally. DecRef releases once per life (#242), so the second call is harmless while the reactor still holds its
-/// ref. Once the peer has closed, though, the reactor has let go already, and the handler's first release recycles the
-/// connection there and then: the second lands on the pooled object. It must not be taken from the life after it, the
-/// next client's, whose own release would then do nothing: no FIN, and the connection never recycled (#667).
+/// ref. But the connection can be recycled between the two calls: by the handler's first release, once its peer has
+/// closed, or by the reactor's own, once the peer closes on the first release's FIN. The second call then lands on the
+/// pooled object, and must take nothing: not from the object, whose refs stay at 0, nor from the life after it, the next
+/// client's, whose own release would then do nothing: no FIN, and the connection never recycled (#667).
 /// </summary>
 internal static class TwoRefsTests
 {
@@ -24,7 +26,16 @@ internal static class TwoRefsTests
         public volatile bool Done;
         public volatile bool OffTheReactor;
         public volatile bool RecycledBetween;
+        public volatile int RefsBeforeTheSecond = int.MinValue;
+        public volatile int RefsAfterTheSecond = int.MinValue;
     }
+
+    // What the second release did to the pooled object, which the next life can't show: its accept sets the refs again.
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_refs")]
+    private static extern ref int RefsOf(TcpConnection conn);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_Generation")]
+    private static extern int GenerationOf(TcpConnection conn);
 
     public static void Register(Runner runner)
     {
@@ -37,7 +48,18 @@ internal static class TwoRefsTests
                 var lives = new ConcurrentQueue<Life>();
                 (int port, Reactor reactor) = Start(lives, ReleaseTwiceAfterThePeerClosed, incremental);
 
-                FirstLife(Connect(port), lives);
+                Life life = FirstLife(Connect(port), lives);
+                Assert.True(life.RecycledBetween, "control: the first release did not recycle the connection there and then, so this proves nothing");
+                NextLifeIsReleased(Connect(port), lives, reactor);
+            }, skip: incremental && noIncremental);
+
+            runner.Test($"refs: a handler that answers, lets go, and lets go again once its peer closed on the FIN and the reactor recycled the connection, leaves the next life its own release ({mode})", () =>
+            {
+                var lives = new ConcurrentQueue<Life>();
+                (int port, Reactor reactor) = Start(lives, AnswerReleaseAndAgainPastTheReactorsRecycle, incremental);
+
+                Life life = FirstLife(Connect(port), lives, readsTheAnswer: true);
+                Assert.True(life.RecycledBetween, "control: the reactor did not recycle the connection between the two releases, so this proves nothing");
                 NextLifeIsReleased(Connect(port), lives, reactor);
             }, skip: incremental && noIncremental);
         }
@@ -53,6 +75,16 @@ internal static class TwoRefsTests
             NextLifeIsReleased(Connect(port), lives, reactor);
         });
 
+        runner.Test("refs: a handler that lets go after its peer closed, throws, and lets go again in a finally leaves the next life its own release, and so does the fault path", () =>
+        {
+            var lives = new ConcurrentQueue<Life>();
+            (int port, Reactor reactor) = Start(lives, ReleaseThrowAndReleaseAgain, incremental: false);
+
+            Life life = FirstLife(Connect(port), lives);
+            Assert.True(life.RecycledBetween, "control: the first release did not recycle the connection there and then, so this proves nothing");
+            NextLifeIsReleased(Connect(port), lives, reactor);
+        });
+
         foreach ((string mode, Func<ServerConfig> config, bool skip) in MoveFleet.Modes())
         {
             runner.Test($"refs: a handler that lets go twice after its peer closed, on the reactor its connection moved to, leaves the next life there its own release ({mode})", () =>
@@ -61,7 +93,8 @@ internal static class TwoRefsTests
                 using var fleet = new MoveFleet(2, conn => Serve(conn, lives, ReleaseTwiceAfterThePeerClosed), config());
                 (Socket first, TcpConnection conn) = fleet.Connect();   // its handler waits in its first read
                 Moves.To(conn, fleet.B);
-                FirstLife(first, lives);
+                Life life = FirstLife(first, lives);
+                Assert.True(life.RecycledBetween, "control: the first release did not recycle the connection there and then, so this proves nothing");
 
                 (Socket second, TcpConnection again) = fleet.Connect(fleet.B);
                 Assert.True(ReferenceEquals(conn, again),
@@ -91,7 +124,9 @@ internal static class TwoRefsTests
             Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 1, RecvQueueEntries = 64, ReadTimeoutMs = 0, SendTimeoutMs = 0 },
         });
 
-        Thread.Sleep(150);   // the harness's listen probe is recycled into the pool before the first client comes
+        // The harness's listen probe is accepted and recycled into the pool before the first client comes.
+        Assert.True(SpinWait.SpinUntil(() => Moves.SlotsOn(reactor) >= 1 && Moves.LiveOn(reactor) == 0, GraceMs),
+            "the harness's listen probe was never recycled into the pool");
         return (port, reactor);
     }
 
@@ -146,17 +181,41 @@ internal static class TwoRefsTests
                 await timer.DelayAsync(5);
             }
             conn.DecRef();
+            life.RecycledBetween = !conn.IsClosed;   // Clear() opened it again
         }
         finally
         {
-            conn.DecRef();
-            life.Done = true;
+            ReleaseAgain(conn, life);
         }
     }
 
-    // The same off the reactor's thread, where a handler goes on after awaiting a task that isn't the reactor's: its first
-    // release queues the recycle, and the second is made once the reactor has run it, which Clear() shows by opening the
-    // connection again.
+    // The common shape: it answers and lets go while its peer is still there, so the peer gets a FIN and the reactor's ref
+    // keeps the connection, then awaits something else, a log write or a query, and lets go again in a finally. Meanwhile
+    // the peer closes on the FIN, and the reactor's own release recycles the connection.
+    private static async Task AnswerReleaseAndAgainPastTheReactorsRecycle(TcpConnection conn, Life life)
+    {
+        var timer = new RingTimer(Reactor.Current!);
+        int generation = GenerationOf(conn);
+        try
+        {
+            conn.Write("ok"u8);
+            await conn.FlushAsync();
+            conn.DecRef();
+            for (int waited = 0; waited < GraceMs && GenerationOf(conn) == generation; waited += 5)
+            {
+                await timer.DelayAsync(5);
+            }
+            life.RecycledBetween = GenerationOf(conn) != generation;
+        }
+        finally
+        {
+            ReleaseAgain(conn, life);
+        }
+    }
+
+    // The same as the first, off the reactor's thread, where a handler goes on after awaiting a task that isn't the
+    // reactor's: its first release queues the recycle, and the second waits for all of it. Clear() opens the connection
+    // again before it is done, so the second also waits for the end of the reactor's pass that ran it.
     private static async Task ReleaseTwiceOffTheReactor(TcpConnection conn, Life life)
     {
         try
@@ -165,14 +224,36 @@ internal static class TwoRefsTests
             {
                 await Task.Delay(5);
             }
-            life.OffTheReactor = !conn.Reactor.OnReactorThread;
+            Reactor reactor = conn.Reactor;
+            life.OffTheReactor = !reactor.OnReactorThread;
             conn.DecRef();
             life.RecycledBetween = SpinWait.SpinUntil(() => !conn.IsClosed, GraceMs);
+            Moves.On(reactor, static () => { });
         }
         finally
         {
+            ReleaseAgain(conn, life);
+        }
+    }
+
+    // #242's shape once its peer has closed: it lets go, which recycles the connection there and then, throws, and lets go
+    // again in a finally. The fault path's release follows, for a life that has ended.
+    private static async Task ReleaseThrowAndReleaseAgain(TcpConnection conn, Life life)
+    {
+        var timer = new RingTimer(Reactor.Current!);
+        try
+        {
+            while (!conn.IsClosed)
+            {
+                await timer.DelayAsync(5);
+            }
             conn.DecRef();
-            life.Done = true;
+            life.RecycledBetween = !conn.IsClosed;
+            throw new InvalidOperationException("a handler's own fault, after it let go");
+        }
+        finally
+        {
+            ReleaseAgain(conn, life);
         }
     }
 
@@ -192,23 +273,41 @@ internal static class TwoRefsTests
         }
         finally
         {
-            conn.DecRef();
-            life.Done = true;
+            ReleaseAgain(conn, life);
         }
     }
 
-    private static Life FirstLife(Socket first, ConcurrentQueue<Life> lives)
+    // The second release, which takes nothing: the refs stay as they were, the pooled object's or the life's.
+    private static void ReleaseAgain(TcpConnection conn, Life life)
+    {
+        life.RefsBeforeTheSecond = RefsOf(conn);
+        conn.DecRef();
+        life.RefsAfterTheSecond = RefsOf(conn);
+        life.Done = true;
+    }
+
+    // The first client sends '1' and leaves: at once, or once it has read the answer and the FIN of the first release.
+    private static Life FirstLife(Socket first, ConcurrentQueue<Life> lives, bool readsTheAnswer = false)
     {
         using (first)
         {
             first.Send("1"u8);
             Assert.True(SpinWait.SpinUntil(() => lives.Count == 1, GraceMs), "the first life never started");
+            if (readsTheAnswer)
+            {
+                Answered(first, "the first life");
+                Assert.True(EndedWithin(first, GraceMs), "the first life's release sent no FIN");
+            }
         }
 
         // Its peer gone, it is released twice and recycled into the pool.
         Life life = lives.ToArray()[0];
         Assert.True(SpinWait.SpinUntil(() => life.Done, GraceMs), "the first life's handler never let go");
+        Assert.True(life.RefsAfterTheSecond == life.RefsBeforeTheSecond,
+            $"the second release was not ignored: refs {life.RefsBeforeTheSecond} before it, {life.RefsAfterTheSecond} after");
         Thread.Sleep(100);
+        int pooled = RefsOf(life.Conn);
+        Assert.True(pooled == 0, $"the pooled object holds refs {pooled}, not 0");
         return life;
     }
 
@@ -217,14 +316,7 @@ internal static class TwoRefsTests
         using (second)
         {
             second.Send("2"u8);
-            var answer = new byte[2];
-            for (int got = 0; got < answer.Length;)
-            {
-                int n = second.Receive(answer, got, answer.Length - got, SocketFlags.None);
-                Assert.True(n > 0, "the next life never answered");
-                got += n;
-            }
-            Assert.Equal("ok", Encoding.ASCII.GetString(answer));
+            Answered(second, "the next life");
 
             Life[] all = lives.ToArray();
             Assert.True(all.Length == 2 && ReferenceEquals(all[0].Conn, all[1].Conn),
@@ -235,6 +327,18 @@ internal static class TwoRefsTests
 
         Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(reactor) == 0, GraceMs),
             $"the next life was never recycled once its peer closed: {Moves.LiveOn(reactor)} connection(s) still live");
+    }
+
+    private static void Answered(Socket client, string who)
+    {
+        var answer = new byte[2];
+        for (int got = 0; got < answer.Length;)
+        {
+            int n = client.Receive(answer, got, answer.Length - got, SocketFlags.None);
+            Assert.True(n > 0, $"{who} never answered");
+            got += n;
+        }
+        Assert.Equal("ok", Encoding.ASCII.GetString(answer));
     }
 
     private static int FirstByte(TcpConnection conn, RecvSnapshot snapshot)
