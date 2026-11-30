@@ -321,7 +321,10 @@ public sealed partial class Nghttp3Connection
 
         _writers.Remove(streamId);
         writer.Release();
-        QueueResponse(streamId, new Nghttp3Response { Status = 500 });
+        if (!request.Refused)   // a refused request's stream is reset: nobody is there for the 500
+        {
+            QueueResponse(streamId, new Nghttp3Response { Status = 500 });
+        }
     }
 
     /// <summary>

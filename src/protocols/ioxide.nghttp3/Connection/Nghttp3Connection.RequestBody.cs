@@ -36,8 +36,8 @@ public sealed partial class Nghttp3Connection
     // Once the response is handed over: STOP_SENDING with H3_NO_ERROR stops the upload and leaves the client the response (RFC 9114 4.1).
     private void StopReadingIfAnsweredEarly(Nghttp3Request request)
     {
-        // A reset or the stream's close (Detached) already ended its read side.
-        if (!request.AnsweredEarly || request.Detached || _nghttp3Handle == 0 || _protocolFailed)
+        // A reset (ours, for a request refused as malformed) or the stream's close (Detached) already ended its read side.
+        if (!request.AnsweredEarly || request.Detached || request.Refused || _nghttp3Handle == 0 || _protocolFailed)
         {
             return;
         }

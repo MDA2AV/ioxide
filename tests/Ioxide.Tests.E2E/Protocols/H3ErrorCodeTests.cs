@@ -331,10 +331,10 @@ internal static class H3ErrorCodeTests
 
     private static void RegisterNghttp3(Runner runner)
     {
-        runner.Test("h3/codes: nghttp3 - a malformed request stream ends the connection handler", () =>
+        runner.Test("h3/codes: nghttp3 - a request stream carrying SETTINGS ends the connection handler", () =>
         {
-            // The premise for the Pending below: nghttp3 does reject SETTINGS on a request stream
-            // (ih3_read_stream goes negative, _protocolFailed trips, the run loop exits).
+            // nghttp3 rejects SETTINGS on a request stream (ih3_read_stream goes negative, _protocolFailed
+            // trips, the run loop exits): a frame error, fatal, unlike a malformed request (Nghttp3FieldValidityTests).
             var quic = new RecordingQuic();
             Assert.True(quic.EnqueueStreamData(0, SettingsOnRequestStream, false), "the recv ring rejected the item");
 
@@ -466,7 +466,7 @@ internal static class H3ErrorCodeTests
 
     /// <summary>
     /// A <see cref="QuicConnection"/> that records what the h3 layer asks of its transport -
-    /// SendStream payloads, stream resets, flow-control credit and, above all, the application error code passed to Close. The read
+    /// SendStream payloads, stream resets and STOP_SENDINGs, flow-control credit and, above all, the application error code passed to Close. The read
     /// surface (EnqueueStreamData / MarkClosed / ReadAsync) is the real base implementation, so
     /// the run loop under test is the production one; only the engine underneath is absent.
     /// </summary>
@@ -475,9 +475,20 @@ internal static class H3ErrorCodeTests
         public readonly List<(long StreamId, byte[] Bytes, bool Fin)> Sent = [];
         public readonly List<(long StreamId, ulong Code)> Resets = [];
         public readonly List<(long StreamId, long Bytes)> Credits = [];
+        public readonly List<(long StreamId, ulong Code)> StopReadings = [];
         public ulong? ClosedWith;
         public int CloseCalls;
         private long _nextUni = 3;   // server-initiated uni ids: 3, 7, 11, ...
+
+        /// <summary>
+        /// Request-stream bytes after which <see cref="CanQueueSend"/> reports the send high-water, as the
+        /// engine does once its retention is full: the h3 layer leaves the rest queued until
+        /// OnSendCapacityAvailable. Never, unless a test lowers it.
+        /// </summary>
+        public long SendHighWater = long.MaxValue;
+        private long _requestBytesSent;
+
+        public override bool CanQueueSend => _requestBytesSent < SendHighWater;
 
         public RecordingQuic(string? alpn = "h3")
         {
@@ -490,13 +501,22 @@ internal static class H3ErrorCodeTests
         public override void OnEvicted(QuicEvictReason reason) { }
 
         public override void SendStream(long streamId, ReadOnlySpan<byte> data, bool fin)
-            => Sent.Add((streamId, data.ToArray(), fin));
+        {
+            Sent.Add((streamId, data.ToArray(), fin));
+            if ((streamId & 0x3) == 0)
+            {
+                _requestBytesSent += data.Length;
+            }
+        }
 
         public override void ResetStream(long streamId, ulong applicationErrorCode)
             => Resets.Add((streamId, applicationErrorCode));
 
         public override void ConsumeStreamData(long streamId, long bytes)
             => Credits.Add((streamId, bytes));
+
+        public override void StopReading(long streamId, ulong applicationErrorCode)
+            => StopReadings.Add((streamId, applicationErrorCode));
 
         public override long OpenUniStream()
         {

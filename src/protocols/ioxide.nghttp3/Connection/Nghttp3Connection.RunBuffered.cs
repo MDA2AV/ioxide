@@ -127,7 +127,8 @@ public sealed partial class Nghttp3Connection
     }
 
     // Continuation for a handler that awaited (body chunks, a db call): resumes inline on the
-    // reactor; submit + pump unless the connection died underneath it.
+    // reactor; submit + pump unless the connection died underneath it, or the request was refused
+    // as malformed while it ran (its stream is reset, and nghttp3 would still send the answer).
     private async Task CompleteBufferedAsync(ValueTask<Nghttp3Response> pending, Nghttp3Request request)
     {
         Nghttp3Response response;
@@ -146,7 +147,7 @@ public sealed partial class Nghttp3Connection
         request.HandlerDone = true;
         RetireBody(request);
 
-        if (_nghttp3Handle != 0 && !_protocolFailed)
+        if (_nghttp3Handle != 0 && !_protocolFailed && !request.Refused)
         {
             QueueAnswer(request, response);
             PumpEgress();

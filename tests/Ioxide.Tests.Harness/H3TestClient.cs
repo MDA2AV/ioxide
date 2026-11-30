@@ -28,6 +28,12 @@ public sealed unsafe class H3TestClient : IDisposable
     /// <summary>The last request's response header lines, pseudo-headers left out, as they arrived.</summary>
     public IReadOnlyList<(string Name, string Value)> ResponseHeaders => _headers;
 
+    // RESET_STREAM codes from the server, by stream: how a request it refuses ends, with no response.
+    private readonly Dictionary<long, ulong> _resets = [];
+
+    /// <summary>The code the server reset the last request's stream with, or null when it did not reset it.</summary>
+    public ulong? ResetCode => _requestSid >= 0 && _resets.TryGetValue(_requestSid, out ulong code) ? code : null;
+
     private static ulong NowNs() => (ulong)(System.Diagnostics.Stopwatch.GetTimestamp() *
                                             (1_000_000_000.0 / System.Diagnostics.Stopwatch.Frequency));
 
@@ -78,6 +84,7 @@ public sealed unsafe class H3TestClient : IDisposable
         {
             StructSize = (nuint)sizeof(IqCallbacks),
             OnStreamData = &OnQuicStreamData,
+            OnStreamReset = &OnQuicStreamReset,
         };
         _clientEngine = _certPath is null
             ? iq_client_engine_new_mtls(Alpn, null, null, quicCbs)
@@ -541,6 +548,18 @@ public sealed unsafe class H3TestClient : IDisposable
         if (rv < 0)
         {
             self._done = true;   // surfaces as a failed assert on status/body
+        }
+    }
+
+    // The server reset a stream. For the request in hand that is its end: nothing more will come.
+    [UnmanagedCallersOnly]
+    private static void OnQuicStreamReset(void* user, long streamId, ulong appErrorCode)
+    {
+        H3TestClient self = From(user);
+        self._resets[streamId] = appErrorCode;
+        if (streamId == self._requestSid)
+        {
+            self._done = true;
         }
     }
 

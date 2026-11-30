@@ -25,6 +25,11 @@ public sealed record Nghttp3Options
     /// 0 with a nonzero capacity means peers may insert but never send a blocked reference;
     /// 100 is a conventional value when the table is on.
     /// </summary>
+    /// <remarks>
+    /// Above 0, a malformed request whose fields waited on the peer's encoder stream still closes the
+    /// connection with H3_MESSAGE_ERROR: nghttp3 reports it while it reads the encoder stream, without
+    /// saying which request it was. At 0 no request waits, so every malformed one resets its own stream.
+    /// </remarks>
     public long QpackBlockedStreams { get; init; }
 
     /// <summary>

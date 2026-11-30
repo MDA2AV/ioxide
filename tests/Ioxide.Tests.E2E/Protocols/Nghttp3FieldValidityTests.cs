@@ -16,7 +16,10 @@ namespace Ioxide.Tests;
 /// Most are driven through <see cref="H3ErrorCodeTests"/>'s recording transport, so every test pins
 /// what reached the handler. Each rig feeds stream 0 the request under test and stream 4 a well-formed
 /// GET, so a refusal that gave up on the whole connection is caught as surely as a request that was
-/// served. Two run over real QUIC, where the cost shows: the next request on the connection.
+/// served. Some run over real QUIC, where the cost shows: the next request on the connection.
+///
+/// The connection serves on because of what nghttp3 does after it reports a malformed request, which
+/// its API leaves undefined: these tests are what fails if a bump of the pinned nghttp3 changes it.
 /// </remarks>
 internal static class Nghttp3FieldValidityTests
 {
@@ -32,6 +35,7 @@ internal static class Nghttp3FieldValidityTests
     {
         RegisterRefused(runner);
         RegisterBodyReader(runner);
+        RegisterDynamicTable(runner);
         RegisterOverQuic(runner);
         RegisterValueCharacters(runner);
         RegisterControls(runner);
@@ -64,6 +68,9 @@ internal static class Nghttp3FieldValidityTests
 
             // 4.3: pseudo-header fields must not appear in a trailer section.
             ("a pseudo-header in its trailers", [.. Headers(Get), .. Data("abc"u8), .. Headers([0x51, 0x02, .. "/x"u8])]),
+
+            // No field section at all: refused before nghttp3 tells ioxide of any request on the stream.
+            ("an empty HEADERS frame", [0x01, 0x00]),
         })
         {
             string shape = name;
@@ -90,7 +97,7 @@ internal static class Nghttp3FieldValidityTests
         Assert.True(outcome.Completed, "the run loop should complete inline once the transport closes");
         Assert.True(!outcome.Handed.Any(h => h.StartsWith("0 ", StringComparison.Ordinal)),
             $"the handler was handed stream 0: [{string.Join(" | ", outcome.Handed)}]");
-        Assert.True(outcome.Resets.Count > 0 && outcome.Resets.All(r => r == (0L, H3MessageError)),
+        Assert.True(outcome.Resets.SequenceEqual([(0L, H3MessageError)]),
             $"expected stream 0 reset with H3_MESSAGE_ERROR and nothing else, got [{Describe(outcome.Resets)}]");
         Assert.True(outcome.Handed.Count == 1 && outcome.Handed[0].StartsWith("4 ", StringComparison.Ordinal),
             $"the well-formed request on stream 4 was not served alone: [{string.Join(" | ", outcome.Handed)}]");
@@ -135,6 +142,54 @@ internal static class Nghttp3FieldValidityTests
                 $"the run loop did not end cleanly: {outcome.Run.Exception?.GetBaseException()}");
             Assert.True(outcome.Handed.SequenceEqual([0L, 4L]), $"expected streams 0 and 4 to reach the handler, got [{string.Join(", ", outcome.Handed)}]");
             AssertResetAlone(outcome.Quic);
+        });
+
+        runner.Test("nghttp3: the answer a handler gives once its read raised on a refused request is never queued", () =>
+        {
+            // nghttp3 schedules a response submitted for a stream whose write side it was told to shut,
+            // so an answer that got that far would be framed and handed to the transport for a stream
+            // already reset.
+            ReadingRefused outcome = RefuseWhileReading(headers, overrun);
+
+            Assert.Equal("raised IOException", outcome.Read);
+            Assert.True(!outcome.Quic.Sent.Any(s => s.StreamId == 0),
+                $"{outcome.Quic.Sent.Count(s => s.StreamId == 0)} answer write(s) for stream 0 reached the transport after its reset");
+            Assert.True(outcome.Quic.StopReadings.Count == 0,
+                $"the answer's STOP_SENDING went out for a stream already reset: [{Describe(outcome.Quic.StopReadings)}]");
+            Assert.True(outcome.Quic.Sent.Any(s => s.StreamId == 4 && s.Fin), "stream 4 was never answered");
+        });
+
+        runner.Test("nghttp3: a streamed handler that throws before its headers once its request was refused has no 500 sent for it", () =>
+        {
+            // A streamed handler that fails before writing its headers is answered 500 for it - unless its
+            // stream was reset, where the 500 would go the way of any other late answer.
+            var quic = new RecordingQuic();
+            Assert.True(quic.EnqueueStreamData(0, headers, false), "the recv ring rejected the item");
+
+            var faults = new List<string>();
+            Task run = new Nghttp3Connection(quic, new Nghttp3Options { OnHandlerFault = (_, e) => faults.Add(e.GetType().Name) }).RunAsync(
+                async (Nghttp3Request request, Nghttp3BodyReader body, Nghttp3ResponseWriter writer) =>
+                {
+                    if (request.StreamId == 0)
+                    {
+                        while (!(await body.ReadAsync()).IsEmpty)   // raises once the request is refused, and is let go
+                        {
+                        }
+                    }
+                    writer.WriteHeaders(new Nghttp3Response { Status = 200 });
+                });
+            Assert.True(!run.IsCompleted, "the run loop ended before stream 0's body arrived");
+
+            Assert.True(quic.EnqueueStreamData(0, overrun, false), "the recv ring rejected the item");
+            quic.SignalDataArrived();
+            Assert.True(quic.EnqueueStreamData(4, Headers(Get), true), "the recv ring rejected the item");
+            quic.MarkClosed();
+
+            Assert.True(run.IsCompleted && run.Exception is null, $"the run loop did not end cleanly: {run.Exception?.GetBaseException()}");
+            Assert.True(faults.SequenceEqual(["IOException"]), $"expected the handler's IOException alone to reach the hook, got [{string.Join(", ", faults)}]");
+            Assert.True(!quic.Sent.Any(s => s.StreamId == 0), "a 500 for stream 0 reached the transport after its reset");
+            Assert.True(quic.Sent.Any(s => s.StreamId == 4 && s.Fin), "stream 4 was never answered");
+            AssertResetAlone(quic);
         });
 
         runner.Test("nghttp3: every byte a reset upload delivered is credited back, so the connection window keeps its size", () =>
@@ -197,12 +252,112 @@ internal static class Nghttp3FieldValidityTests
             Assert.True(quic.Sent.Any(s => s.StreamId == 4 && s.Fin), "stream 4 was never answered");
             AssertResetAlone(quic);
         });
+
+        runner.Test("nghttp3: a streamed chunk still queued in nghttp3 when its request is refused never reaches the transport", () =>
+        {
+            // The transport at its send high-water stops the pump part way through the chunk, and nghttp3
+            // keeps the rest. Once the high-water drains, a stream nghttp3 still had scheduled would get
+            // the rest of it, and a fin, after its reset.
+            const int Chunk = 40_000;
+            var quic = new RecordingQuic { SendHighWater = 4096 };
+            Assert.True(quic.EnqueueStreamData(0, headers, false), "the recv ring rejected the item");
+
+            string outcome = "never got past its body";
+            Task run = new Nghttp3Connection(quic).RunAsync(
+                async (Nghttp3Request request, Nghttp3BodyReader body, Nghttp3ResponseWriter writer) =>
+                {
+                    writer.WriteHeaders(new Nghttp3Response { Status = 200 });
+                    if (request.StreamId != 0)
+                    {
+                        return;
+                    }
+                    writer.GetSpan(Chunk)[..Chunk].Fill((byte)'x');
+                    writer.Advance(Chunk);
+                    await writer.FlushAsync();
+
+                    try
+                    {
+                        while (!(await body.ReadAsync()).IsEmpty)
+                        {
+                        }
+                        outcome = "body ended";
+                    }
+                    catch (IOException)
+                    {
+                        outcome = "body raised";
+                    }
+                });
+            long before = SentOn(quic, 0);
+            Assert.True(before > 0 && before < Chunk, $"expected part of the chunk sent and the rest queued in nghttp3, {before} bytes went out");
+
+            Assert.True(quic.EnqueueStreamData(0, overrun, false), "the recv ring rejected the item");
+            quic.SignalDataArrived();
+            Assert.Equal("body raised", outcome);
+
+            quic.SendHighWater = long.MaxValue;
+            quic.OnSendCapacityAvailable?.Invoke();
+            Assert.True(SentOn(quic, 0) == before, $"stream 0 got {SentOn(quic, 0) - before} more bytes once the high-water drained, after its reset");
+
+            // The transport reports the stream gone, as the real one does after a reset, and the writer
+            // and the request go back to their pools for the next request.
+            Assert.True(quic.EnqueueStreamEvent(0, QuicStreamEvent.StopSending, H3MessageError), "the recv ring rejected the item");
+            Assert.True(quic.EnqueueStreamEvent(0, QuicStreamEvent.Closed, H3MessageError), "the recv ring rejected the item");
+            Assert.True(quic.EnqueueStreamData(4, Headers(Get), true), "the recv ring rejected the item");
+            quic.MarkClosed();
+
+            Assert.True(run.IsCompleted && run.Exception is null, $"the run loop did not end cleanly: {run.Exception?.GetBaseException()}");
+            Assert.True(quic.Sent.Any(s => s.StreamId == 4 && s.Fin), "stream 4 was never answered");
+            AssertResetAlone(quic);
+        });
+
+        runner.Test("nghttp3: once the transport reports a refused stream gone, its request goes back to the pool and the next request it carries is answered", () =>
+        {
+            // The real transport reports a stream it reset as gone (StopSending, then Closed); the recording
+            // one leaves that to the test. The refused request returns to the pool, and stream 4 takes it
+            // and answers after an await, where a refused request's answer is held back: it must not
+            // inherit the refusal.
+            var quic = new RecordingQuic();
+            Assert.True(quic.EnqueueStreamData(0, headers, false), "the recv ring rejected the item");
+
+            var handed = new List<long>();
+            Task run = new Nghttp3Connection(quic).RunAsync(async (Nghttp3Request request, Nghttp3BodyReader body) =>
+            {
+                handed.Add(request.StreamId);
+                try
+                {
+                    while (!(await body.ReadAsync()).IsEmpty)
+                    {
+                    }
+                }
+                catch (IOException)
+                {
+                }
+                return Nghttp3Response.Text($"ok {request.StreamId}");
+            });
+
+            Assert.True(quic.EnqueueStreamData(0, overrun, false), "the recv ring rejected the item");
+            quic.SignalDataArrived();
+
+            Assert.True(quic.EnqueueStreamEvent(0, QuicStreamEvent.StopSending, H3MessageError), "the recv ring rejected the item");
+            Assert.True(quic.EnqueueStreamEvent(0, QuicStreamEvent.Closed, H3MessageError), "the recv ring rejected the item");
+            Assert.True(quic.EnqueueStreamData(4, Headers([.. Get, .. Literal("content-length", "2")]), false), "the recv ring rejected the item");
+            quic.SignalDataArrived();
+            Assert.True(quic.EnqueueStreamData(4, Data("ab"u8), true), "the recv ring rejected the item");
+            quic.MarkClosed();
+
+            Assert.True(run.IsCompleted && run.Exception is null, $"the run loop did not end cleanly: {run.Exception?.GetBaseException()}");
+            Assert.True(handed.SequenceEqual([0L, 4L]), $"expected streams 0 and 4 to reach the handler, got [{string.Join(", ", handed)}]");
+            Assert.True(quic.Sent.Any(s => s.StreamId == 4 && s.Fin), "stream 4, carried by the refused request's pooled object, was never answered");
+            Assert.True(!quic.Sent.Any(s => s.StreamId == 0), "stream 0 was answered after its reset");
+            AssertResetAlone(quic);
+        });
     }
 
     private sealed record ReadingRefused(RecordingQuic Quic, Task Run, List<long> Handed, string Read, long Delivered, long Credited);
 
     // Stream 0's headers alone, so its handler is reading the body when the next pass brings the refused
-    // DATA frame, then one more frame for the stream; stream 4 comes in a third pass.
+    // DATA frame, then one more frame for the stream; stream 4 comes in a third pass. The handler answers
+    // whatever its read did.
     private static ReadingRefused RefuseWhileReading(byte[] headers, byte[] refused)
     {
         var quic = new RecordingQuic();
@@ -255,7 +410,81 @@ internal static class Nghttp3FieldValidityTests
         Assert.True(quic.ClosedWith is null, $"one malformed request closed the connection with 0x{quic.ClosedWith:x}");
     }
 
-    // --- over real QUIC: the request after the refused one ------------------------------------------
+    private static long SentOn(RecordingQuic quic, long streamId) => quic.Sent.Where(s => s.StreamId == streamId).Sum(s => (long)s.Bytes.Length);
+
+    // --- with the QPACK dynamic table on: the decoder's state after a refusal ------------------------
+
+    private static void RegisterDynamicTable(Runner runner)
+    {
+        // The peer's encoder stream: its type, Set Dynamic Table Capacity 4096, and x-dyn: v1 inserted
+        // with a literal name (entry 0). A section that refers to entry 0 starts with Required Insert
+        // Count 1, encoded as 2 against a 4096-byte table, and Base 1: 02 00. 0x80 is entry 0 by
+        // relative index. Stream 11 is ioxide's decoder stream, the third the recording transport opens.
+        byte[] encoder = [0x02, .. PrefixInt(0x20, 5, 4096), 0x45, .. "x-dyn"u8, 0x02, .. "v1"u8];
+        byte[] referring = HeadersWith([0x02, 0x00], [.. Get, 0x80]);
+
+        runner.Test("nghttp3 (dynamic table): a field refused part way through a section that refers to the table cancels the stream, unacknowledged, and the next section's reference decodes", () =>
+        {
+            // On the decoder stream: its type (03), then Stream Cancellation for stream 0 (40), and stream
+            // 4's Section Acknowledgment (84). No acknowledgment for stream 0's abandoned section.
+            Outcome outcome = ServeItems(DynamicTable,
+                (2, encoder, false),
+                (0, HeadersWith([0x02, 0x00], [.. Get, 0x80, .. Literal("X-Trace", "1"), .. Literal("x-b", "2")]), true),
+                (4, referring, true));
+
+            AssertRefusedWithTable(outcome, "4 GET / x-dyn=v1");
+            AssertDecoderStream(outcome.Quic, [0x03, 0x40, 0x84]);
+        });
+
+        runner.Test("nghttp3 (dynamic table): a request refused once its section ended is cancelled after the decoder acknowledged it, and the next section's reference decodes", () =>
+        {
+            // No :path: the check that fails comes after the section ended, so nghttp3 has acknowledged it
+            // (80) before the refusal cancels the stream (40). RFC 9204 4.4.2 allows the order, and an
+            // encoder holds nothing for a stream whose sections were all acknowledged.
+            Outcome outcome = ServeItems(DynamicTable,
+                (2, encoder, false),
+                (0, HeadersWith([0x02, 0x00], [0xD1, 0xD7, .. Authority, 0x80]), true),
+                (4, referring, true));
+
+            AssertRefusedWithTable(outcome, "4 GET / x-dyn=v1");
+            AssertDecoderStream(outcome.Quic, [0x03, 0x80, 0x40, 0x84]);
+        });
+
+        runner.Test("nghttp3 (dynamic table): a refused field that is a table entry leaves the table whole for the sections after it", () =>
+        {
+            // Entry 0 is connection: keep-alive and entry 1 x-dyn: v1; stream 0 refers to entry 0 and is
+            // refused. The encoder then duplicates entry 1 (00: relative index 0, entry 2), and stream 4
+            // (Required Insert Count 3, encoded 4, Base 3) refers to entry 2 (80) and entry 1 (81).
+            byte[] entries = [0x02, .. PrefixInt(0x20, 5, 4096), 0x4A, .. "connection"u8, 0x0A, .. "keep-alive"u8, 0x45, .. "x-dyn"u8, 0x02, .. "v1"u8];
+            Outcome outcome = ServeItems(DynamicTable,
+                (2, entries, false),
+                (0, referring, true),
+                (2, [0x00], false),
+                (4, HeadersWith([0x04, 0x00], [.. Get, 0x80, 0x81]), true));
+
+            AssertRefusedWithTable(outcome, "4 GET / x-dyn=v1 x-dyn=v1");
+        });
+    }
+
+    private static readonly Nghttp3Options DynamicTable = new() { QpackDynamicTableCapacity = 4096, QpackBlockedStreams = 16 };
+
+    private static void AssertRefusedWithTable(Outcome outcome, string served)
+    {
+        Assert.True(outcome.Fault is null && outcome.Completed, $"the run loop did not end cleanly: {outcome.Fault}");
+        Assert.True(outcome.Resets.SequenceEqual([(0L, H3MessageError)]),
+            $"expected stream 0 reset with H3_MESSAGE_ERROR and nothing else, got [{Describe(outcome.Resets)}]");
+        Assert.True(outcome.Handed.SequenceEqual([served]), $"expected [{served}] alone to reach the handler, got [{string.Join(" | ", outcome.Handed)}]");
+        Assert.True(outcome.ClosedWith is null, $"one malformed request closed the connection with 0x{outcome.ClosedWith:x}");
+    }
+
+    private static void AssertDecoderStream(RecordingQuic quic, byte[] expected)
+    {
+        byte[] decoder = [.. quic.Sent.Where(s => s.StreamId == 11).SelectMany(s => s.Bytes)];
+        Assert.True(decoder.SequenceEqual(expected),
+            $"the decoder stream carried {Convert.ToHexString(decoder)}, expected {Convert.ToHexString(expected)}");
+    }
+
+    // --- over real QUIC: the reset on the wire, and the request after it ----------------------------
 
     private static void RegisterOverQuic(Runner runner)
     {
@@ -264,8 +493,9 @@ internal static class Nghttp3FieldValidityTests
             using H3TestClient client = ServeOverQuic(bodyReader: false, out Func<int> served);
             Assert.True(client.Get("/first", timeoutMs: 5000).Status == 200, "the control GET was not answered: the rig serves nothing");
 
-            (int status, _) = client.Request("GET", "/bad", null, [("connection", "keep-alive")], timeoutMs: 2000);
-            Assert.True(status != 200, $"the request carrying connection: keep-alive was answered {status} (handlers ran: {served()})");
+            (int status, _) = client.Request("GET", "/bad", null, [("connection", "keep-alive")], timeoutMs: 5000);
+            AssertResetOnTheWire(client, status, "the request carrying connection: keep-alive");
+            Assert.True(served() == 1, $"the request carrying connection: keep-alive reached a handler: {served()} served");
 
             (int after, _) = client.Get("/after", timeoutMs: 5000);
             Assert.True(after == 200 && !client.PeerClosed,
@@ -277,16 +507,67 @@ internal static class Nghttp3FieldValidityTests
             using H3TestClient client = ServeOverQuic(bodyReader: true, out Func<int> served);
             Assert.True(client.Get("/first", timeoutMs: 5000).Status == 200, "the control GET was not answered: the rig serves nothing");
 
-            (int status, _) = client.Request("POST", "/short", "0123456789"u8.ToArray(), [("content-length", "100")], timeoutMs: 2000);
-            Assert.True(status != 200, $"ten body bytes under content-length: 100 were answered {status} (bodies read whole: {served() - 1})");
+            (int status, _) = client.Request("POST", "/short", "0123456789"u8.ToArray(), [("content-length", "100")], timeoutMs: 5000);
+            AssertResetOnTheWire(client, status, "ten body bytes under content-length: 100");
+            Assert.True(served() == 1, $"ten body bytes under content-length: 100 were read whole: {served()} served");
 
             (int after, _) = client.Get("/after", timeoutMs: 5000);
             Assert.True(after == 200 && !client.PeerClosed,
                 $"the request after it got {after}" + (client.PeerClosed ? ": the server closed the connection" : ""));
         });
+
+        // Past the 256 KiB stream window, so the handler is dispatched at the headers and reading by the
+        // time the body turns out malformed: past its content-length (refused at the DATA that crosses
+        // it) or short of it (refused at the fin).
+        foreach ((string name, long contentLength) in new[] { ("past", 300_000L), ("short of", 2_000_000L) })
+        {
+            string shape = name;
+            long declared = contentLength;
+
+            runner.Test($"nghttp3 (over QUIC): a 600 KB upload {shape} its content-length is refused while its handler reads it, and the next request on the connection is served", () =>
+            {
+                var counts = new UploadCounts();
+                using H3TestClient client = ServeUploadsOverQuic(counts);
+                Assert.True(client.Get("/first", timeoutMs: 5000).Status == 200, "the control GET was not answered: the rig serves nothing");
+
+                (int status, _) = client.Request("POST", "/big", new byte[600_000], [("content-length", declared.ToString())], timeoutMs: 10_000);
+                AssertResetOnTheWire(client, status, "the upload");
+                Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref counts.Raised) == 1, 5000),
+                    $"the handler's read never raised (read {Volatile.Read(ref counts.Read)} bytes, whole bodies {Volatile.Read(ref counts.Whole)}): it was not reading when the upload was refused");
+
+                (int after, _) = client.Get("/after", timeoutMs: 5000);
+                Assert.True(after == 200 && !client.PeerClosed,
+                    $"the request after it got {after}" + (client.PeerClosed ? ": the server closed the connection" : ""));
+            });
+        }
+
+        runner.Test("nghttp3 (over QUIC, dynamic table): a real encoder's te: gzip and short upload are refused, and the requests after each are served", () =>
+        {
+            // The client's nghttp3 encoder inserts te and user-agent into the table once the server's
+            // SETTINGS allow one, and refers to them in later sections.
+            using H3TestClient client = ServeOverQuic(bodyReader: false, out Func<int> served,
+                new Nghttp3Options { QpackDynamicTableCapacity = 4096, QpackBlockedStreams = 100 });
+            Assert.True(client.Get("/first", timeoutMs: 5000).Status == 200, "the control GET was not answered: the rig serves nothing");
+
+            (int bad, _) = client.Request("GET", "/bad", null, [("te", "gzip"), ("user-agent", "probe/1")], timeoutMs: 5000);
+            AssertResetOnTheWire(client, bad, "te: gzip");
+            (int after, _) = client.Request("GET", "/after", null, [("user-agent", "probe/1")], timeoutMs: 5000);
+            Assert.True(after == 200 && !client.PeerClosed, $"the request after te: gzip got {after}" + (client.PeerClosed ? ": the server closed the connection" : ""));
+
+            (int shortUpload, _) = client.Request("POST", "/short", "0123456789"u8.ToArray(), [("content-length", "100"), ("user-agent", "probe/1")], timeoutMs: 5000);
+            AssertResetOnTheWire(client, shortUpload, "ten body bytes under content-length: 100");
+            (int after2, _) = client.Request("GET", "/after2", null, [("user-agent", "probe/1"), ("te", "trailers")], timeoutMs: 5000);
+            Assert.True(after2 == 200 && !client.PeerClosed, $"the request after the short upload got {after2}" + (client.PeerClosed ? ": the server closed the connection" : ""));
+            Assert.True(served() == 3, $"expected /first, /after and /after2 alone to reach the handler, {served()} did");
+        });
     }
 
-    private static H3TestClient ServeOverQuic(bool bodyReader, out Func<int> served)
+    // Refused on the wire: unanswered, its stream reset with H3_MESSAGE_ERROR.
+    private static void AssertResetOnTheWire(H3TestClient client, int status, string what)
+        => Assert.True(status != 200 && client.ResetCode == H3MessageError,
+            $"{what} was answered {status}, its stream reset with " + (client.ResetCode is ulong code ? $"0x{code:x}" : "nothing"));
+
+    private static H3TestClient ServeOverQuic(bool bodyReader, out Func<int> served, Nghttp3Options? options = null)
     {
         (string certPath, string keyPath) = TestCert.Ensure();
         var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8, alpn: ["h3"]));
@@ -297,7 +578,7 @@ internal static class Nghttp3FieldValidityTests
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
             quicHandle: bodyReader
-                ? (_, conn) => new Nghttp3Connection(conn).RunAsync(async (Nghttp3Request _, Nghttp3BodyReader body) =>
+                ? (_, conn) => new Nghttp3Connection(conn, options).RunAsync(async (Nghttp3Request _, Nghttp3BodyReader body) =>
                 {
                     try
                     {
@@ -307,17 +588,60 @@ internal static class Nghttp3FieldValidityTests
                     }
                     catch (IOException)
                     {
-                        return Nghttp3Response.Text("cut off");   // a reset stream: it reaches nobody
+                        return Nghttp3Response.Text("cut off");   // a refused request: never sent
                     }
                     Interlocked.Increment(ref count.Count);
                     return Nghttp3Response.Text("ok");
                 })
-                : (_, conn) => new Nghttp3Connection(conn).RunAsync(_ =>
+                : (_, conn) => new Nghttp3Connection(conn, options).RunAsync(_ =>
                 {
                     Interlocked.Increment(ref count.Count);
                     return Nghttp3Response.Text("ok");
                 }));
 
+        return Connect(udpPort);
+    }
+
+    private sealed class UploadCounts
+    {
+        public int Read;
+        public int Raised;
+        public int Whole;
+    }
+
+    // A handler that takes a body reader and reads it to its end, counting what its reads gave it.
+    private static H3TestClient ServeUploadsOverQuic(UploadCounts counts)
+    {
+        (string certPath, string keyPath) = TestCert.Ensure();
+        var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8, alpn: ["h3"]));
+
+        (_, int udpPort) = TestServer.StartDatagram(
+            onDatagram: null,
+            quicFactory: engine.CreateFactory(),
+            quicHandle: (_, conn) => new Nghttp3Connection(conn).RunAsync(async (Nghttp3Request _, Nghttp3BodyReader body) =>
+            {
+                try
+                {
+                    ReadOnlyMemory<byte> chunk;
+                    while (!(chunk = await body.ReadAsync()).IsEmpty)
+                    {
+                        Interlocked.Add(ref counts.Read, chunk.Length);
+                    }
+                }
+                catch (IOException)
+                {
+                    Interlocked.Increment(ref counts.Raised);
+                    return Nghttp3Response.Text("cut off");   // a refused request: never sent
+                }
+                Interlocked.Increment(ref counts.Whole);
+                return Nghttp3Response.Text("ok");
+            }));
+
+        return Connect(udpPort);
+    }
+
+    private static H3TestClient Connect(int udpPort)
+    {
         var client = new H3TestClient("127.0.0.1", udpPort);
         client.Connect();
         Assert.True(client.CompleteHandshake(timeoutMs: 5000), "handshake did not complete");
@@ -399,7 +723,7 @@ internal static class Nghttp3FieldValidityTests
             Assert.True(quic.EnqueueStreamData(2, encoder, false), "the recv ring rejected the item");
 
             int served = 0;
-            Task run = new Nghttp3Connection(quic, new Nghttp3Options { QpackDynamicTableCapacity = 4096, QpackBlockedStreams = 16 })
+            Task run = new Nghttp3Connection(quic, DynamicTable)
                 .RunAsync(_ =>
                 {
                     served++;
@@ -415,16 +739,37 @@ internal static class Nghttp3FieldValidityTests
 
     // --- rigs ---------------------------------------------------------------------------------------
 
-    private sealed record Outcome(List<string> Handed, List<(long StreamId, ulong Code)> Resets, ulong? ClosedWith, bool Completed, Exception? Fault);
+    private sealed record Outcome(RecordingQuic Quic, List<string> Handed, bool Completed, Exception? Fault)
+    {
+        public List<(long StreamId, ulong Code)> Resets => Quic.Resets;
+
+        public ulong? ClosedWith => Quic.ClosedWith;
+    }
 
     /// <summary>Stream 0 carries <paramref name="pieces"/>, one read each, and its fin; stream 4 a well-formed GET. Both to a buffered handler.</summary>
     private static Outcome Serve(params byte[][] pieces)
     {
+        var items = new List<(long, byte[], bool)>();
+        for (int i = 0; i < pieces.Length; i++)
+        {
+            items.Add((0, pieces[i], i == pieces.Length - 1));
+        }
+        items.Add((4, Headers(Get), true));
+        return ServeItems(null, [.. items]);
+    }
+
+    /// <summary>Each item read in its turn, then the transport closed, to a buffered handler.</summary>
+    private static Outcome ServeItems(Nghttp3Options? options, params (long StreamId, byte[] Bytes, bool Fin)[] items)
+    {
         var quic = new RecordingQuic();
-        Feed(quic, pieces);
+        foreach ((long streamId, byte[] bytes, bool fin) in items)
+        {
+            Assert.True(quic.EnqueueStreamData(streamId, bytes, fin), "the recv ring rejected the item");
+        }
+        quic.MarkClosed();
 
         var handed = new List<string>();
-        Task run = new Nghttp3Connection(quic).RunAsync(request =>
+        Task run = new Nghttp3Connection(quic, options).RunAsync(request =>
         {
             var fields = new List<(ReadOnlyMemory<byte>, ReadOnlyMemory<byte>)>();
             foreach (KeyValuePair<ReadOnlyMemory<byte>, ReadOnlyMemory<byte>> field in request.Headers.AsSpan())
@@ -434,7 +779,7 @@ internal static class Nghttp3FieldValidityTests
             handed.Add(Describe(request.StreamId, request.Method, request.Path, fields));
             return Nghttp3Response.Text("ok");
         });
-        return new Outcome(handed, quic.Resets, quic.ClosedWith, run.IsCompleted, run.Exception?.GetBaseException());
+        return new Outcome(quic, handed, run.IsCompleted, run.Exception?.GetBaseException());
     }
 
     private static void Feed(RecordingQuic quic, params byte[][] pieces)
@@ -465,9 +810,12 @@ internal static class Nghttp3FieldValidityTests
     // --- wire builders ------------------------------------------------------------------------------
 
     /// <summary>A HEADERS frame around field lines: the section prefix 00 00 (Required Insert Count 0, Base 0), then the lines.</summary>
-    private static byte[] Headers(byte[] lines)
+    private static byte[] Headers(byte[] lines) => HeadersWith([0x00, 0x00], lines);
+
+    /// <summary>A HEADERS frame around a field section: <paramref name="prefix"/> (Required Insert Count and Base), then the lines.</summary>
+    private static byte[] HeadersWith(byte[] prefix, byte[] lines)
     {
-        byte[] section = [0x00, 0x00, .. lines];
+        byte[] section = [.. prefix, .. lines];
         return [.. Varint(0x01), .. Varint(section.Length), .. section];
     }
 

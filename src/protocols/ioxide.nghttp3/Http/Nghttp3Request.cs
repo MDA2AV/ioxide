@@ -98,6 +98,7 @@ public sealed class Nghttp3Request
     internal bool Detached;       // streaming: the stream closed while the handler was still running
     internal bool Overflowed;     // the assembled body passed MaxRequestBytes: reset, never dispatched
     internal bool AnsweredEarly;  // streaming: the handler finished with its body still arriving
+    internal bool Refused;        // malformed, its stream reset with H3_MESSAGE_ERROR: no answer is queued for it
     internal bool Pooled;         // recycled - guards double-release
 
     internal unsafe (int Off, int Len) Append(byte* source, int length)
@@ -184,6 +185,7 @@ public sealed class Nghttp3Request
         Detached = false;
         Overflowed = false;
         AnsweredEarly = false;
+        Refused = false;
         Pooled = false;
     }
 

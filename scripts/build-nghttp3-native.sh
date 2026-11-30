@@ -16,6 +16,11 @@ cd "$(dirname "$0")/.."
 # PINNED, like build-ngtcp2-native.sh and for the same reasons: "master" meant two builds from one
 # repo state could differ. This is the commit the shipped .so was built from (nghttp3 1.18.90; a
 # build of it reproduces the shipped nghttp3 symbols exactly).
+#
+# A bump re-reads nghttp3 where Nghttp3Connection.RefuseMalformed (ioxide.nghttp3,
+# Connection/Nghttp3Connection.PushToEngine.cs) relies on it: nghttp3 calls a malformed request fatal
+# to the connection, and that code keeps the connection on the strength of what the pinned source
+# does. Its remarks list what to check; Nghttp3FieldValidityTests is what fails if it changed.
 NGHTTP3_REF=${NGHTTP3_REF:-b1d0596fee2efb1f265fb921e46ef8525267aefe}
 WORK=${WORK:-/tmp/ioxide-h3-native}
 OUT=src/protocols/ioxide.nghttp3/runtimes/$RID/native

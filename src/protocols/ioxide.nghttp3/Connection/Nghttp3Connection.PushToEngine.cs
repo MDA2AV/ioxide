@@ -95,10 +95,25 @@ public sealed partial class Nghttp3Connection
     /// that disagrees with its content-length - is reset with H3_MESSAGE_ERROR, and the connection serves
     /// on. nghttp3 calls every error nghttp3_conn_read_stream returns fatal, with nothing but
     /// nghttp3_conn_del to follow. Yet it raises these two before anything outside the stream has
-    /// changed (read in the pinned source, scripts/build-nghttp3-native.sh; read it again on a bump):
-    /// what is broken is the stream, left part way through a frame. So nghttp3 must never parse it
-    /// again, and with its read side shut it takes whatever else arrives for the stream as read.
+    /// changed, but for one thing: when the check that fails comes after the field section ended (a
+    /// pseudo-header missing), the QPACK decoder has acknowledged the section already, and the Stream
+    /// Cancellation the shutdown below writes follows the acknowledgment, an order RFC 9204 4.4.2
+    /// allows. What is broken is the stream, left part way through a frame. So nghttp3 must never
+    /// parse it again, and with its read side shut it takes whatever else arrives for the stream as read.
     /// </summary>
+    /// <remarks>
+    /// Read in the pinned source: NGHTTP3_REF in scripts/build-nghttp3-native.sh. A bump of it re-checks
+    /// that the two codes still come only from nghttp3_http_on_header (through conn_decode_headers),
+    /// nghttp3_http_on_request_headers, nghttp3_stream_empty_headers_allowed, nghttp3_http_on_data_chunk
+    /// and nghttp3_http_on_remote_end_stream, with nothing before those returns that reaches outside the
+    /// stream (the QPACK decoder marked broken, a glitch drain, a deferred close); that
+    /// nghttp3_conn_read_bidi still takes a stream whose read side is shut as read, at once; that
+    /// nghttp3_conn_shutdown_stream_read still writes one Stream Cancellation and fails only for memory
+    /// or a full decoder stream; that conn_decode_headers still releases the refused field, and writes no
+    /// Section Acknowledgment for an abandoned section or after the cancellation; that the shim still
+    /// calls nghttp3_conn_read_stream, whose timestamp keeps nghttp3's glitch limiter off; and the two
+    /// values in Interop/Nghttp3.cs.
+    /// </remarks>
     private void RefuseMalformed(long streamId, int itemLength)
     {
         int result = Nghttp3.ih3_shutdown_stream_read(_nghttp3Handle, streamId);
@@ -108,15 +123,25 @@ public sealed partial class Nghttp3Connection
             FailProtocol(result);
             return;
         }
-        Nghttp3.ih3_shutdown_stream_write(_nghttp3Handle, streamId);   // an answer already given goes no further
+        // What nghttp3 still holds for the stream - a streamed chunk the transport had no room for -
+        // goes no further. An answer submitted after this would still go out, as nghttp3 schedules any
+        // stream with frames queued, shut or not, so none is: see Refused.
+        Nghttp3.ih3_shutdown_stream_write(_nghttp3Handle, streamId);
 
-        // A request that ended its headers in this pass is waiting to be dispatched, and never is.
+        // A request that ended its headers in this pass is waiting to be dispatched, and never is; one
+        // already dispatched has nothing queued for it from here on, whatever its handler answers.
         _readyStreamIds.Remove(streamId);
+        bool dispatched = false;
+        if (_requests.TryGetValue(streamId, out Nghttp3Request? request))
+        {
+            request.Refused = true;
+            dispatched = request.Dispatched;
+        }
 
         if (_sinks.TryGetValue(streamId, out Nghttp3BodyReader? sink))
         {
             // A handler already reading the body is told by its next read; a body no handler holds goes now.
-            if (_requests.TryGetValue(streamId, out Nghttp3Request? request) && request.Dispatched)
+            if (dispatched)
             {
                 sink.Fail("the request was malformed: its stream was reset with H3_MESSAGE_ERROR");
             }
@@ -126,10 +151,12 @@ public sealed partial class Nghttp3Connection
             }
 
             // A paced stream's bytes are credited by us, and nghttp3 counted none of the item it refused:
-            // all of it is credited here. Some may be credited twice - what the reader took of it, or all
-            // of it in the pass that began the pacing - which is permission, never obligation. The reader
-            // stays registered until the transport reports the stream gone, so what nghttp3 swallows for
-            // the stream until then is credited too.
+            // all of it is credited here. Some is credited more than once - what the reader took of it
+            // again as it goes, and in the pass that began the pacing, where the transport credited the
+            // item as it arrived, up to three times - but at most one item more than reading the stream
+            // on would have credited, and extending is permission, never obligation. The reader stays
+            // registered until the transport reports the stream gone, so what nghttp3 swallows for the
+            // stream until then is credited too.
             _quicConnection.ConsumeStreamData(streamId, itemLength);
         }
 
