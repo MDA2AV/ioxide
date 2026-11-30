@@ -500,6 +500,11 @@ public sealed partial class Http2Connection
             _creditWaiters.Remove(writer.StreamId);
             _responseWindows.Remove(writer.StreamId);
             _writerPool.Push(writer);
+
+            if (_peerGoingAway)
+            {
+                CloseIfDrained();   // the rest went out once credited, which may come long after its stream was retired
+            }
         }
     }
 

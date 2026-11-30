@@ -122,5 +122,7 @@ internal static class Http2BufferedCreditTests
         });
     }
 
-    private static byte[] GoAway() => FrameBytes(0x7, 0, 0, new byte[8]);   // last stream id 0, NO_ERROR
+    // Last stream id 0, INTERNAL_ERROR: a GOAWAY that ends the connection. One with NO_ERROR waits for the
+    // response, which Http2PeerGoAwayTests has.
+    private static byte[] GoAway() => FrameBytes(0x7, 0, 0, [0, 0, 0, 0, 0, 0, 0, 2]);
 }
