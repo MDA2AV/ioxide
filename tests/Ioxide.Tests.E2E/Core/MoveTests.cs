@@ -18,6 +18,30 @@ internal static class MoveTests
 {
     public static void Register(Runner runner)
     {
+        runner.Test("move: a connection that arrives has no starved-recv restart mark, which counted the buffers of the reactor it left", () =>
+        {
+            using var fleet = new MoveFleet(2, async conn =>
+            {
+                try
+                {
+                    while ((await MoveFleet.ReadText(conn)).Length > 0)
+                    {
+                    }
+                }
+                finally
+                {
+                    conn.DecRef();
+                }
+            });
+            (Socket client, TcpConnection conn) = fleet.Connect(fleet.A);
+            RestartMarkOf(conn) = 1L << 40;   // as a restart on a reactor that counted many buffers would leave it
+            Moves.To(conn, fleet.B);
+            Assert.Equal(0L, RestartMarkOf(conn));
+            RestartMarkOf(conn) = 1L << 40;
+            Moves.To(conn, fleet.A);   // and back
+            Assert.Equal(0L, RestartMarkOf(conn));
+        });
+
         foreach ((string mode, Func<ServerConfig> config, bool skip) in MoveFleet.Modes())
         {
             RegisterMove(runner, mode, config, skip);
@@ -1234,4 +1258,7 @@ internal static class MoveTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_TakenCount")]
     private static extern long TakenOf(SpscRecvRing ring);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "StarvedRestartMark")]
+    private static extern ref long RestartMarkOf(TcpConnection conn);
 }
