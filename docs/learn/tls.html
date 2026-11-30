@@ -332,7 +332,7 @@ if (tls.NegotiatedAlpn == "h2")
     }
     catch (IOException)
     {
-        // The client left mid-handshake or mid-response: a write to it throws, as over a NetworkStream.
+        // The client went away mid-handshake or mid-response, and a write to it failed, as over a NetworkStream.
     }
     finally
     {

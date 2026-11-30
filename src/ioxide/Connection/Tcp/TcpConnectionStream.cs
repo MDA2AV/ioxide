@@ -15,12 +15,25 @@ namespace ioxide;
 /// connection's reactor.
 /// </summary>
 /// <remarks>
-/// Once the connection has closed - its peer gone, a send failed, a timeout - every write fails with an
-/// <see cref="IOException"/>, as a <c>NetworkStream</c>'s does. The connection drops what is written then and says so
-/// only through <see cref="TcpConnection.IsClosed"/>, which the pipe writer turns into <c>FlushResult.IsCompleted</c>; a
-/// <see cref="Stream"/> has nothing but an exception to say it with, and without one a writer that loops until a write
-/// throws (server-sent events, a log tail, an <c>SslStream</c> on this stream) never stopped (#674). Reads are unchanged:
-/// the peer's close reads as 0. <see cref="FlushAsync(CancellationToken)"/> stays quiet, as a <c>NetworkStream</c>'s does.
+/// A write whose bytes the connection gives up - it has closed, or closes before they go - fails with an
+/// <see cref="IOException"/>, as a <c>NetworkStream</c>'s does once its socket refuses them, and so does every write
+/// after it. The connection says so only through <see cref="TcpConnection.IsClosed"/>, which the pipe writer turns into
+/// <c>FlushResult.IsCompleted</c>; a <see cref="Stream"/> has nothing but an exception to say it with, and without one a
+/// writer that loops until a write throws (server-sent events, a log tail, an <c>SslStream</c> on this stream) never
+/// stopped (#674). The exception carries no inner <c>SocketException</c>.
+///
+/// The peer's FIN lets one write past, as a <c>NetworkStream</c>'s kernel does: it takes the first write after a FIN,
+/// and fails only those after the RST that write draws. So the first write after the peer's FIN completes and the next
+/// fails, and an <c>SslStream</c> still writes its TLS 1.3 session tickets (one write) to a client that sent and closed
+/// at once, and reads what that client sent. After a reset, a failed send, a timeout or any other close, the first write
+/// fails. Unlike over a <c>NetworkStream</c>, nothing written after a FIN reaches the peer, the write let past it
+/// included: ioxide ends the connection on its peer's FIN, also when the peer has only shut its sending side and still
+/// reads (#164).
+///
+/// A write completes once the kernel has its bytes, as a <c>NetworkStream</c>'s does. Under
+/// <see cref="TcpOptions.ZeroCopySend"/> it waits until the kernel lets go of them, which a reset does too: a write
+/// waiting then completes, and the next fails. <see cref="FlushAsync(CancellationToken)"/> stays quiet, as a
+/// <c>NetworkStream</c>'s does. Reads are unchanged: the peer's close reads as 0.
 /// </remarks>
 public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueTaskSource, IRecvBufferHolder
 {
@@ -46,6 +59,8 @@ public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueT
     private ManualResetValueTaskSourceCore<bool> _writeCore = new() { RunContinuationsAsynchronously = false };
     private ValueTaskAwaiter _pendingFlush;
     private readonly Action _onFlushDone;
+    private int _droppedBefore;   // the connection's dropped flushes as the parked one began
+    private bool _passedFin;      // the one write let past the peer's FIN has gone (PassesFin)
 
     public TcpConnectionStream(TcpConnection connection)
     {
@@ -224,31 +239,47 @@ public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueT
         buffer.Span.CopyTo(destination);
         _conn.Advance(buffer.Length);
 
+        int dropped = _conn.FlushesDropped;
         ValueTask flush = _conn.FlushAsync();
         if (flush.IsCompletedSuccessfully)
         {
-            // Already over, which on a closed connection means dropped: its flush gives the bytes up and completes.
-            return _conn.IsClosed ? ValueTask.FromException(ClosedError()) : ValueTask.CompletedTask;
+            // Already over: sent, nothing to send - or given up, a closed connection's flush dropping the bytes at once.
+            return _conn.FlushesDropped == dropped || PassesFin() ? ValueTask.CompletedTask : ValueTask.FromException(ClosedError());
         }
 
+        _droppedBefore = dropped;
         _writeCore.Reset();
         _pendingFlush = flush.GetAwaiter();
         _pendingFlush.UnsafeOnCompleted(_onFlushDone);
         return new ValueTask(this, _writeCore.Version);
     }
 
-    // A flush ends the same way whether it was sent or its connection closed under it, so the close is read here, where
-    // the pipe writer reads it for FlushResult.IsCompleted.
+    // A flush ends the same way whether its bytes went or were given up, so the connection's count of dropped flushes
+    // tells the two apart. IsClosed can't: the connection can close after a flush's bytes all went out.
     private void OnFlushDone()
     {
         _pendingFlush.GetResult();
-        if (_conn.IsClosed)
+        if (_conn.FlushesDropped != _droppedBefore && !PassesFin())
         {
             _writeCore.SetException(ClosedError());
             return;
         }
 
         _writeCore.SetResult(true);
+    }
+
+    // A write whose bytes the connection gave up fails, but for one: the first past the peer's FIN passes, as over a
+    // NetworkStream, whose kernel takes the first write after a FIN and fails only those after the RST it draws. ioxide
+    // ends the connection on the FIN (#164), so that write's bytes are dropped all the same.
+    private bool PassesFin()
+    {
+        if (_passedFin || !_conn.ClosedByFin)
+        {
+            return false;
+        }
+
+        _passedFin = true;
+        return true;
     }
 
     // Fallback for a single write larger than the slab: stage and flush in chunks.
@@ -262,10 +293,16 @@ public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueT
             remaining.Span.Slice(0, n).CopyTo(destination);
             _conn.Advance(n);
             remaining = remaining.Slice(n);
+            int dropped = _conn.FlushesDropped;
             await _conn.FlushAsync();
-            if (_conn.IsClosed)
+            if (_conn.FlushesDropped != dropped)
             {
-                throw ClosedError();   // nothing more of it is sent
+                // Given up, and the rest would be: the write ends here, let past the peer's FIN or failed.
+                if (PassesFin())
+                {
+                    return;
+                }
+                throw ClosedError();
             }
         }
     }

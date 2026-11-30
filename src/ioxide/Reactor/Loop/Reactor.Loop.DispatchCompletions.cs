@@ -34,6 +34,7 @@ public sealed unsafe partial class Reactor
             // Failed: nothing more goes out. A zero-copy send still posts its notif, so the
             // teardown runs from FinishSend once the kernel has let go of the slab.
             SubmitCancel(Tag(KindTcpRecv, gen, conn.Slot));   // the multishot recv is still armed
+            conn.CountDroppedFlush();   // whatever of it went before, the rest won't
             conn.CloseAfterSend = true;
             conn.SuppressWriteShutdown();
             conn.MarkClosed();

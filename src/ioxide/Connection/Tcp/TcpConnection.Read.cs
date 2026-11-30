@@ -54,6 +54,15 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     /// </summary>
     public bool IsClosed => Volatile.Read(ref _closed) == 1;
 
+    // 1 while the peer's FIN is what closed this life (MarkClosedByFin), 0 once anything else has (MarkClosed).
+    private int _closedByFin;
+
+    /// <summary>
+    /// Whether the peer's FIN closed this connection, and nothing worse has since: no reset, no failed send, no timeout.
+    /// Not a half-close: the connection ends on a FIN either way (#164).
+    /// </summary>
+    internal bool ClosedByFin => Volatile.Read(ref _closedByFin) != 0;
+
     /// <summary>
     /// Whether a receive-queue overflow closed this connection (<see cref="TcpOptions.RecvQueueEntries"/>):
     /// the delivery that did not fit was dropped, so the closed snapshot that follows is not the peer's clean
