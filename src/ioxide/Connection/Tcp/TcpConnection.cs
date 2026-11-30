@@ -151,9 +151,9 @@ public sealed unsafe partial class TcpConnection
     public void DecRef()
     {
         // Once per life: a handler that lets go and then throws would otherwise be let go again by the
-        // fault path, recycling the connection under the reactor's ref (#242). It stays shut past the
-        // recycle the first call can make inline, until the next accept, or a second call would take
-        // the next life's release (#667).
+        // fault path, recycling the connection under the reactor's ref (#242). It stays shut until the
+        // next accept: the connection can be recycled between a handler's two calls, by the first or by
+        // the reactor's release, and a second call would then take the next life's release (#667).
         if (Interlocked.Exchange(ref _handlerRefReleased, 1) != 0)
         {
             return;
