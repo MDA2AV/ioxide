@@ -121,8 +121,10 @@
     fd would not do for an index: fds are numbered across the process, so every reactor's table
     would be as long as the highest one open anywhere. The generation is what makes slot reuse safe:
     a straggler CQE from the old life would otherwise reach the new tenant. Stale generation → the
-    CQE is dropped and its buffer returned. The same guard rides the flush queue and incremental
-    buffer returns.</p>
+    CQE is dropped and its buffer returned. The same guard rides the flush queue, and incremental
+    buffer returns with all 32 bits of the generation rather than the 16 a tag has room for: a
+    straggler is stale for a pass at most, but a handler can hand a buffer back any time after its
+    connection's life, and the slot's tenant 65,536 connections later has the same low 16.</p>
     <p>Teardown also submits an <code>ASYNC_CANCEL</code> for the connection's multishot recv
     (matched by exact user_data), so a dead connection can't keep consuming buffers or race the
     slot's next tenant. If a connection's recv queue overflows - the handler isn't draining - the

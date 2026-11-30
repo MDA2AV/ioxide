@@ -12,7 +12,10 @@ public sealed unsafe class SpscRecvRing
         public ushort Bid;
         public int Len;
         public bool HasBuffer;
-        public ushort Gen;   // the connection's stamp when enqueued (TcpConnection.Stamp), which tells a late return
+
+        // The connection's stamp when enqueued (TcpConnection.Stamp), which tells a late return: all 32 bits of it, as a
+        // buffer can be handed back any time after its life, by which time a later one can share its low 16.
+        public int Gen;
 
         public ReadOnlySpan<byte> AsSpan() => new(Ptr, Len);
 
@@ -104,7 +107,7 @@ public sealed unsafe class SpscRecvRing
     /// Producer: grows the last item by a slice that continues it in the same buffer, instead of queueing
     /// the slice as an item of its own. False when there is no such item, or the consumer has taken it.
     /// </summary>
-    public bool TryExtendLast(byte* ptr, int len, ushort bid, ushort gen)
+    public bool TryExtendLast(byte* ptr, int len, ushort bid, int gen)
     {
         long tail = _tail;
         if (tail <= Volatile.Read(ref _head))

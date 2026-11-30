@@ -73,6 +73,7 @@ internal static class Program
         RecvQueueExtendTests.Register(runner);
         StoppedPostTests.Register(runner);
         StoppedReturnTests.Register(runner);
+        LateReturnTests.Register(runner);
         HttpClientGrowthTests.Register(runner);
         FlushArmOrderTests.Register(runner);
 

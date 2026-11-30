@@ -30,6 +30,7 @@ internal static class Program
         SendInFlightRecycleTests.Register(runner);
         TcpSweepTests.Register(runner);
         SlotTests.Register(runner);
+        TagWrapTests.Register(runner);
         MoveTests.Register(runner);
         MoveHostTests.Register(runner);
         MoveEndTests.Register(runner);

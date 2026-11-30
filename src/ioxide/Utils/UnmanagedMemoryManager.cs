@@ -11,8 +11,9 @@ public sealed unsafe class UnmanagedMemoryManager : MemoryManager<byte>
 
     public ushort BufferId { get; private set; }
 
-    // TcpConnection generation at enqueue time; lets returns route safely after pool reuse.
-    public ushort Gen { get; private set; }
+    // The item's Gen (SpscRecvRing.Item): the connection's stamp at enqueue time, all of it, which lets returns route safely
+    // after pool reuse.
+    public int Gen { get; private set; }
 
     public UnmanagedMemoryManager(byte* ptr, int length)
     {
@@ -20,7 +21,7 @@ public sealed unsafe class UnmanagedMemoryManager : MemoryManager<byte>
         _length = length;
     }
 
-    public UnmanagedMemoryManager(byte* ptr, int length, ushort bufferId, ushort gen = 0)
+    public UnmanagedMemoryManager(byte* ptr, int length, ushort bufferId, int gen = 0)
     {
         _ptr = ptr;
         _length = length;
@@ -30,7 +31,7 @@ public sealed unsafe class UnmanagedMemoryManager : MemoryManager<byte>
 
     // Re-point a pooled manager at a new slice (TcpConnectionPipeReader reuses
     // one manager per held segment instead of allocating per recv).
-    internal void Reset(byte* ptr, int length, ushort bufferId, ushort gen)
+    internal void Reset(byte* ptr, int length, ushort bufferId, int gen)
     {
         _ptr = ptr;
         _length = length;

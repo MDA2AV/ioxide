@@ -14,7 +14,7 @@ namespace ioxide;
 public sealed unsafe partial class Reactor
 {
     private Stack<ushort>?  _freeGids;
-    private Mpsc<ulong>? _returnQInc;
+    private Mpsc<IncrementalReturn>? _returnQInc;
 
     private void InitIncremental()
     {
@@ -25,7 +25,7 @@ public sealed unsafe partial class Reactor
             _freeGids.Push((ushort)g);
         }
 
-        _returnQInc = new Mpsc<ulong>(1 << 16);
+        _returnQInc = new Mpsc<IncrementalReturn>(1 << 16);
         _freeGidCount = _maxConnections;
     }
 
@@ -144,29 +144,27 @@ public sealed unsafe partial class Reactor
         _starvedRingRefilled = true;   // lets the loop restart a recv parked on -ENOBUFS on this ring (#93)
     }
 
-    // Return queue payload: slot in the high 32 bits, gen in the next 16, bid in the low 16.
-    private static ulong PackReturn(int slot, ushort gen, ushort bid)
-        => ((ulong)(uint)slot << 32) | ((ulong)gen << 16) | bid;
-
-    private static void UnpackReturn(ulong packed, out int slot, out ushort gen, out ushort bid)
+    // A buffer handed back from another thread, and whose it is: the slot, and the whole of its tag's generation
+    // (ApplyReturnIncremental), which with the buffer id is more than a ulong holds.
+    internal struct IncrementalReturn
     {
-        slot = (int)(packed >> 32);
-        gen  = (ushort)((packed >> 16) & 0xFFFF);
-        bid  = (ushort)(packed & 0xFFFF);
+        public int Slot;
+        public int TagGen;
+        public ushort Bid;
     }
 
     // Safe from any thread. Not for callers outside the runtime, which have no slot to give: a handler
     // returns through TcpConnection.ReturnBuffer.
-    internal void EnqueueReturnQIncremental(int slot, ushort gen, ushort bid)
+    internal void EnqueueReturnQIncremental(int slot, int tagGen, ushort bid)
     {
         if (Environment.CurrentManagedThreadId == _reactorThreadId)
         {
-            ApplyReturnIncremental(slot, gen, bid);
+            ApplyReturnIncremental(slot, tagGen, bid);
             return;
         }
-        ulong packed = PackReturn(slot, gen, bid);
+        var entry = new IncrementalReturn { Slot = slot, TagGen = tagGen, Bid = bid };
         SpinWait sw = default;
-        while (!_returnQInc!.TryEnqueue(packed))
+        while (!_returnQInc!.TryEnqueue(entry))
         {
             // Nothing drains the queue past the stop.
             if (_postsClosed)
@@ -180,18 +178,20 @@ public sealed unsafe partial class Reactor
 
     private void DrainReturnQIncremental()
     {
-        while (_returnQInc!.TryDequeue(out ulong packed))
+        while (_returnQInc!.TryDequeue(out IncrementalReturn entry))
         {
-            UnpackReturn(packed, out int slot, out ushort gen, out ushort bid);
-            ApplyReturnIncremental(slot, gen, bid);
+            ApplyReturnIncremental(entry.Slot, entry.TagGen, entry.Bid);
         }
     }
 
-    private void ApplyReturnIncremental(int slot, ushort gen, ushort bid)
+    private void ApplyReturnIncremental(int slot, int tagGen, ushort bid)
     {
-        // The gen check also rejects stale returns from a reused slot's previous life.
-        TcpConnection? conn = ConnAt(slot, gen);
-        if (conn is not { IncrementalMode: true })
+        // The tag rejects a return from a life that is over, by all of it rather than the 16 bits a completion's carries
+        // (ConnAt): a completion is stale for a pass at most, but a buffer can come back any time after its life, and
+        // 65,536 connections later the slot's tenant, which can be the same object, has the same low 16 (#668).
+        TcpConnection?[] slots = _slots;
+        TcpConnection? conn = (uint)slot < (uint)slots.Length ? slots[slot] : null;
+        if (conn is not { IncrementalMode: true } || conn.TagGen != tagGen)
         {
             return;
         }

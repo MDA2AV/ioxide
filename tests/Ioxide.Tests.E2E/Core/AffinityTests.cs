@@ -407,7 +407,7 @@ internal static class AffinityTests
     private static extern void InitIncremental(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "EnqueueReturnQIncremental")]
-    private static extern void EnqueueReturnQIncremental(Reactor reactor, int slot, ushort gen, ushort bid);
+    private static extern void EnqueueReturnQIncremental(Reactor reactor, int slot, int tagGen, ushort bid);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "EnqueueFlush")]
     private static extern void EnqueueFlush(Reactor reactor, int slot, int gen);
