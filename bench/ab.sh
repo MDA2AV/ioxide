@@ -7,15 +7,17 @@
 #
 # Each ref is checked out into its own worktree under bench/.work/ab/ and built in Release. The
 # driver (bench/Bench.Clients) is built once, from THIS tree, so both sides are measured by the
-# same client. Runs alternate a, b, a, b, ... so drift in the machine - thermals, a background
-# job - lands on both sides. Each run reports requests/s from the driver and the server's CPU
-# microseconds per request, read from /proc/<pid>/stat over the measured window, plus how many
-# cores the server used: a server that is not saturated measures the load, not itself.
+# same client. Every round runs both sides, a first in odd rounds and b first in even ones, so
+# drift in the machine - thermals, a background job - lands on both sides, and neither side is
+# always the one that runs right after the other. Each run reports requests/s from the driver and
+# the server's CPU microseconds per request, read from /proc/<pid>/stat over the measured window,
+# plus how many cores the server used: a server that is not saturated measures the load, not itself.
 #
 # Compare the two columns of one run of this script with each other - never with wrk's numbers
-# or with another machine's.
+# or with another machine's. Run it with the same ref on both sides (an A/A) to see how far apart
+# two identical sides come out on this machine before reading a small difference.
 #
-#   ROUNDS=5            pairs of runs
+#   ROUNDS=6            pairs of runs; even, so each side runs first as often as the other
 #   SECONDS_=10         measured seconds per run, after a 2 s warm-up
 #   REACTORS=2          server reactors (PLAYGROUND_REACTORS)
 #   SERVER_CPUS=0-3     server pinning; keep it disjoint from the driver's
@@ -35,7 +37,7 @@ fi
 REF_A=$1
 REF_B=$2
 SAMPLE=${3:-Tls/OpenSslPipes}
-ROUNDS=${ROUNDS:-5}
+ROUNDS=${ROUNDS:-6}
 SECONDS_=${SECONDS_:-10}
 REACTORS=${REACTORS:-2}
 SERVER_CPUS=${SERVER_CPUS:-0-3}
@@ -151,12 +153,17 @@ run() {   # <tree>
 median() { sort -n | awk '{ v[NR] = $1 } END { if (NR) print v[int((NR + 1) / 2)] }'; }
 
 RESULTS="$WORK/$(date -u +%Y%m%dT%H%M%SZ).tsv"
+if [ $((ROUNDS % 2)) -ne 0 ]; then
+  echo "ROUNDS=$ROUNDS is odd: a runs first once more than b; an even count puts each side first as often" >&2
+fi
 printf 'round\tside\tref\treq_s\tcpu_us_per_req\tserver_cores\tfailed\n' >"$RESULTS"
 echo "== $SAMPLE, $ROUNDS rounds of ${SECONDS_}s, server $REACTORS reactors on $SERVER_CPUS, driver $DRIVER_REACTORS reactors x $PER_REACTOR connections on $CLIENT_CPUS"
 printf '   %-5s %-4s %-24s %10s %12s %7s %7s\n' round side ref req/s cpu/req cores failed
 
 for round in $(seq "$ROUNDS"); do
-  for side in a b; do
+  order="a b"
+  [ $((round % 2)) -eq 0 ] && order="b a"
+  for side in $order; do
     if [ "$side" = a ]; then tree=$TREE_A; ref=$REF_A; else tree=$TREE_B; ref=$REF_B; fi
     run "$tree"
     printf '   %-5s %-4s %-24s %10s %10sus %7s %7s\n' "$round" "$side" "$ref" "$RUN_RPS" "$RUN_CPU" "$RUN_CORES" "$RUN_FAILED"
