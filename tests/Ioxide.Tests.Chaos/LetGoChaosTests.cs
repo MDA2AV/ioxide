@@ -1,7 +1,6 @@
 using System.Net.Sockets;
 using ioxide;
 using ioxide.http2;
-using ioxide.nghttp2;
 
 namespace Ioxide.Tests;
 
@@ -25,12 +24,6 @@ internal static class LetGoChaosTests
                 LetGoDriver.Check(() => LetGoDriver.Refused(port, "NOT THE PREFACE, NOT AT ALL, IT IS NOT\r\n\r\n"u8), () => H2Answers(port), mode, ending);
             }, skip: skip);
 
-            runner.Test($"h2c let-go, nghttp2, a bad connection preface: {name}", () =>
-            {
-                int port = TestServer.StartConfigured(Nghttp2, LetGoDriver.Configure(mode, ending)).Port;
-                LetGoDriver.Check(() => LetGoDriver.Refused(port, "NOT THE PREFACE, NOT AT ALL, IT IS NOT\r\n\r\n"u8), () => H2Answers(port), mode, ending);
-            }, skip: skip);
-
             runner.Test($"http/1.1 let-go, headers past the limit: {name}", () =>
             {
                 int port = TestServer.StartConfigured(ChaosServer.Http, LetGoDriver.Configure(mode, ending)).Port;
@@ -48,18 +41,6 @@ internal static class LetGoChaosTests
         try
         {
             await new Http2Connection(conn).RunAsync(_ => Http2Response.Text("ok"));
-        }
-        finally
-        {
-            conn.DecRef();
-        }
-    }
-
-    private static async Task Nghttp2(Reactor _, TcpConnection conn)
-    {
-        try
-        {
-            await new Nghttp2Connection(conn).RunAsync(_ => Nghttp2Response.Text("ok"));
         }
         finally
         {

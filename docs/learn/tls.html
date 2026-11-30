@@ -204,7 +204,7 @@ if (tls.NegotiatedAlpn == "h2")
     // The pipe decrypts as it is read, so the HTTP/2 code below is
     // byte-for-byte the h2c version.
     await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
-    await new Nghttp2Connection(pipe).RunAsync(request =&gt; new Nghttp2Response
+    await new Http2Connection(pipe).RunAsync(request =&gt; new Http2Response
     {
         Status = 200,
         Body   = body,
@@ -217,12 +217,12 @@ if (tls.NegotiatedAlpn == "h2")
     <p><code>TlsConnectionDualPipe</code> is what makes the branch cheap. It is an
     <code>IDuplexPipe</code> whose reader decrypts on the way in and whose writer delegates to the
     connection's - so a protocol implementation that takes a pipe never learns whether TLS is
-    involved. <code>Nghttp2Connection</code>, <code>Http2Connection</code> and a
-    <code>Stream</code>-based <code>SslStream</code> path are all the same code with a different
-    constructor argument. Both HTTP/2 servers are on the
+    involved. <code>Http2Connection</code> over the ring, over this pipe, or over a
+    <code>Stream</code>-based <code>SslStream</code> path is the same code with a different
+    constructor argument. Each of those is on the
     <a href="../index.html">examples browser</a>, and
     <a href="https://github.com/MDA2AV/ioxide/tree/main/Playground/Http2">Playground/Http2</a> has
-    the four variants in full.</p>
+    them in full.</p>
 
     <h2>kTLS: receive, and the one limitation</h2>
     <p>The transmit side is kernel-offloaded; the <b>receive side is userspace</b>. Each inbound

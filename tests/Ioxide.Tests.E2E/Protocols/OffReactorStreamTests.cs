@@ -6,7 +6,6 @@ using System.Text;
 using ioxide;
 using ioxide.http2;
 using ioxide.http3;
-using ioxide.nghttp2;
 using ioxide.nghttp3;
 using ioxide.ngtcp2;
 
@@ -14,7 +13,7 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// A handler that has left its reactor still reads its request body and writes its response, on all
-/// four HTTP/2 and HTTP/3 stacks (#441), and the stack still finishes the request on the reactor
+/// three HTTP/2 and HTTP/3 stacks (#441), and the stack still finishes the request on the reactor
 /// however the handler ended. Leaving takes nothing exotic: an await on anything another thread
 /// completes - Task.Run, a BCL client - resumes on that thread.
 ///
@@ -34,10 +33,6 @@ internal static class OffReactorStreamTests
             AssertH2Echo((pipe, calls) => new Http2Connection(pipe).RunAsync((_, body, writer) =>
                 Echo(calls, body.ReadAsync, () => writer.WriteHeaders(new Http2Response { Status = 200 }), writer, writer.FlushAsync))));
 
-        runner.Test("h2 off-reactor (nghttp2): an upload read and echoed from the thread pool arrives whole", () =>
-            AssertH2Echo((pipe, calls) => new Nghttp2Connection(pipe).RunAsync((_, body, writer) =>
-                Echo(calls, body.ReadAsync, () => writer.WriteHeaders(new Nghttp2Response { Status = 200 }), writer, writer.FlushAsync))));
-
         runner.Test("h3 off-reactor (nghttp3): an upload read and echoed from the thread pool arrives whole", () =>
             AssertH3Echo((conn, calls) => new Nghttp3Connection(conn).RunAsync((_, body, writer) =>
                 Echo(calls, body.ReadAsync, () => writer.WriteHeaders(new Nghttp3Response { Status = 200 }), writer, writer.FlushAsync))));
@@ -54,14 +49,6 @@ internal static class OffReactorStreamTests
                 await LeaveReactor();
                 calls.Note();
                 writer.WriteHeaders(new Http2Response { Status = 202 });
-            })));
-
-        runner.Test("h2 off-reactor (nghttp2): headers written from the thread pool with no body and no flush arrive", () =>
-            AssertH2Accepted((pipe, calls) => new Nghttp2Connection(pipe).RunAsync(async (_, writer) =>
-            {
-                await LeaveReactor();
-                calls.Note();
-                writer.WriteHeaders(new Nghttp2Response { Status = 202 });
             })));
 
         runner.Test("h3 off-reactor (nghttp3): headers written from the thread pool with no body and no flush arrive", () =>
@@ -85,10 +72,6 @@ internal static class OffReactorStreamTests
             AssertH2Accepted((pipe, calls) => new Http2Connection(pipe).RunAsync(_ =>
                 AcceptFromPool(calls, new Http2Response { Status = 202 }))));
 
-        runner.Test("h2 off-reactor (nghttp2): a whole response returned from the thread pool is sent from the reactor", () =>
-            AssertH2Accepted((pipe, calls) => new Nghttp2Connection(pipe).RunAsync(_ =>
-                AcceptFromPool(calls, new Nghttp2Response { Status = 202 }))));
-
         runner.Test("h3 off-reactor (nghttp3): a whole response returned from the thread pool is sent from the reactor", () =>
             AssertH3Accepted((conn, calls) => new Nghttp3Connection(conn).RunAsync(_ =>
                 AcceptFromPool(calls, new Nghttp3Response { Status = 202 }))));
@@ -100,10 +83,6 @@ internal static class OffReactorStreamTests
         runner.Test("h2 off-reactor (http2): a body read and a whole response returned from the thread pool", () =>
             AssertH2Accepted((pipe, calls) => new Http2Connection(pipe).RunAsync((Http2Request _, Http2BodyReader body) =>
                 DrainThenAccept(calls, body.ReadAsync, new Http2Response { Status = 202 })), Upload));
-
-        runner.Test("h2 off-reactor (nghttp2): a body read and a whole response returned from the thread pool", () =>
-            AssertH2Accepted((pipe, calls) => new Nghttp2Connection(pipe).RunAsync((Nghttp2Request _, Nghttp2BodyReader body) =>
-                DrainThenAccept(calls, body.ReadAsync, new Nghttp2Response { Status = 202 })), Upload));
 
         runner.Test("h3 off-reactor (nghttp3): a body read and a whole response returned from the thread pool", () =>
             AssertH3Accepted((conn, calls) => new Nghttp3Connection(conn).RunAsync((Nghttp3Request _, Nghttp3BodyReader body) =>
@@ -119,19 +98,11 @@ internal static class OffReactorStreamTests
             AssertH2Many((pipe, calls) => new Http2Connection(pipe).RunAsync((_, writer) =>
                 ChunksFromPool(calls, () => writer.WriteHeaders(new Http2Response { Status = 200 }), writer, writer.FlushAsync))));
 
-        runner.Test("h2 off-reactor (nghttp2): many streams flushing from the thread pool at once all resume on the reactor", () =>
-            AssertH2Many((pipe, calls) => new Nghttp2Connection(pipe).RunAsync((_, writer) =>
-                ChunksFromPool(calls, () => writer.WriteHeaders(new Nghttp2Response { Status = 200 }), writer, writer.FlushAsync))));
-
         // The stack catches what the handler throws and resets the stream: that is connection work,
         // and the handler threw from the pool.
         runner.Test("h2 off-reactor (http2): a handler that throws from the thread pool is reset from the reactor, and the connection serves on", () =>
             AssertH2Throws((pipe, calls) => new Http2Connection(pipe).RunAsync((_, writer) =>
                 ThrowFirst(calls, status => writer.WriteHeaders(new Http2Response { Status = status })))));
-
-        runner.Test("h2 off-reactor (nghttp2): a handler that throws from the thread pool is reset from the reactor, and the connection serves on", () =>
-            AssertH2Throws((pipe, calls) => new Nghttp2Connection(pipe).RunAsync((_, writer) =>
-                ThrowFirst(calls, status => writer.WriteHeaders(new Nghttp2Response { Status = status })))));
 
         runner.Test("h3 off-reactor (nghttp3): a handler that throws from the thread pool is reset from the reactor, and the connection serves on", () =>
             AssertH3Throws((conn, calls) => new Nghttp3Connection(conn).RunAsync((_, writer) =>
