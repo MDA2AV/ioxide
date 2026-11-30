@@ -22,7 +22,7 @@ public sealed unsafe partial class TcpConnection
 
     internal int Generation => Volatile.Read(ref _generation);
 
-    /// <summary>Hand a consumed recv buffer back, routed by mode.</summary>
+    /// <summary>Hand a consumed recv buffer back, routed by the reactor's mode.</summary>
     public void ReturnBuffer(in SpscRecvRing.Item item)
     {
         if (Movable)
@@ -31,8 +31,10 @@ public sealed unsafe partial class TcpConnection
             return;
         }
 
-        // As before connections moved: the buffer is this reactor's, which drops it if its tag (Gen) is another life's.
-        if (IncrementalMode)
+        // As before connections moved: the buffer is this reactor's, which drops it if its tag (Gen) is another life's. By
+        // the reactor's mode, as the connection's own is cleared between lives: one handed back then would go to a shared
+        // ring an incremental reactor doesn't have, rather than to the tag check that drops it (#714).
+        if (_reactor.Incremental)
         {
             _reactor.EnqueueReturnQIncremental(Slot, item.Gen, item.Bid);
         }
@@ -53,15 +55,16 @@ public sealed unsafe partial class TcpConnection
 
         if (gen != Volatile.Read(ref _generation))
         {
-            // Late, in another life, which can be on another reactor. A ring of its own went with the life it was of.
-            if (!IncrementalMode)
+            // Late, in another life, which can be on another reactor. A ring of its own went with the life it was of. The
+            // fleet's reactors share one mode, which says so whether the object is in a life or between two (#714).
+            if (!reactor.Incremental)
             {
                 reactor.ReturnLate(ptr, bid);
             }
             return;
         }
 
-        if (IncrementalMode)
+        if (reactor.Incremental)
         {
             reactor.EnqueueReturnQIncremental(slot, tagGen, bid);
         }
