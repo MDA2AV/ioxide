@@ -48,6 +48,7 @@ public static unsafe partial class Native {
     public const int    IORING_CQE_BUFFER_SHIFT = 16;
     public const uint   IORING_REGISTER_PBUF_RING   = 22;
     public const uint   IORING_UNREGISTER_PBUF_RING = 23;
+    public const uint   IORING_REGISTER_PBUF_STATUS = 26;   // 6.8+: where the kernel is in a provided-buffer ring
     public const uint   IORING_REGISTER_RING_FDS    = 20;
     public const uint   IORING_UNREGISTER_RING_FDS  = 21;
     public const uint   IORING_POLL_ADD_MULTI   = 1u << 0;
@@ -179,6 +180,14 @@ public static unsafe partial class Native {
         public ulong user_data;
         public int   res;
         public uint  flags;
+    }
+
+    // Argument struct for IORING_REGISTER_PBUF_STATUS: the group asked for, and the ring head the kernel answers.
+    [StructLayout(LayoutKind.Sequential)]
+    public struct io_uring_buf_status {
+        public uint buf_group;
+        public uint head;
+        public fixed uint resv[8];
     }
 
     // Argument struct for IORING_REGISTER_PBUF_RING.

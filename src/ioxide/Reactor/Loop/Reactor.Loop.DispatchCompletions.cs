@@ -74,10 +74,23 @@ public sealed unsafe partial class Reactor
     // The kernel is done with the slab: complete the flush, then any teardown that waited for it.
     private void FinishSend(TcpConnection conn)
     {
+        // Before whoever waits for this flush is told, as it may well send on: the connection's next reactor tells it.
+        if (conn.MoveState == TcpConnection.MoveWaiting && conn.IdleButForTheSend && HandOver(conn, flushDone: true))
+        {
+            return;
+        }
+
         conn.CompleteFlush();
 
         if (conn.CloseAfterSend)
         {
+            EndMove(conn);
+            if (_recvStarved.Count > 0)
+            {
+                // A recv parked has no completion to end it, and left in the line its name could be answered by a later
+                // connection in the slot whose 16-bit tag is the same, whose recv would then be armed twice.
+                _recvStarved.Remove(NameOf(conn));
+            }
             Untrack(conn);
             conn.ReleaseReactorRef();
         }
