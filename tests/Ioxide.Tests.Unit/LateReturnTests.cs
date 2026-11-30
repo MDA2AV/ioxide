@@ -10,8 +10,9 @@ namespace Ioxide.Tests;
 /// many connections the reactor has taken since or lives the object has had. A completion's tag has room for 16 bits of
 /// the tag's generation, enough for what is stale for a pass at most; a buffer can come back any time, by when the slot's
 /// tenant 65,536 connections later - the same object, once the pool is small - has the same low 16 bits, as a connection
-/// that can move has of its life 65,536 lives later. Here those connections and lives are made by setting the counts, on
-/// a reactor that never runs, with the connection's ring in plain memory.
+/// that can move has of its life 65,536 lives later. Handed back before the later life's own slice or after it, and with
+/// numbers past 2^31. Here those connections and lives are made by setting the counts, on a reactor that never runs, with
+/// the connection's ring in plain memory.
 /// </summary>
 internal static unsafe class LateReturnTests
 {
@@ -31,19 +32,21 @@ internal static unsafe class LateReturnTests
                         () => LateReturn(movable, memories, queued));
                 }
             }
+
+            foreach (bool queued in new[] { false, true })
+            {
+                string how = $"{(movable ? "Rebalance" : "no Rebalance")}, {(queued ? "from another thread" : "on the reactor's thread")}";
+                runner.Test($"incremental: a buffer handed back after its life, behind the next life's own, counts for nothing, so the buffer's next fill goes back with its last slice ({how})",
+                    () => OwnFirstThenLate(movable, queued));
+                runner.Test($"incremental: a {(movable ? "life" : "tag")} past 2^31 is carried whole, and a buffer handed back from the one 65,536 before it is dropped ({how})",
+                    () => PastTheSignBit(movable, queued));
+            }
         }
     }
 
     private static void LateReturn(bool movable, bool memories, bool queued)
     {
-        var reactor = new Reactor(0, new ServerConfig
-        {
-            ReactorCount = 2, Udp = null,
-            Tcp = new TcpOptions { Rebalance = movable },
-            Incremental = new IncrementalOptions { MaxConnections = 4, RecvSlots = Entries, RecvBufferSize = 64 },
-        });
-        InitIncremental(reactor);
-        JoinFleet(reactor);   // only with Rebalance: a fleet's connections can move, and stamp their life
+        Reactor reactor = NewReactor(movable);
         var conn = new TcpConnection(reactor, -1, 64, 8);
 
         // The first life receives a slice of buffer 0, which its handler takes.
@@ -53,19 +56,8 @@ internal static unsafe class LateReturnTests
         SpscRecvRing.Item late = Receive(conn);
 
         // It ends with the slice still out, as a handler that let go before handing it back leaves it.
-        Untrack(reactor, conn);
-        FreeSlotsOf(reactor).Push(conn.Slot);
-        conn.Clear();
-
-        // 65,536 on: the next tag, or the object's next life, has the same low 16 bits.
-        if (movable)
-        {
-            GenerationOf(conn) = life + 65_536;
-        }
-        else
-        {
-            TcpGenerationOf(reactor) = tag + ushort.MaxValue;
-        }
+        EndLife(reactor, conn);
+        Wrap(reactor, conn, movable, tag, life);
 
         // The next life, on the same object in the same slot: buffer 0 is full, and its handler holds a slice of it.
         StartLife(reactor, conn);
@@ -87,6 +79,123 @@ internal static unsafe class LateReturnTests
             "control: the life's own buffer did not go back");
 
         conn.Dispose();
+    }
+
+    // The other order: the next life hands its own slice back first, which sends full buffer 0 to the kernel, and the late
+    // one comes after. Counted, it took buffer 0's count below nothing, so the buffer's next fill went back to the kernel with
+    // the first of its two slices, while the handler still held the second.
+    private static void OwnFirstThenLate(bool movable, bool queued)
+    {
+        Reactor reactor = NewReactor(movable);
+        var conn = new TcpConnection(reactor, -1, 64, 8);
+        StartLife(reactor, conn);
+        int tag = conn.TagGen, life = conn.Generation;
+        SpscRecvRing.Item late = Receive(conn);
+        EndLife(reactor, conn);
+        Wrap(reactor, conn, movable, tag, life);
+
+        StartLife(reactor, conn);
+        SpscRecvRing.Item own = Receive(conn);
+        conn.KernelDone![0] = true;
+        ushort tail = TailOf(conn);
+        HandBack(reactor, conn, own, memories: false, queued);
+        Assert.True(conn.RefCount![0] == 0 && !conn.KernelDone[0] && TailOf(conn) == (ushort)(tail + 1), "control: the life's own buffer did not go back");
+
+        HandBack(reactor, conn, late, memories: false, queued);
+        Assert.True(conn.RefCount[0] == 0, $"a buffer of the life before counted for this one, after its own went back: buffer 0 is held {conn.RefCount[0]} times");
+
+        // Buffer 0 fills again, in two slices: the handler hands the first back and holds the second.
+        SpscRecvRing.Item first = Receive(conn);
+        SpscRecvRing.Item second = Receive(conn);
+        conn.KernelDone[0] = true;
+        tail = TailOf(conn);
+        HandBack(reactor, conn, first, memories: false, queued);
+        Assert.True(conn.RefCount[0] == 1 && conn.KernelDone[0] && TailOf(conn) == tail,
+            $"buffer 0 went back to the kernel with a slice still held: held {conn.RefCount[0]} times, full {conn.KernelDone[0]}, "
+            + $"and went back {(ushort)(TailOf(conn) - tail)} times");
+        HandBack(reactor, conn, second, memories: false, queued);
+        Assert.True(conn.RefCount[0] == 0 && !conn.KernelDone[0] && TailOf(conn) == (ushort)(tail + 1),
+            "control: buffer 0 did not go back with its last slice");
+
+        conn.Dispose();
+    }
+
+    // A tag, or a life, past 2^31: int.MaxValue, and 65,536 on from it a negative number with the same low 16 bits. The
+    // stamp and the item carry it whole, so the late slice is dropped and the life's own goes back.
+    private static void PastTheSignBit(bool movable, bool queued)
+    {
+        Reactor reactor = NewReactor(movable);
+        var conn = new TcpConnection(reactor, -1, 64, 8);
+        if (movable)
+        {
+            GenerationOf(conn) = int.MaxValue;   // the first life's number is the last positive one
+        }
+        else
+        {
+            TcpGenerationOf(reactor) = int.MaxValue - 1;   // the next tag is the last positive one
+        }
+
+        StartLife(reactor, conn);
+        int tag = conn.TagGen, life = conn.Generation;
+        Assert.True((movable ? life : tag) == int.MaxValue, $"control: the first life's {(movable ? "life" : "tag")} is not int.MaxValue");
+        SpscRecvRing.Item late = Receive(conn);
+        EndLife(reactor, conn);
+        Wrap(reactor, conn, movable, tag, life);
+
+        StartLife(reactor, conn);
+        int was = movable ? life : tag, now = movable ? conn.Generation : conn.TagGen;
+        Assert.True(now < 0 && (ushort)now == (ushort)was, $"control: the next life's {now} is not negative with {was}'s low 16 bits");
+        SpscRecvRing.Item own = Receive(conn);
+        Assert.True(conn.Stamp == now && own.Gen == now, $"the stamp is {conn.Stamp} and the item carries {own.Gen}, not {now}");
+        conn.KernelDone![0] = true;
+        ushort tail = TailOf(conn);
+
+        HandBack(reactor, conn, late, memories: false, queued);
+        Assert.True(conn.RefCount![0] == 1 && conn.KernelDone[0] && TailOf(conn) == tail,
+            $"a buffer of the life before counted for the one past 2^31: held {conn.RefCount[0]} times, full {conn.KernelDone[0]}");
+
+        HandBack(reactor, conn, own, memories: false, queued);
+        Assert.True(conn.RefCount[0] == 0 && !conn.KernelDone[0] && TailOf(conn) == (ushort)(tail + 1),
+            $"the life's own slice, stamped {now}, did not take buffer 0 back: held {conn.RefCount[0]} times, full {conn.KernelDone[0]}");
+
+        conn.Dispose();
+    }
+
+    // Every tag past 16 bits from the first on, unless a test sets its own: an on-time hand-back has to carry the whole of
+    // it to the reactor, with Rebalance as without.
+    private static Reactor NewReactor(bool movable)
+    {
+        var reactor = new Reactor(0, new ServerConfig
+        {
+            ReactorCount = 2, Udp = null,
+            Tcp = new TcpOptions { Rebalance = movable },
+            Incremental = new IncrementalOptions { MaxConnections = 4, RecvSlots = Entries, RecvBufferSize = 64 },
+        });
+        InitIncremental(reactor);
+        JoinFleet(reactor);   // only with Rebalance: a fleet's connections can move, and stamp their life
+        TcpGenerationOf(reactor) = ushort.MaxValue;
+        return reactor;
+    }
+
+    // As Recycle ends a life, but for the kernel: out of the table, its slot free, and the object cleared for its next one.
+    private static void EndLife(Reactor reactor, TcpConnection conn)
+    {
+        Untrack(reactor, conn);
+        FreeSlotsOf(reactor).Push(conn.Slot);
+        conn.Clear();
+    }
+
+    // 65,536 on: the next tag, or the object's next life, has the same low 16 bits as the ones given.
+    private static void Wrap(Reactor reactor, TcpConnection conn, bool movable, int tag, int life)
+    {
+        if (movable)
+        {
+            GenerationOf(conn) = unchecked(life + 65_536);
+        }
+        else
+        {
+            TcpGenerationOf(reactor) = unchecked(tag + ushort.MaxValue);
+        }
     }
 
     // As an accept leaves a connection: tracked, and with its ring as SetupConnectionBufRing sets it up, but for the kernel.
