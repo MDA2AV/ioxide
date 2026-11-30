@@ -132,17 +132,25 @@ private static void KeylogCallback(nint ssl, nint line)
 
     <h3>The kTLS handoff (opt-in)</h3>
     <p>With <code>KernelTx</code> on, once the handshake is done and all server flights are
-    flushed, <code>Ktls.EnableTx</code> programs the TX keys into the socket and
+    flushed, <code>Ktls.Attach</code> puts the TLS ULP on the socket - unless the socket has left
+    ESTABLISHED, which the kernel refuses: a client whose FIN came in with its Finished keeps
+    BoringSSL both ways, and its request is answered in the turn that brought it. Then
+    <code>Ktls.EnableTx</code> programs the TX keys into the socket and
     <code>conn.SendOpFlags = 0</code> clears <code>MSG_WAITALL</code> (kTLS rejects it; the
     reactor's partial-send loop preserves correctness). From the next write on the kernel produces
-    the records - which is what makes the kTLS samples' bare <code>conn.Write</code> legal there
-    and nowhere else. <code>TlsSession.Write</code> is correct in either mode, which is why every
-    other sample goes through it. With <code>KernelRx</code> also on, the RX keys are programmed
-    at the same moment, with the record sequence advanced past whatever the handshake already
-    consumed - and a connection whose handshake left a partial record behind silently keeps the
-    userspace reader, because those bytes are gone for the kernel.</p>
-<p class="src"><b>TlsService.cs</b> · the handoff - program TX keys, then drop MSG_WAITALL</p>
-<pre><code class="language-csharp">if (_kernelTx)
+    the records - which is what makes the kTLS samples' bare <code>conn.Write</code> legal on a
+    session that reports <code>KernelTx</code>, and nowhere else. <code>TlsSession.Write</code> is
+    correct in either mode, which is why every other sample goes through it. With
+    <code>KernelRx</code> also on, the RX keys are programmed with the record sequence advanced past
+    whatever the handshake already consumed. A partial record left behind holds the handoff until
+    its rest arrives, for about a second and up to 1 MiB; past either the connection keeps the
+    userspace reader, because the bytes BoringSSL holds are gone for the kernel.</p>
+<p class="src"><b>TlsService.cs</b> · the handoff - attach the ULP, program TX keys, then drop MSG_WAITALL</p>
+<pre><code class="language-csharp">bool kernel = _options.KernelTx &amp;&amp; Ktls.Attach(conn.ClientFd);   // false: the socket left ESTABLISHED
+
+// ... the RX handoff, then the plaintext that rode in with the Finished ...
+
+if (kernel)
 {
     Ktls.EnableTx(conn.ClientFd, secret);
     conn.SendOpFlags = 0;                // clear MSG_WAITALL - kTLS rejects it (EOPNOTSUPP)
@@ -162,11 +170,13 @@ private static void KeylogCallback(nint ssl, nint line)
     frees both BIOs) and releases the ex_data handle.</p>
 
     <h2>Ktls &middot; <span class="dim">Ktls.cs</span></h2>
-    <p>The kernel-TLS transmit offload. <code>EnableTx</code> derives the record key (16B) and IV (12B)
+    <p>The kernel-TLS transmit offload. <code>Attach</code> puts the ULP on the socket with
+    <code>setsockopt(SOL_TCP, TCP_ULP, "tls")</code> as soon as the handshake is done, and returns
+    false on ENOTCONN - a socket that has left ESTABLISHED, which is the peer's doing and not the
+    module's - rather than throwing. <code>EnableTx</code> derives the record key (16B) and IV (12B)
     from the server traffic secret with RFC 8446 HKDF-Expand-Label (the 12-byte TLS 1.3 nonce is split
     into the kernel's salt[4] + iv[8]; the record sequence stays 0, valid because tickets are off),
-    then <code>setsockopt(SOL_TCP, TCP_ULP, "tls")</code> attaches the ULP and
-    <code>setsockopt(SOL_TLS, TLS_TX, &amp;cryptoInfo)</code> installs the keys. All key material -
+    then <code>setsockopt(SOL_TLS, TLS_TX, &amp;cryptoInfo)</code> installs the keys. All key material -
     the derived key/iv, the crypto-info struct, and the captured secret - is zeroed in a
     <code>finally</code> with <code>CryptographicOperations.ZeroMemory</code> once programmed.
     <code>EnableRx</code> is the same dance for the receive keys, taking the record sequence the
@@ -174,8 +184,17 @@ private static void KeylogCallback(nint ssl, nint line)
     <code>SendCloseNotify</code> sends a <code>{warning, close_notify}</code> alert as a control
     message (<code>sendmsg</code> with a <code>SOL_TLS / TLS_SET_RECORD_TYPE = alert</code> cmsg),
     best-effort.</p>
-<p class="src"><b>Ktls.cs</b> · derive the AES-128-GCM key/iv, then attach the ULP and install the TX keys</p>
-<pre><code class="language-csharp">public static unsafe void EnableTx(int fd, byte[] serverTrafficSecret)
+<p class="src"><b>Ktls.cs</b> · attach the ULP after the handshake; derive the AES-128-GCM key/iv and install the TX keys</p>
+<pre><code class="language-csharp">public static unsafe bool Attach(int fd)
+{
+    if (setsockopt(fd, SOL_TCP, TCP_ULP, "tls") == 0)
+        return true;
+    if (errno == ENOTCONN)
+        return false;                    // left ESTABLISHED: the peer's FIN is in, or it is gone
+    throw new IOException($"kTLS: TCP_ULP failed (errno {errno})");   // ENOENT adds the module hint
+}
+
+public static unsafe void EnableTx(int fd, byte[] serverTrafficSecret)
 {
     byte[] key   = ExpandLabel(serverTrafficSecret, "key", 16);   // RFC 8446 HKDF-Expand-Label
     byte[] nonce = ExpandLabel(serverTrafficSecret, "iv", 12);
@@ -191,12 +210,6 @@ private static void KeylogCallback(nint ssl, nint line)
         for (int i = 0; i &lt; 4;  i++) info.Salt[i] = nonce[i];      // 12-byte nonce → salt[4] + iv[8]
         for (int i = 0; i &lt; 8;  i++) info.Iv[i]   = nonce[4 + i];
 
-        ReadOnlySpan&lt;byte&gt; ulp = "tls"u8;
-        fixed (byte* p = ulp)
-        {
-            if (setsockopt(fd, SOL_TCP, TCP_ULP, p, 3) != 0)
-                throw new IOException($"kTLS: TCP_ULP failed (errno {Marshal.GetLastPInvokeError()})");
-        }
         if (setsockopt(fd, SOL_TLS, TLS_TX, &amp;info, (uint)sizeof(CryptoInfoAesGcm128)) != 0)
             throw new IOException($"kTLS: TLS_TX failed (errno {Marshal.GetLastPInvokeError()})");
     }

@@ -77,6 +77,9 @@ public sealed class TlsOptions
     ///
     /// Enforced on the reactor's timer, so the granularity is the tick (~250 ms) and a connection
     /// is closed at the first tick after its deadline rather than exactly on it.
+    ///
+    /// The deadline ends with the handshake. The <see cref="KernelRx"/> handoff that may follow it
+    /// is bounded on its own, and from there the connection is the handler's.
     /// </summary>
     public int HandshakeTimeoutMs { get; init; } = 10_000;
 
@@ -182,8 +185,8 @@ public sealed class TlsOptions
     /// The handoff must land on a record boundary. Whatever the handshake already pulled off the
     /// socket is invisible to the kernel: BoringSSL decrypts it, and the record sequence the kernel
     /// starts at accounts for it. When what arrived ends inside a record, the handshake waits for
-    /// the rest of that record before handing over; a connection whose records keep arriving cut
-    /// past 1 MiB stays on the userspace path.
+    /// the rest of that record before handing over, for about a second; a connection whose rest
+    /// takes longer, or whose records keep arriving cut past 1 MiB, stays on the userspace path.
     ///
     /// And a recv can then fail with EIO. With kTLS RX a non-application-data record - a TLS 1.3
     /// KeyUpdate, or an alert - is only retrievable through recvmsg with a TLS_GET_RECORD_TYPE
@@ -214,6 +217,11 @@ public sealed class TlsOptions
     /// a handler writes plaintext straight to the connection; without it BoringSSL has to encrypt
     /// first. <see cref="TlsSession.Write"/> is correct either way and is what samples use - a bare
     /// <c>connection.Write</c> on a session with this off puts CLEARTEXT on the wire.
+    ///
+    /// And it is not granted to every connection. The kernel's TLS attaches only to an established
+    /// socket, so a client whose FIN came in with its Finished - one that sent its request and
+    /// half-closed - is served by BoringSSL both ways; <see cref="TlsSession.KernelTx"/> says which
+    /// a connection got.
     /// </summary>
     public bool KernelTx { get; init; }
 }

@@ -120,7 +120,7 @@ for (int i = 0; i < threads.Length; i++)
             // A request can ride in with the handshake's final flight - answer it before parking
             // in ReadAsync, or the client waits on a response we never send.
             carry.Append(tls.DrainPlaintext());
-            if (Answer(conn, carry, response))
+            if (Answer(conn, tls, carry, response))
             {
                 await conn.FlushAsync();
             }
@@ -139,7 +139,7 @@ for (int i = 0; i < threads.Length; i++)
                     }
                 }
 
-                if (Answer(conn, carry, response))
+                if (Answer(conn, tls, carry, response))
                 {
                     await conn.FlushAsync();
                 }
@@ -179,7 +179,7 @@ static unsafe void Decrypt(TlsSession tls, in SpscRecvRing.Item item, Carry carr
 
 // One response per COMPLETE request in the carry, and none for a partial one. Returns whether
 // anything was written, so the caller flushes once for the batch rather than once per request.
-static bool Answer(TcpConnection conn, Carry carry, ReadOnlyMemory<byte> response)
+static bool Answer(TcpConnection conn, TlsSession tls, Carry carry, ReadOnlyMemory<byte> response)
 {
     bool wrote = false;
     int end;
@@ -188,10 +188,19 @@ static bool Answer(TcpConnection conn, Carry carry, ReadOnlyMemory<byte> respons
     {
         carry.Consume(end + 4);
 
-        // PLAINTEXT into the slab - safe only because KernelTx = true above. TlsSession.Write
-        // is the call that is correct either way, and is what every other sample uses; this one
-        // spells it out because demonstrating the kTLS write path is the point of the file.
-        conn.Write(response.Span);
+        // PLAINTEXT into the slab - safe only where the kernel encrypts this connection. KernelTx =
+        // true above asks for that, and the session says whether it was granted: a client whose FIN
+        // came in with its Finished is served by BoringSSL. TlsSession.Write is the call that is
+        // correct either way, and is what every other sample uses; this one spells it out because
+        // demonstrating the kTLS write path is the point of the file.
+        if (tls.KernelTx)
+        {
+            conn.Write(response.Span);
+        }
+        else
+        {
+            tls.Write(conn, response.Span);
+        }
 
         wrote = true;
     }

@@ -25,10 +25,11 @@ internal static unsafe class Ktls
     [DllImport("libc", SetLastError = true)]
     private static extern int setsockopt(int fd, int level, int optname, void* optval, uint optlen);
 
+    private const int ENOENT = 2;
     private const int ENOTCONN = 107;
 
     /// <summary>
-    /// Throws unless this process can put the kernel's tls ULP on a socket, as <see cref="EnableTx"/> does after each
+    /// Throws unless this process can put the kernel's tls ULP on a socket, as <see cref="Attach"/> does after each
     /// handshake. TCP_ULP on an unconnected socket finds the module, loading it if the caller may, then refuses with
     /// ENOTCONN; ENOENT means there is none.
     /// </summary>
@@ -62,6 +63,36 @@ internal static unsafe class Ktls
         }
     }
 
+    /// <summary>
+    /// Puts the kernel's tls ULP on an accepted socket, for <see cref="EnableTx"/> and <see cref="EnableRx"/> to program.
+    /// Until they do, the socket carries bytes as it did. False when the socket has left ESTABLISHED, which net/tls
+    /// refuses with ENOTCONN: its peer's FIN is already in (CLOSE_WAIT), or it was reset or shut down. That is the peer's
+    /// doing, not the module's, and the connection can keep BoringSSL: a socket in CLOSE_WAIT still sends.
+    /// </summary>
+    public static bool Attach(int fd)
+    {
+        int errno;
+        ReadOnlySpan<byte> ulp = "tls"u8;
+        fixed (byte* p = ulp)
+        {
+            errno = setsockopt(fd, SOL_TCP, TCP_ULP, p, 3) == 0 ? 0 : Marshal.GetLastPInvokeError();
+        }
+
+        if (errno == 0)
+        {
+            return true;
+        }
+        if (errno == ENOTCONN)
+        {
+            return false;
+        }
+
+        // Only ENOENT means the module. EnsureAvailable found it at Start, so it has gone since.
+        throw new IOException(errno == ENOENT
+            ? $"kTLS: TCP_ULP failed (errno {errno}); is the 'tls' kernel module available?"
+            : $"kTLS: TCP_ULP failed (errno {errno})");
+    }
+
     /// <summary>tls12_crypto_info_aes_gcm_128 - the layout the kernel expects (40 bytes).</summary>
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     private struct CryptoInfoAesGcm128
@@ -86,17 +117,17 @@ internal static unsafe class Ktls
     /// those records are gone from the socket by the time we get here.
     /// </param>
     public static void EnableRx(int fd, byte[] clientTrafficSecret, ulong recordSequence)
-        => Program(fd, TLS_RX, "TLS_RX", clientTrafficSecret, recordSequence, installUlp: false);
+        => Program(fd, TLS_RX, "TLS_RX", clientTrafficSecret, recordSequence);
 
     /// <summary>Enable kTLS TX with keys derived from the TLS 1.3 server traffic secret.</summary>
     /// <remarks>
-    /// Runs first. TX installs the TCP_ULP that RX then rides on, and a socket with RX enabled and
-    /// TX not would send cleartext.
+    /// On a socket <see cref="Attach"/> took, and before RX: a socket with RX enabled and TX not
+    /// would send cleartext.
     /// </remarks>
     public static void EnableTx(int fd, byte[] serverTrafficSecret)
         // Record sequence 0: session tickets are disabled under kTLS, so no server record went out
         // under the application traffic key before the handoff.
-        => Program(fd, TLS_TX, "TLS_TX", serverTrafficSecret, recordSequence: 0, installUlp: true);
+        => Program(fd, TLS_TX, "TLS_TX", serverTrafficSecret, recordSequence: 0);
 
     /// <summary>
     /// Whether the record a kTLS RX socket holds next is the peer's close_notify. A plain recv stops
@@ -136,14 +167,13 @@ internal static unsafe class Ktls
     /// direction of the socket.
     /// </summary>
     /// <remarks>
-    /// One body for both directions, because they only ever differed in three things: which
-    /// direction to program, whether the record sequence is non-zero, and whether TCP_ULP has to be
-    /// installed first. Everything else - the two HKDF expansions, the layout of the crypto info,
-    /// and above all the zeroing of every copy of the key material in the finally - was written
-    /// twice, which is one place too many for a routine that handles keys.
+    /// One body for both directions, because they only ever differed in two things: which
+    /// direction to program, and whether the record sequence is non-zero. Everything else - the two
+    /// HKDF expansions, the layout of the crypto info, and above all the zeroing of every copy of
+    /// the key material in the finally - was written twice, which is one place too many for a
+    /// routine that handles keys.
     /// </remarks>
-    private static void Program(int fd, int optname, string what, byte[] trafficSecret,
-        ulong recordSequence, bool installUlp)
+    private static void Program(int fd, int optname, string what, byte[] trafficSecret, ulong recordSequence)
     {
         byte[] key = ExpandLabel(trafficSecret, "key", 16);
         byte[] nonce = ExpandLabel(trafficSecret, "iv", 12);
@@ -164,19 +194,6 @@ internal static unsafe class Ktls
             for (int i = 0; i < 8; i++)
             {
                 info.RecSeq[i] = (byte)(recordSequence >> ((7 - i) * 8));
-            }
-
-            if (installUlp)
-            {
-                ReadOnlySpan<byte> ulp = "tls"u8;
-                fixed (byte* p = ulp)
-                {
-                    if (setsockopt(fd, SOL_TCP, TCP_ULP, p, 3) != 0)
-                    {
-                        throw new IOException(
-                            $"kTLS: TCP_ULP failed (errno {Marshal.GetLastPInvokeError()}); is the 'tls' kernel module available?");
-                    }
-                }
             }
 
             if (setsockopt(fd, SOL_TLS, optname, &info, (uint)sizeof(CryptoInfoAesGcm128)) != 0)

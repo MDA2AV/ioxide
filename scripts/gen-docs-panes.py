@@ -95,8 +95,10 @@ PANES = {
         "the <code>KernelRx</code> line - the half you would deploy today. The KernelTx line is what "
         "makes the <code>conn.Write</code> below legal: it puts PLAINTEXT into the slab and the "
         "kernel turns it into records. Without it the same call would put <b>cleartext on the "
-        "wire</b>, which is why every other sample goes through <code>TlsSession.Write</code> - "
-        "correct in either mode. Compare "
+        "wire</b>, and so it would on a connection the kernel was not granted - a client whose FIN "
+        "came in with its Finished keeps BoringSSL - which is why the call asks the session first, "
+        "and every other sample goes through <code>TlsSession.Write</code> - correct in either mode. "
+        "Compare "
         "<label for=\"tab-tlsossl\" class=\"ex-jump\">openssl &middot; raw</label>."),
     "tlshybrid": (
         "Tls/KtlsTx", "hybrid &middot; raw ring", "ioxide",
