@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using ioxide;
@@ -32,6 +35,8 @@ internal static class ReactorLoopTests
         RegisterThrowingContinuation(runner);
         RegisterThrowingCancelAtStop(runner);
         RegisterThrowingCancelAfterStop(runner);
+        RegisterResubmittingCompletions(runner);
+        RegisterThrowingReadContinuation(runner);
     }
 
     private const int BusyMs = 1_500;
@@ -394,9 +399,12 @@ internal static class ReactorLoopTests
                 };
 
                 // Submitted together. The first ends at 1 ms and holds the reactor while the others end, the throwing one
-                // first, so the next enter reaps them all at once: a batch is what one enter brings (DEFER_TASKRUN).
+                // first, so the next enter reaps them all at once: a batch is what one enter brings (DEFER_TASKRUN). The
+                // throwing one has the waits' deadline and is submitted before them, so it ends first by microseconds: a
+                // reactor held up past 1 ms (preempted, or a GC) that entered between its end and theirs would reap it
+                // without them.
                 ValueTask<int> holder = new RingTimer(r).DelayAsync(1);
-                r.SubmitTimeout(4_000_000, throwing);
+                r.SubmitTimeout(5_000_000, throwing);
                 Task<int>[] waits = Enumerable.Range(0, BatchWaits)
                     .Select(_ => Reaped(new RingTimer(r).DelayAsync(5), r, order, batches)).ToArray();
 
@@ -515,9 +523,12 @@ internal static class ReactorLoopTests
     {
         // With nothing in the table and no connection, the stop's first pass ends the loop, and an op handed over that the
         // reactor never took is cancelled from the teardown, on the thread pool (DrainStoppedOps). A throw there would be
-        // an unhandled exception, which ends the process, OnFault or not: without the guard this test ends the run.
+        // an unhandled exception, which ends the process, OnFault or not: TakeEscapedThrows takes this test's instead, so
+        // without the guard the test fails and the run goes on.
         runner.Test("loop: a ring op handed over to a reactor that stops before taking it, whose completion throws as it is cancelled on the thread pool, ends nothing", () =>
         {
+            TakeEscapedThrows();
+            int escaped = Volatile.Read(ref _escaped);
             using var stderr = new StderrCapture();
             Exception? fault = null;
             var reactor = new Reactor(0, new ServerConfig { ReactorCount = 1, Tcp = null, Udp = null })
@@ -543,8 +554,10 @@ internal static class ReactorLoopTests
                 release.Set();
 
                 Assert.True(thread.Join(5_000), "the reactor did not stop");
-                Assert.True(SpinWait.SpinUntil(() => stderr.Text.Contains("ring op completion threw"), 5_000),
+                Assert.True(SpinWait.SpinUntil(() => stderr.Text.Contains("ring op completion threw") || Volatile.Read(ref _escaped) != escaped, 5_000),
                     $"the op the reactor never took was not cancelled, or its throw not reported: [{stderr.Text}]");
+                Assert.True(Volatile.Read(ref _escaped) == escaped,
+                    "the completion's throw was unhandled on the thread pool, which ends a host's process (here the test's handler took it)");
                 Assert.True(fault is null, $"the stop ended as a fault: OnFault was told {fault?.GetType().Name}: {fault?.Message}");
                 Assert.True(throwing.Calls == 1 && throwing.Result == -ECANCELED && throwing.On is null && throwing.OnThreadPool,
                     $"the op was not cancelled once from the teardown, on the thread pool: {throwing.Calls} calls, result {throwing.Result}, "
@@ -558,8 +571,288 @@ internal static class ReactorLoopTests
         });
     }
 
+    private const int PromptStopMs = 500;   // a stop with nothing held ends in a few ms; a slot left taken holds it for StopDrainMs, 1 s
+
+    private static void RegisterResubmittingCompletions(Runner runner)
+    {
+        // The slot is freed before Complete, so a completion that submits its next op and then throws leaves that op on the
+        // slot it was freed from (the free list is a stack) while the throw goes by: the op must still complete there, and
+        // the table be whole afterwards.
+        runner.Test("loop: a ring op's completion that submits again and then throws leaves that op to complete on the slot it was freed from, the table whole and the stop prompt", () =>
+        {
+            using var stderr = new StderrCapture();
+            (Reactor reactor, Thread thread, StrongBox<Exception?> fault) = StartBare();
+            try
+            {
+                var completion = new ResubmitThenThrow(reactor, rounds: 3);
+                reactor.SubmitTimeout(1_000_000, completion);   // 1 ms, handed over
+                Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref completion.Calls) == 4, 5_000),
+                    $"the completion was called {Volatile.Read(ref completion.Calls)} times, not 4: a throw ended the ops it had submitted");
+
+                (int free, int slots) = OnReactorThread(reactor, () => (OpFreeTop(reactor), OpTargets(reactor).Length));
+                Assert.True(free == slots, $"{slots - free} op slots still taken once every op had completed");
+                Assert.True(completion.Results.All(result => result == RingTimer.ETime), $"the ops ended {string.Join(",", completion.Results)}");
+                Assert.True(completion.Slots.Distinct().Count() == 1,
+                    $"the ops submitted from the completion took slots {string.Join(",", completion.Slots)}, not the one it was freed from");
+                Assert.True(fault.Value is null && thread.IsAlive, $"the reactor ended, by OnFault: {fault.Value}");
+
+                var stop = Stopwatch.StartNew();
+                reactor.Stop();
+                Assert.True(thread.Join(5_000), "the reactor did not stop");
+                Assert.True(stop.ElapsedMilliseconds < PromptStopMs, $"the stop took {stop.ElapsedMilliseconds} ms: an op slot was left taken");
+                Assert.True(Occurrences(stderr.Text, "ring op completion threw: System.InvalidOperationException: thrown after submitting again") == 4,
+                    $"not each of the 4 throws was reported: [{stderr.Text}]");
+            }
+            finally
+            {
+                reactor.Stop();
+                thread.Join(5_000);
+            }
+        });
+
+        // A completion that submits again whatever it was told, as a loop that ignores its results does, is refused by a
+        // stopping reactor: the submit throws ObjectDisposedException out of Complete. Cancelled in the table by the stop,
+        // that throw comes through the dispatch.
+        runner.Test("loop: a ring op's completion that submits again as a stop cancels it is refused, the refusal is reported, and the stop stays a stop and is prompt", () =>
+        {
+            using var stderr = new StderrCapture();
+            (Reactor reactor, Thread thread, StrongBox<Exception?> fault) = StartBare();
+            try
+            {
+                var completion = new ResubmitAlways(reactor);
+                OnReactorThread(reactor, () =>
+                {
+                    reactor.SubmitTimeout(600_000_000_000, completion);   // 10 minutes, in the table
+                    return true;
+                });
+
+                var stop = Stopwatch.StartNew();
+                reactor.Stop();
+                Assert.True(thread.Join(5_000), "the reactor did not stop");
+                Assert.True(fault.Value is null, $"the stop ended as a fault: OnFault was told {fault.Value?.GetType().Name}: {fault.Value?.Message}");
+                Assert.True(stop.ElapsedMilliseconds < PromptStopMs, $"the stop took {stop.ElapsedMilliseconds} ms");
+                Assert.True(completion.Calls == 1 && completion.LastResult == -ECANCELED && !completion.OnThreadPool,
+                    $"{completion.Calls} calls, the last with {completion.LastResult}, {(completion.OnThreadPool ? "on" : "off")} the pool");
+                Assert.True(stderr.Text.Contains("ring op completion threw: System.ObjectDisposedException"), $"the refusal was not reported: [{stderr.Text}]");
+            }
+            finally
+            {
+                reactor.Stop();
+                thread.Join(5_000);
+            }
+        });
+
+        // The same refusal on the thread pool, for an op the reactor stopped before taking.
+        runner.Test("loop: a ring op's completion that submits again as it is cancelled on the thread pool, after a stop, is refused, and the refusal is reported and ends nothing", () =>
+        {
+            TakeEscapedThrows();
+            int escaped = Volatile.Read(ref _escaped);
+            using var stderr = new StderrCapture();
+            (Reactor reactor, Thread thread, StrongBox<Exception?> fault) = StartBare();
+            try
+            {
+                var completion = new ResubmitAlways(reactor);
+                using var held = new ManualResetEventSlim();
+                using var release = new ManualResetEventSlim();
+                reactor.ScheduleOnReactor(_ =>
+                {
+                    held.Set();
+                    release.Wait(5_000);
+                }, null);
+                Assert.True(held.Wait(5_000), "the reactor never ran the post");
+
+                reactor.SubmitTimeout(600_000_000_000, completion);   // handed over while the reactor is held: never taken
+                reactor.Stop();
+                release.Set();
+
+                Assert.True(thread.Join(5_000), "the reactor did not stop");
+                Assert.True(SpinWait.SpinUntil(() => stderr.Text.Contains("ring op completion threw") || Volatile.Read(ref _escaped) != escaped, 5_000),
+                    $"the op the reactor never took was not cancelled, or the refusal not reported: [{stderr.Text}]");
+                Assert.True(Volatile.Read(ref _escaped) == escaped,
+                    "the refusal was unhandled on the thread pool, which ends a host's process (here the test's handler took it)");
+                Assert.True(fault.Value is null, $"the stop ended as a fault: OnFault was told {fault.Value?.GetType().Name}: {fault.Value?.Message}");
+                Assert.True(completion.Calls == 1 && completion.LastResult == -ECANCELED && completion.OnThreadPool,
+                    $"{completion.Calls} calls, the last with {completion.LastResult}, {(completion.OnThreadPool ? "on" : "off")} the pool");
+                Assert.True(stderr.Text.Contains("ring op completion threw: System.ObjectDisposedException"), $"the refusal was not reported: [{stderr.Text}]");
+            }
+            finally
+            {
+                reactor.Stop();
+                thread.Join(5_000);
+            }
+        });
+    }
+
+    private static void RegisterThrowingReadContinuation(Runner runner)
+    {
+        // Left out of #671 on purpose: a TCP receive resumes what waits on the connection's read inline, inside the dispatch,
+        // with no guard, which would sit on every receive. An async method's throw stays in its task, but a continuation hung
+        // on ReadAsync by hand that throws unwinds the loop, as a ring op's completion did. FlushAsync's is resumed the same
+        // way, by the send's completion.
+        runner.Pending("loop: a continuation hung by hand on a connection's ReadAsync that throws is caught as one on a RingOpSource is, and the reactor goes on", () =>
+        {
+            var fault = new StrongBox<Exception?>();
+            int port = TestServer.NextPort();
+            using var started = new ManualResetEventSlim();
+            using var hung = new ManualResetEventSlim();
+            int ran = 0;
+            var reactor = new Reactor(0, new ServerConfig
+            {
+                ReactorCount = 1,
+                RecvBufferSize = 4096,
+                RecvSlots = 64,
+                Udp = null,
+                Tcp = new TcpOptions { Port = (ushort)port, WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 64 },
+            })
+            {
+                OnStart = _ => started.Set(),   // the listener is open by then, and the accept follows
+                OnFault = (_, e) => fault.Value = e,
+                TcpHandle = (_, connection) =>
+                {
+                    // Nothing has been sent yet, so the read waits; the connection is held, its end is the continuation's.
+                    ValueTask<RecvSnapshot> read = connection.ReadAsync();
+                    if (!read.IsCompleted)
+                    {
+                        read.GetAwaiter().UnsafeOnCompleted(() =>
+                        {
+                            Volatile.Write(ref ran, 1);
+                            throw new InvalidOperationException("a read continuation that throws, on purpose");
+                        });
+                        hung.Set();
+                    }
+                    return Task.CompletedTask;
+                },
+            };
+            var thread = new Thread(reactor.Run) { IsBackground = true };
+            thread.Start();
+            try
+            {
+                Assert.True(started.Wait(5_000), "the reactor never started");
+                using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                client.Connect(IPAddress.Loopback, port);
+                Assert.True(hung.Wait(5_000), "the handler's read did not wait, so it hung no continuation");
+                client.Send(Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost: x\r\n\r\n"));
+
+                Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref ran) == 1, 5_000), "the read never completed");
+                thread.Join(200);
+                Assert.True(fault.Value is null && thread.IsAlive,
+                    $"a read continuation that threw ended the reactor{(fault.Value is null ? "" : $", by OnFault: {fault.Value.GetType().Name}: {fault.Value.Message}")}");
+            }
+            finally
+            {
+                reactor.Stop();
+                thread.Join(5_000);
+            }
+        }, because: "left out of #671 (PR #713) on purpose: a TCP receive resumes the connection's read waiter inline in the "
+                    + "dispatch, with no guard, so a continuation hung on ReadAsync by hand that throws unwinds the loop and ends the "
+                    + "reactor; a guard there would sit on every receive",
+           failsWith: "a read continuation that threw ended the reactor");
+    }
+
+    // A reactor with no transport, running once it has run a post.
+    private static (Reactor, Thread, StrongBox<Exception?>) StartBare()
+    {
+        var fault = new StrongBox<Exception?>();
+        var reactor = new Reactor(0, new ServerConfig { ReactorCount = 1, Tcp = null, Udp = null })
+        {
+            OnFault = (_, e) => fault.Value = e,
+        };
+        var thread = new Thread(reactor.Run) { IsBackground = true };
+        thread.Start();
+        OnReactorThread(reactor, () => true);
+        return (reactor, thread, fault);
+    }
+
+    private static T OnReactorThread<T>(Reactor reactor, Func<T> call)
+    {
+        var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        reactor.ScheduleOnReactor(_ => result.SetResult(call()), null);
+        Assert.True(result.Task.Wait(5_000), "the reactor never ran the post");
+        return result.Task.Result;
+    }
+
+    private static int Occurrences(string text, string what)
+    {
+        int count = 0;
+        for (int at = text.IndexOf(what, StringComparison.Ordinal); at >= 0; at = text.IndexOf(what, at + what.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+        return count;
+    }
+
+    // Submits its next op first, then throws.
+    private sealed class ResubmitThenThrow(Reactor reactor, int rounds) : IRingCompletion
+    {
+        public int Calls;
+        public readonly List<int> Results = [];
+        public readonly List<int> Slots = [];
+        private int _left = rounds;
+
+        public void Complete(int result)
+        {
+            Results.Add(result);
+            if (_left-- > 0)
+            {
+                reactor.SubmitTimeout(1_000_000, this);
+                Slots.Add(Array.IndexOf(OpTargets(reactor), this));
+            }
+            Interlocked.Increment(ref Calls);
+            throw LetOut(new InvalidOperationException("thrown after submitting again, on purpose"));
+        }
+    }
+
+    // Submits again whatever it was told.
+    private sealed class ResubmitAlways(Reactor reactor) : IRingCompletion
+    {
+        public int Calls;
+        public int LastResult;
+        public bool OnThreadPool;
+
+        public void Complete(int result)
+        {
+            LastResult = result;
+            OnThreadPool = Thread.CurrentThread.IsThreadPoolThread;
+            Interlocked.Increment(ref Calls);
+            try
+            {
+                reactor.SubmitTimeout(1_000_000, this);
+            }
+            catch (Exception e)
+            {
+                LetOut(e);
+                throw;
+            }
+        }
+    }
+
+    // The runtime takes one unhandled-exception handler per process. This one takes only what a completion of this file let
+    // out (LetOut), which reaches it only when a completion's throw is left unhandled on the thread pool; any other ends the
+    // process as before.
+    private static int _escaped;
+    private static int _taken;
+
+    private static void TakeEscapedThrows()
+    {
+        if (Interlocked.Exchange(ref _taken, 1) == 0)
+        {
+            ExceptionHandling.SetUnhandledExceptionHandler(e => e.Data.Contains(LetOutKey) && Interlocked.Increment(ref _escaped) > 0);
+        }
+    }
+
+    private const string LetOutKey = "ReactorLoopTests.LetOut";
+
+    // Marks what a completion of this file throws, its own or a refused submit's, for the handler above.
+    private static Exception LetOut(Exception e)
+    {
+        e.Data[LetOutKey] = true;
+        return e;
+    }
+
     private sealed class ThrowingCompletion : IRingCompletion
     {
+        public const string Thrown = "a completion that throws, on purpose";
+
         public bool Called;
         public int Calls;
         public int Result;
@@ -575,11 +868,11 @@ internal static class ReactorLoopTests
             Seen?.Invoke();
             Interlocked.Increment(ref Calls);
             Volatile.Write(ref Called, true);
-            throw new InvalidOperationException("a completion that throws, on purpose");
+            throw LetOut(new InvalidOperationException(Thrown));
         }
     }
 
-    /// <summary>What is written to stderr while it is held, from any thread, and not passed on; the original is back once it is disposed.</summary>
+    /// <summary>What is written to stderr while it is held, from any thread, passed on as well; the original is back once it is disposed.</summary>
     private sealed class StderrCapture : TextWriter
     {
         private readonly TextWriter _original = Console.Error;
@@ -602,6 +895,7 @@ internal static class ReactorLoopTests
 
         public override void Write(char value)
         {
+            _original.Write(value);
             lock (_text)
             {
                 _text.Append(value);
@@ -610,6 +904,7 @@ internal static class ReactorLoopTests
 
         public override void Write(string? value)
         {
+            _original.Write(value);
             lock (_text)
             {
                 _text.Append(value);
@@ -618,6 +913,7 @@ internal static class ReactorLoopTests
 
         public override void Write(char[] buffer, int index, int count)
         {
+            _original.Write(buffer, index, count);
             lock (_text)
             {
                 _text.Append(buffer, index, count);
@@ -633,6 +929,14 @@ internal static class ReactorLoopTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_ring")]
     private static extern ref Ring RingOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_opFreeTop")]
+    private static extern ref int OpFreeTopField(Reactor reactor);
+
+    private static int OpFreeTop(Reactor reactor) => OpFreeTopField(reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_opTargets")]
+    private static extern ref IRingCompletion?[] OpTargets(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_wakeFd")]
     private static extern ref int WakeFdOf(Reactor reactor);
