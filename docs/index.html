@@ -2360,7 +2360,9 @@ for (int i = 0; i &lt; threads.Length; i++)
                 return;   // this sample only serves h2; see Playground/Http2/Tls for the fallback
             }
 
-            await new Http2Connection(new StreamDuplexPipe(ssl)).RunAsync(
+            // The stack over an SslStream can&#x27;t see the connection: given its host, it serves wherever the connection is,
+            // which TcpOptions.Rebalance can change, and wherever this line runs.
+            await new Http2Connection(new StreamDuplexPipe(ssl), conn.RingHost).RunAsync(
                 _ =&gt; new Http2Response { Status = 200, Body = body });
         }
         catch (Exception e)

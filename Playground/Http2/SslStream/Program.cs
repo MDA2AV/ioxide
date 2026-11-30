@@ -76,10 +76,6 @@ for (int i = 0; i < threads.Length; i++)
     reactor.TcpHandle = async (r, conn) =>
     {
         SslStream? ssl = null;
-
-        // The stack over an SslStream can't see the connection, so it stays on this reactor: with TcpOptions.Rebalance
-        // the connection has to stay too, or its reads would cross to here from wherever it went.
-        conn.Pinned = true;
         try
         {
             ssl = new SslStream(new TcpConnectionStream(conn), leaveInnerStreamOpen: false);
@@ -97,7 +93,9 @@ for (int i = 0; i < threads.Length; i++)
                 return;   // this sample only serves h2; see Playground/Http2/Tls for the fallback
             }
 
-            await new Http2Connection(new StreamDuplexPipe(ssl)).RunAsync(
+            // The stack over an SslStream can't see the connection: given its host, it serves wherever the connection is,
+            // which TcpOptions.Rebalance can change, and wherever this line runs.
+            await new Http2Connection(new StreamDuplexPipe(ssl), conn.RingHost).RunAsync(
                 _ => new Http2Response { Status = 200, Body = body });
         }
         catch (Exception e)
