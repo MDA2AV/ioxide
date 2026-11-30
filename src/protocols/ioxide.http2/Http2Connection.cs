@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using ioxide.tls;
 
 namespace ioxide.http2;
@@ -29,9 +30,14 @@ namespace ioxide.http2;
 /// Given the connection or one of those two pipes, it follows the connection to whichever reactor that
 /// is on (<c>TcpOptions.Rebalance</c>). Over a pipe of another kind it is served on the host it is
 /// given, and given the connection's <c>RingHost</c> follows it the same way; given none, it stays on
-/// the reactor <c>RunAsync</c> is called on, and its connection has to be pinned (<c>TcpConnection.Pinned</c>).
+/// the reactor <c>RunAsync</c> is called on, or called off every reactor on the first one a read of it
+/// completes on, and its connection has to be pinned (<c>TcpConnection.Pinned</c>).
 /// </summary>
-/// <remarks>Reactor thread only.</remarks>
+/// <remarks>
+/// Called on the reactor that serves it: <c>RunAsync</c> may be called anywhere once the stack knows its
+/// host - given the connection, one of ioxide's two pipes, or a host - and the response writers and body
+/// readers it hands its handlers from any thread.
+/// </remarks>
 public sealed partial class Http2Connection : IDisposable
 {
     private readonly IDuplexPipe _pipe;
@@ -126,10 +132,13 @@ public sealed partial class Http2Connection : IDisposable
     // other pipe, which is served on _host.
     private readonly TcpConnection? _tcp;
 
-    // Over a pipe of another kind: the host the caller gave, else the reactor RunAsync was called on. Never learned from
-    // where a read or a flush completes, which over such a pipe can be anywhere: called off every reactor with no host
-    // given, the stack runs without one, as over a test pipe.
+    // Over a pipe of another kind: the host the caller gave, else the reactor RunAsync was called on, else the first
+    // reactor a read completes on (LearnHost), or none, as over a test pipe.
     private IRingHost? _host;
+
+    // One warning a process for a stack that had to learn its reactor from a read (LearnHost): it is the application's to
+    // fix, once, however many connections it serves that way.
+    private static int _hostLearnedReported;
 
     /// <summary>
     /// Where this connection is served: the TCP connection's host, which follows it from reactor to reactor, or over any
@@ -164,15 +173,17 @@ public sealed partial class Http2Connection : IDisposable
     /// Serve over a pipe of another kind than ioxide's two, on <paramref name="host"/>, wherever <c>RunAsync</c> is called
     /// and the pipe completes: called elsewhere, the stack goes there once its SETTINGS are out, before its first read, and
     /// what a handler calls from another thread is marshalled there. Given the connection's
-    /// <see cref="TcpConnection.RingHost"/>, it follows the connection from reactor to reactor as over ioxide's pipes; given a
-    /// <see cref="Reactor"/>, it stays there, and the connection has to be pinned (<c>TcpConnection.Pinned</c>). The pipe is
-    /// the caller's to dispose.
+    /// <see cref="TcpConnection.RingHost"/>, it follows the connection from reactor to reactor as over ioxide's pipes;
+    /// given a <see cref="Reactor"/>, it stays there, and the connection has to be pinned (<c>TcpConnection.Pinned</c>).
+    /// The pipe is the caller's to dispose.
     /// </summary>
     /// <remarks>
     /// Without a host, a stack over such a pipe is served on the reactor <c>RunAsync</c> is called on. Called on the thread
-    /// pool, as after an await another thread completed, it has none, and nothing it does is marshalled: an application
-    /// whose pipe runs over a <see cref="TcpConnection"/> gives the connection's host here, or calls <c>RunAsync</c> on its
-    /// reactor. Given one of ioxide's own pipes, the stack follows that pipe's connection whatever host it is given.
+    /// pool, as after an await another thread completed, it takes the first reactor a read of it completes on, and what it
+    /// read and dispatched before then ran off that reactor, unmarshalled: when the request is already in, the first read
+    /// is often made and completed on the pool. It says so on stderr, once a process. An application whose pipe runs over
+    /// a <see cref="TcpConnection"/> gives the connection's host here, or calls <c>RunAsync</c> on its reactor. Given one
+    /// of ioxide's own pipes, the stack follows that pipe's connection whatever host it is given.
     /// </remarks>
     public Http2Connection(IDuplexPipe pipe, IRingHost host, Http2Options? options = null)
         : this(pipe, options)
@@ -291,6 +302,10 @@ public sealed partial class Http2Connection : IDisposable
             while (!IsBroken)
             {
                 ReadResult read = await _pipe.Input.ReadAsync();
+                if (_tcp is null && _host is null)
+                {
+                    LearnHost();   // over a pipe of another kind, begun off every reactor and given no host
+                }
                 if (OffReactor)   // a pipe may complete its read elsewhere: a default Pipe on the thread pool
                 {
                     await new ReactorSwitch(Host);
@@ -338,6 +353,28 @@ public sealed partial class Http2Connection : IDisposable
         finally
         {
             _ = TearDownAsync();
+        }
+    }
+
+    // Over a pipe of another kind, begun off every reactor and given no host: the stack takes the first reactor a read
+    // completes on, as it always has. Until then it ran off every reactor, unmarshalled, and a read made from the pool with
+    // the request already in completes there: only the application can rule that out, by giving the stack its host, so it
+    // is told, once a process.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LearnHost()
+    {
+        if (Reactor.Current is not { } reactor)
+        {
+            return;
+        }
+
+        _host = reactor;
+        if (Interlocked.Exchange(ref _hostLearnedReported, 1) == 0)
+        {
+            Console.Error.WriteLine(
+                "[ioxide.http2] RunAsync was begun off the reactor over a pipe that isn't ioxide's, with no host: the "
+                + "stack took the reactor a read of it completed on, and what came before ran off it, unmarshalled. Give "
+                + "it the connection's host: new Http2Connection(pipe, conn.RingHost).");
         }
     }
 
