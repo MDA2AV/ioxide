@@ -179,7 +179,7 @@ internal static class TlsPipeTests
             runner.Test($"tls pipe: a read cancelled by {how} does not wake the handler off its reactor", () =>
             {
                 // Waking it on the canceller's thread let a dispose there free the session under a
-                // decrypt still running on the reactor. Like TcpConnectionPipeReader, the read waits.
+                // decrypt still running on the reactor. The read waits.
                 (string certPath, string keyPath) = TestCert.Ensure();
                 var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath };
 

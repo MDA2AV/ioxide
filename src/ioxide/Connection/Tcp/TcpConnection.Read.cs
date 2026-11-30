@@ -270,6 +270,21 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     /// </summary>
     internal void WakeRead() => DeliverRead();
 
+    /// <summary>
+    /// Ends the wait of the read parked here as a completion that brought nothing would, for an adapter whose caller
+    /// asked it to end (a cancel, or the read's token). A read claiming the slot meanwhile serves what is queued instead of
+    /// parking, and with none parked the next read returns at once: the adapter looks for why it was woken, and with
+    /// nothing to report waits again. On the reactor serving the connection, as every delivery is.
+    /// </summary>
+    internal void WakeParkedRead()
+    {
+        // Before the delivery's fence, as a completion queues what it brought before it delivers: a read that claims the
+        // slot past that fence sees it and serves. Left set when a parked read is taken, which costs that reader's next
+        // read an empty pass.
+        Volatile.Write(ref _pending, 1);
+        DeliverRead();
+    }
+
     // Incremental mode: a slice that continues the last item queued, in its buffer, grows that item
     // rather than taking an entry of its own, so a peer sending small segments to a handler that is not
     // reading fills the connection's ring, not its queue. Reactor thread.

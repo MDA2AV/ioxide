@@ -277,6 +277,40 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         listener.OnFlushDone();
     }
 
+    /// <summary>
+    /// Reactor thread serving the connection: where <paramref name="listener"/>'s flush is. 2 with the kernel, where only
+    /// its send's completion, on this thread, ends it; 1 armed and queued for the reactor; -1 past the in-progress guard on
+    /// another thread and not armed yet, so whose it is isn't known; 0 none of the listener's outstanding.
+    /// </summary>
+    internal int FlushOf(IFlushListener listener)
+    {
+        int armed = Volatile.Read(ref _flushArmed);
+        if (armed == 0)
+        {
+            return FlushOutstanding ? -1 : 0;
+        }
+
+        // Set before the arm and taken only once it is undone, so while armed it names whose the flush is.
+        return ReferenceEquals(_flushListener, listener) ? armed : 0;
+    }
+
+    /// <summary>
+    /// Reactor thread serving the connection, once the asking listener's flush is with the kernel (<see cref="FlushOf"/>
+    /// 2): its caller is let go now. The flush completes as ever, holding the in-progress guard until it does, so every
+    /// write and flush is still refused, but it tells nobody.
+    /// </summary>
+    internal void DetachFlush() => _flushListener = Detached;
+
+    // In the listener slot of a flush whose caller was let go: its completion has nobody to tell.
+    private static readonly IFlushListener Detached = new DetachedListener();
+
+    private sealed class DetachedListener : IFlushListener
+    {
+        public void OnParking() { }
+
+        public void OnFlushDone() { }
+    }
+
     // FlushAsync parks the connection itself, and its awaiter's value task is _flushSignal.
     void IFlushListener.OnParking() => _flushSignal.Reset();
 

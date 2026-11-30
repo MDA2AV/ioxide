@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks.Sources;
 using ioxide.utils;
 
@@ -11,7 +12,8 @@ namespace ioxide;
 /// no second value-task source in between - see <see cref="IRecvListener"/>), recv slices live in
 /// pooled segments on a persistent chain, and consumption trims the chain's front. Honors
 /// <c>examined</c>: when everything held has been examined, ReadAsync waits for new bytes instead of
-/// returning the same data again.
+/// returning the same data again. A wait ends as a Pipe's does, on <see cref="CancelPendingRead"/> or the read's
+/// token, from any thread: the read is woken where reads complete, on the connection's reactor.
 /// </summary>
 public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSource<ReadResult>, IRecvBufferHolder, IRecvListener
 {
@@ -63,8 +65,16 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
     };
 
     private bool _completed;
-    private bool _cancelRequested;
     private bool _connectionClosed;
+
+    // CancelPendingRead's, set on any thread and taken once (TakeCancel) by the read it ends: read, then cleared, a cancel
+    // landing in between was lost.
+    private int _cancelRequested;
+
+    // The token of the read that waits, watched from its park (OnParking) to its completion.
+    private CancellationToken _readToken;
+    private CancellationTokenRegistration _readCancellation;
+    private bool _readWatched;
 
     // Closed by a receive-queue overflow, which dropped data: an error, never the clean end a peer's close is.
     private bool LostToOverflow => _connectionClosed && _conn.RecvOverflowed;
@@ -88,9 +98,8 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
     {
         ThrowIfCompleted();
 
-        if (_cancelRequested)
+        if (TakeCancel())
         {
-            _cancelRequested = false;
             return new ValueTask<ReadResult>(BuildResult(isCanceled: true));
         }
 
@@ -103,23 +112,31 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
         }
 
         // Everything held was examined - wait for new bytes. A park resets the core first (OnParking),
-        // so the version is read after it.
+        // so the version is read after it; it watches the token too.
+        _readToken = cancellationToken;
         while (true)
         {
+            // Unless the token is canceled: before the call, or since - its wake found the read on its way to the park
+            // and had it served instead, with nothing new.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                EndWatch();
+                return ValueTask.FromCanceled<ReadResult>(cancellationToken);
+            }
+
             if (!_conn.TryReadOrPark(this, out RecvSnapshot snapshot))
             {
                 return new ValueTask<ReadResult>(this, _core.Version);
             }
 
-            if (Ingest(snapshot) || _connectionClosed || _cancelRequested)
+            if (Ingest(snapshot) || _connectionClosed || CancelAsked)
             {
+                EndWatch();   // a park served at once, by a completion that came while it was readied
                 if (LostToOverflow)
                 {
                     return ValueTask.FromException<ReadResult>(TcpConnection.RecvOverflowError());
                 }
-                bool canceled = _cancelRequested;
-                _cancelRequested = false;
-                return new ValueTask<ReadResult>(BuildResult(canceled));
+                return new ValueTask<ReadResult>(BuildResult(TakeCancel()));
             }
             // Spurious wake with nothing new: arm again.
         }
@@ -132,6 +149,13 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
         if (!_reparking)
         {
             _core.Reset();
+
+            // Watched from here, where the slot is claimed and nothing delivers before the park is published: whatever
+            // completes the read finds the registration to undo.
+            if (_readToken.CanBeCanceled && !_readWatched)
+            {
+                Watch();
+            }
         }
     }
 
@@ -139,10 +163,11 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
     private bool _reparking;
 
     // The connection's read completed while this reader was parked on it - inline on the reactor for
-    // a recv, on the closing thread for a close.
+    // a recv, a close made there or a wake (CancelPendingRead, the token), on the closing thread for a close made elsewhere.
     void IRecvListener.OnRecvReady(RecvSnapshot snapshot)
     {
-        if (!Ingest(snapshot) && !_connectionClosed && !_cancelRequested)
+        bool news = Ingest(snapshot) || _connectionClosed || CancelAsked;
+        if (!news && !_readToken.IsCancellationRequested)
         {
             // Nothing new: re-arm without completing the caller.
             _reparking = true;
@@ -155,7 +180,13 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
                         return;
                     }
 
-                    if (Ingest(snapshot) || _connectionClosed || _cancelRequested)
+                    if (Ingest(snapshot) || _connectionClosed || CancelAsked)
+                    {
+                        news = true;
+                        break;
+                    }
+
+                    if (_readToken.IsCancellationRequested)
                     {
                         break;
                     }
@@ -167,15 +198,61 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
             }
         }
 
+        EndWatch();
+
         if (LostToOverflow)
         {
             _core.SetException(TcpConnection.RecvOverflowError());
             return;
         }
 
-        bool canceled = _cancelRequested;
-        _cancelRequested = false;
-        _core.SetResult(BuildResult(canceled));
+        if (!news)
+        {
+            // Woken by its token, with nothing to hand over: what comes later waits for the next read.
+            _core.SetException(new OperationCanceledException(_readToken));
+            return;
+        }
+
+        _core.SetResult(BuildResult(TakeCancel()));
+    }
+
+    private bool CancelAsked => Volatile.Read(ref _cancelRequested) != 0;
+
+    // Read first: the exchange only when there is a cancel to take, so a read that ends without one costs a load.
+    private bool TakeCancel() => CancelAsked && Interlocked.Exchange(ref _cancelRequested, 0) != 0;
+
+    private static readonly Action<object?> s_wake = static reader => ((TcpConnectionPipeReader)reader!).Wake();
+
+    // Any thread: a cancel goes where the read it ends is woken - the reactor serving the connection, followed through
+    // the connection's host wherever it moves to (TcpConnection.RingHost).
+    private void PostWake() => _conn.RingHost.ScheduleOnReactor(s_wake, this);
+
+    // On that reactor, where reads are delivered. Never a later life's read.
+    private void Wake()
+    {
+        if (IsValid())
+        {
+            _conn.WakeParkedRead();
+        }
+    }
+
+    private static readonly Action<object?> s_tokenCanceled = static reader => ((TcpConnectionPipeReader)reader!).PostWake();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Watch()
+    {
+        _readWatched = true;
+        _readCancellation = _readToken.UnsafeRegister(s_tokenCanceled, this);   // one canceled already calls back now: it only posts
+    }
+
+    private void EndWatch()
+    {
+        if (_readWatched)
+        {
+            _readWatched = false;
+            _readCancellation.Unregister();   // never waits: a callback already running only posts the wake
+            _readCancellation = default;
+        }
     }
 
     // Drain a snapshot into the chain. Returns true if any bytes were added.
@@ -229,9 +306,8 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
     {
         ThrowIfCompleted();
 
-        if (_cancelRequested)
+        if (TakeCancel())
         {
-            _cancelRequested = false;
             result = BuildResult(isCanceled: true);
             return true;
         }
@@ -335,7 +411,15 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
         _examined = Math.Min(examinedBytes - consumedBytes, _heldBytes);
     }
 
-    public override void CancelPendingRead() => _cancelRequested = true;
+    /// <summary>
+    /// Ends the read that waits, or else the next one, with a result marked canceled, from any thread. The read is woken
+    /// on the connection's reactor, where reads complete, wherever the connection is by then.
+    /// </summary>
+    public override void CancelPendingRead()
+    {
+        Volatile.Write(ref _cancelRequested, 1);   // before the wake, which the read it ends answers by looking for it
+        PostWake();
+    }
 
     public override void Complete(Exception? exception = null)
     {

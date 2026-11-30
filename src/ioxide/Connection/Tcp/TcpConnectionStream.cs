@@ -12,11 +12,12 @@ namespace ioxide;
 /// value-task sources instead of an async state machine, preserving inline resume. The one cost
 /// the <see cref="Stream"/> contract forces is a copy into the caller's buffer (the raw API and
 /// the pipe adapter expose ring memory directly). Single reader, single writer, on any thread: reads complete on the
-/// connection's reactor.
+/// connection's reactor, and a read that waits ends there too when its token is canceled, from any thread.
 /// </summary>
 public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueTaskSource, IRecvBufferHolder
 {
     private readonly TcpConnection _conn;
+    private readonly int _generation;
 
     // Read: lazy snapshot consumption - hold the current snapshot and the slice being copied out.
     private RecvSnapshot _snap;
@@ -31,6 +32,11 @@ public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueT
     private Memory<byte> _readBuffer;
     private readonly Action _onReadReady;
 
+    // The token of the read that waits, watched from its park to its completion.
+    private CancellationToken _readToken;
+    private CancellationTokenRegistration _readCancellation;
+    private bool _readWatched;
+
     // Closed by a receive-queue overflow, which dropped data: an error, never the clean end a peer's close is.
     private bool LostToOverflow => _eof && _conn.RecvOverflowed;
 
@@ -42,6 +48,7 @@ public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueT
     public TcpConnectionStream(TcpConnection connection)
     {
         _conn = connection ?? throw new ArgumentNullException(nameof(connection));
+        _generation = connection.Generation;
 
         // The slice being copied out is held across calls and returned only once drained, so a
         // caller that stops mid-buffer strands it. Registering lets the reactor reclaim it at
@@ -157,12 +164,24 @@ public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueT
                 return new ValueTask<int>(served);
             }
 
+            // Nothing buffered, so the read waits - unless its token is canceled: before the call, or since, its wake
+            // having found the read on its way to the park and had it served instead.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return ValueTask.FromCanceled<int>(cancellationToken);
+            }
+
             ValueTask<RecvSnapshot> pending = _conn.ReadAsync();
             if (!pending.IsCompletedSuccessfully)
             {
                 _readBuffer = buffer;
+                _readToken = cancellationToken;
                 _readCore.Reset();
                 _pendingRead = pending.GetAwaiter();
+                if (cancellationToken.CanBeCanceled)
+                {
+                    Watch();   // before the continuation is attached: whichever thread runs it finds the registration
+                }
                 _pendingRead.UnsafeOnCompleted(_onReadReady);
                 return new ValueTask<int>(this, _readCore.Version);
             }
@@ -183,12 +202,22 @@ public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueT
             int served = TryServe(_readBuffer.Span);
             if (served == 0 && LostToOverflow)
             {
+                EndWatch();
                 _readCore.SetException(TcpConnection.RecvOverflowError());
                 return;
             }
             if (served >= 0)
             {
+                EndWatch();
                 _readCore.SetResult(served);
+                return;
+            }
+
+            // Nothing for it: the wake of its canceled token ends it, and what comes later waits for the next read.
+            if (_readToken.IsCancellationRequested)
+            {
+                EndWatch();
+                _readCore.SetException(new OperationCanceledException(_readToken));
                 return;
             }
 
@@ -202,6 +231,39 @@ public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueT
 
             _snap = pending.Result;
             _haveSnap = true;
+        }
+    }
+
+    private static readonly Action<object?> s_tokenCanceled = static stream => ((TcpConnectionStream)stream!).PostWake();
+
+    private static readonly Action<object?> s_wake = static stream => ((TcpConnectionStream)stream!).Wake();
+
+    private void Watch()
+    {
+        _readWatched = true;
+        _readCancellation = _readToken.UnsafeRegister(s_tokenCanceled, this);   // one canceled already calls back now: it only posts
+    }
+
+    private void EndWatch()
+    {
+        if (_readWatched)
+        {
+            _readWatched = false;
+            _readCancellation.Unregister();   // never waits: a callback already running only posts the wake
+            _readCancellation = default;
+        }
+    }
+
+    // Any thread: the canceled token's wake goes where the read is woken - the reactor serving the connection, followed
+    // through the connection's host wherever it moves to (TcpConnection.RingHost).
+    private void PostWake() => _conn.RingHost.ScheduleOnReactor(s_wake, this);
+
+    // On that reactor, where reads are delivered. Never a later life's read.
+    private void Wake()
+    {
+        if (_conn.Generation == _generation)
+        {
+            _conn.WakeParkedRead();
         }
     }
 
