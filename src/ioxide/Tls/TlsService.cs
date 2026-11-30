@@ -309,7 +309,7 @@ public sealed class TlsService
                 + "arriving at by accident.", nameof(options));
         }
 
-        // RX alone cannot be programmed: the handoff shares the TCP_ULP that EnableTx installs.
+        // RX alone cannot be programmed: it rides on the TCP_ULP the TX handoff attaches.
         // Refuse loudly rather than silently serving the userspace path the caller opted out of.
         if (options.KernelRx && !options.KernelTx)
         {
@@ -1444,9 +1444,9 @@ public sealed class TlsService
             // attaches only to an ESTABLISHED socket, and a client that sent its request and half-closed
             // with its Finished, or closed at once, is past that by the time the Finished is read. The
             // socket can still send, so the connection keeps BoringSSL both ways, as one that never asked
-            // for the kernel, and its request is answered in the turn that brought it, ahead of the FIN's
-            // completion, after which the reactor sends nothing more (#680). The handoff's wait would
-            // outlast that turn. Until EnableTx below, the ULP passes bytes through as they are.
+            // for the kernel, and a handler that answers in the turn that brought the request is ahead of
+            // the FIN's completion, after which the reactor sends nothing more (#680). The handoff's wait
+            // would outlast that turn. Until EnableTx below, the ULP passes bytes through as they are.
             bool kernel = _options.KernelTx && Ktls.Attach(conn.ClientFd);
 
             // kTLS RX takes over at a record boundary. The records the handshake already pulled off
@@ -1513,6 +1513,15 @@ public sealed class TlsService
                     RecvSnapshot more = await conn.ReadAsync();
                     FeedInbound(conn, rbio, more);
                     closed |= more.IsClosed;
+
+                    // A FIN that came with what woke this is in already, and its completion is behind this one in
+                    // the batch: once the reactor has read it, nothing more is sent. Nothing more can arrive either,
+                    // so there is no boundary to wait for. BoringSSL keeps the receive side, and the handler has the
+                    // connection in this turn, in time to answer a client that sent its request and half-closed (#680).
+                    if (!closed && !Established(conn.ClientFd))
+                    {
+                        break;
+                    }
                 }
             }
 
@@ -1540,6 +1549,20 @@ public sealed class TlsService
                 // accepted: there is no kTLS to reject it. The raw secrets have no further use - and a
                 // TLS 1.2 handshake never produced them.
                 session.ZeroSecrets();
+
+                // A refused attach still took zero-copy from the socket: __tcp_set_ulp clears
+                // SOCK_SUPPORT_ZC before tls_init answers ENOTCONN, and io_uring then fails every SEND_ZC
+                // with EOPNOTSUPP, which would close the connection unanswered.
+                if (_options.KernelTx)
+                {
+                    conn.UseZc = false;
+                }
+
+                // Every record on this connection is BoringSSL's to make, so plaintext the handler writes
+                // to the connection itself would go out as it is. Refused from here: a handler that took
+                // TlsOptions.KernelTx for the outcome fails instead of leaking, and the session's own
+                // records go in past the refusal.
+                conn.RefuseHandlerWrites();
             }
 
             // RX is opt-in and per connection, and goes to the kernel only at the boundary found above.
@@ -1595,6 +1618,16 @@ public sealed class TlsService
             }
         }
         return any;
+    }
+
+    // Whether the socket is still ESTABLISHED, by TCP_INFO's first field: a peer's FIN moves it to CLOSE_WAIT. One that
+    // can't be asked counts as established, so the handoff goes on as it would have.
+    private static unsafe bool Established(int fd)
+    {
+        const int IPPROTO_TCP = 6, TCP_INFO = 11, TCP_ESTABLISHED = 1;
+        byte state = 0;   // tcpi_state; the kernel copies as much of struct tcp_info as it is given room for
+        uint length = 1;
+        return Native.getsockopt(fd, IPPROTO_TCP, TCP_INFO, &state, &length) != 0 || state == TCP_ESTABLISHED;
     }
 
     // Takes up to `count` bytes already waiting in the socket into the read BIO, without blocking.

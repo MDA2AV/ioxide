@@ -53,13 +53,11 @@ internal static class LineEchoHandlers
                 while (true)
                 {
                     ReadResult read = await pipe.Input.ReadAsync();
-                    bool quit = false;
                     foreach (ReadOnlyMemory<byte> segment in read.Buffer)
                     {
                         foreach (string answer in Lines(line, segment.Span))
                         {
                             pipe.Output.Write(Encoding.ASCII.GetBytes(answer));
-                            quit |= answer == Bye;
                         }
                     }
                     pipe.Input.AdvanceTo(read.Buffer.End);
@@ -67,12 +65,6 @@ internal static class LineEchoHandlers
                     if (pipe.Output.UnflushedBytes > 0)
                     {
                         await pipe.Output.FlushAsync();
-                    }
-
-                    if (quit)
-                    {
-                        log.Add("quit");
-                        return;   // the server ends the connection: the dispose below sends close_notify
                     }
 
                     if (read.IsCompleted)
@@ -167,12 +159,6 @@ internal static class LineEchoHandlers
                         throw fault;
                     }
 
-                    if (line.ToString() == QuitMark)
-                    {
-                        log.Add("quit");
-                        return;   // the server ends the connection: the dispose below sends close_notify
-                    }
-
                     if (snapshot.IsClosed || session.Closed)
                     {
                         log.Add($"eof closed={session.Closed}");
@@ -202,19 +188,9 @@ internal static class LineEchoHandlers
         {
             session.Write(connection, Encoding.ASCII.GetBytes(answer));
             any = true;
-            if (answer == Bye)
-            {
-                line.Clear().Append(QuitMark);   // the raw loop ends after this batch's flush
-                break;
-            }
         }
         return any;
     }
-
-    /// <summary>The answer to a line reading <c>quit</c>: the server says it, then ends the connection itself.</summary>
-    public const string Bye = "bye\n";
-
-    private const string QuitMark = "\u0000quit";
 
     // Whole lines out of what arrived, each answered; a partial one waits in `line` for the rest.
     private static List<string> Lines(StringBuilder line, ReadOnlySpan<byte> bytes)
@@ -224,13 +200,8 @@ internal static class LineEchoHandlers
         {
             if (b == (byte)'\n')
             {
-                string text = line.ToString().TrimEnd('\r');
-                answers.Add(text == "quit" ? Bye : $"ack:{text}\n");
+                answers.Add($"ack:{line.ToString().TrimEnd('\r')}\n");
                 line.Clear();
-                if (text == "quit")
-                {
-                    break;
-                }
             }
             else
             {

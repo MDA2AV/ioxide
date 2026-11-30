@@ -172,8 +172,8 @@ public sealed class TlsOptions
 
     /// <summary>
     /// Let the kernel decrypt inbound records too. Off by default, experimental, and it requires
-    /// <see cref="KernelTx"/>: RX is programmed at the same handoff as TX and shares the TCP_ULP
-    /// that EnableTx installs, so asking for RX alone is refused at
+    /// <see cref="KernelTx"/>: RX is programmed at the same handoff as TX and rides on the TCP_ULP
+    /// the TX handoff attaches, so asking for RX alone is refused at
     /// <see cref="TlsService.Start"/>.
     ///
     /// With both on, an ordinary recv returns PLAINTEXT and <see cref="TlsSession.Decrypt"/> is a
@@ -186,7 +186,8 @@ public sealed class TlsOptions
     /// socket is invisible to the kernel: BoringSSL decrypts it, and the record sequence the kernel
     /// starts at accounts for it. When what arrived ends inside a record, the handshake waits for
     /// the rest of that record before handing over, for about a second; a connection whose rest
-    /// takes longer, or whose records keep arriving cut past 1 MiB, stays on the userspace path.
+    /// takes longer, whose records keep arriving cut past 1 MiB, or whose FIN arrives meanwhile,
+    /// stays on the userspace path.
     ///
     /// And a recv can then fail with EIO. With kTLS RX a non-application-data record - a TLS 1.3
     /// KeyUpdate, or an alert - is only retrievable through recvmsg with a TLS_GET_RECORD_TYPE
@@ -213,15 +214,17 @@ public sealed class TlsOptions
     /// Turn it on for what it is actually for - <c>sendfile</c> and NICs that offload TLS - neither
     /// of which those measurements exercise.
     ///
-    /// <b>It changes what a handler must write.</b> With kTLS the kernel produces the records, so
-    /// a handler writes plaintext straight to the connection; without it BoringSSL has to encrypt
-    /// first. <see cref="TlsSession.Write"/> is correct either way and is what samples use - a bare
-    /// <c>connection.Write</c> on a session with this off puts CLEARTEXT on the wire.
+    /// <b>It is asked for here and granted per connection.</b> The kernel's TLS attaches only to an
+    /// established socket, so a client whose FIN came in with its Finished - one that sent its
+    /// request and half-closed - is served by BoringSSL both ways. <see cref="TlsSession.KernelTx"/>
+    /// says which a connection got.
     ///
-    /// And it is not granted to every connection. The kernel's TLS attaches only to an established
-    /// socket, so a client whose FIN came in with its Finished - one that sent its request and
-    /// half-closed - is served by BoringSSL both ways; <see cref="TlsSession.KernelTx"/> says which
-    /// a connection got.
+    /// <b>That decides what a handler may write.</b> Where the kernel produces the records, plaintext
+    /// can go straight to the connection; where BoringSSL does, it has to be encrypted first.
+    /// <see cref="TlsSession.Write"/> is correct either way and is what samples use. A handler that
+    /// writes to the connection itself (<c>connection.Write</c>, <c>GetSpan</c>, <c>ReadFileAsync</c>)
+    /// has to go by the session, not by this option: on a connection BoringSSL encrypts, those calls
+    /// throw rather than put CLEARTEXT on the wire.
     /// </summary>
     public bool KernelTx { get; init; }
 }

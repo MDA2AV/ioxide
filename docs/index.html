@@ -4316,7 +4316,8 @@ var tlsOptions = new TlsOptions
 
     // NOT the default - TLS is BoringSSL both ways unless you ask for this. It is what lets the
     // handler below write PLAINTEXT to the connection: the kernel turns it into records on send.
-    // Remove this line and conn.Write would put cleartext on the wire.
+    // Remove this line and every connection is BoringSSL&#x27;s, where conn.Write is refused rather than
+    // put cleartext on the wire - which is why the handler asks the session first.
     KernelTx        = true,
 
     // Full kTLS: the kernel decrypts inbound too. Experimental - about one first connection in
@@ -4479,7 +4480,7 @@ sealed class Carry
         _len -= count;
     }
 }</code></pre>
-    <p class="ex-foot"><b>Opt-in - and FULL kTLS</b>: both directions in the kernel, set right on the options. Kernel RX is experimental, so <code>Tls/KtlsTx</code> in the repo is this server minus the <code>KernelRx</code> line - the half you would deploy today. The KernelTx line is what makes the <code>conn.Write</code> below legal: it puts PLAINTEXT into the slab and the kernel turns it into records. Without it the same call would put <b>cleartext on the wire</b>, and so it would on a connection the kernel was not granted - a client whose FIN came in with its Finished keeps BoringSSL - which is why the call asks the session first, and every other sample goes through <code>TlsSession.Write</code> - correct in either mode. Compare <label for="tab-tlsossl" class="ex-jump">openssl &middot; raw</label>.</p>
+    <p class="ex-foot"><b>Opt-in - and FULL kTLS</b>: both directions in the kernel, set right on the options. Kernel RX is experimental, so <code>Tls/KtlsTx</code> in the repo is this server minus the <code>KernelRx</code> line - the half you would deploy today. The KernelTx line is what makes the <code>conn.Write</code> below legal: it puts PLAINTEXT into the slab and the kernel turns it into records. Without it the same call would be <b>cleartext on the wire</b>, so the connection refuses it, and so it does on a connection the kernel was not granted - a client whose FIN came in with its Finished keeps BoringSSL - which is why the call asks the session first, and every other sample goes through <code>TlsSession.Write</code> - correct in either mode. Compare <label for="tab-tlsossl" class="ex-jump">openssl &middot; raw</label>.</p>
   </div>
 
   <div class="pane pane-tlspipe">
@@ -4702,7 +4703,8 @@ var tlsOptions = new TlsOptions
 
     // NOT the default - TLS is BoringSSL both ways unless you ask for this. It is what lets the
     // handler below write PLAINTEXT to the connection: the kernel turns it into records on send.
-    // Remove this line and conn.Write would put cleartext on the wire.
+    // Remove this line and every connection is BoringSSL&#x27;s, where conn.Write is refused rather than
+    // put cleartext on the wire - which is why the handler asks the session first.
     KernelTx        = true,
 
     KernelRx        = false,                               // kTLS receive (experimental; requires KernelTx)
@@ -8125,7 +8127,8 @@ for (int i = 0; i &lt; threads.Length; i++)
                 // The whole point: with transmit in the kernel the slab carries PLAINTEXT and the
                 // kernel makes the records, so ReadFileAsync may still read the file straight into
                 // it. With this false, BoringSSL encrypts and the slab must hold ciphertext - which
-                // is why the slab path is refused above. Receive is BoringSSL either way.
+                // is why the slab path is refused above. Receive is BoringSSL either way. True asks
+                // for the kernel; each session&#x27;s KernelTx says whether that connection got it.
                 KernelTx = ktls,
             });
         }
@@ -8238,7 +8241,9 @@ static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, S
 
             if (found)
             {
-                if (buffered)
+                // By the session, not the option: a connection the kernel was not granted is
+                // BoringSSL&#x27;s, its slab must hold ciphertext, and ReadFileAsync would throw there.
+                if (buffered || tls is { KernelTx: false })
                 {
                     await SendBufferedAsync(conn, tls, readers, asset);
                 }
@@ -8258,10 +8263,10 @@ static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, S
 }
 
 
-// Cleartext fast path: read the whole file STRAIGHT INTO the write slab (it grows to fit), right
-// after the header, so header + body leave in one flush - no reader buffer, no copy. Ideal for the
-// typical multi-KB web asset; a very large file grows the slab by its full size, so stream those
-// with the buffer path instead.
+// Cleartext fast path, and kernel TX&#x27;s: read the whole file STRAIGHT INTO the write slab (it grows to
+// fit), right after the header, so header + body leave in one flush - no reader buffer, no copy. Ideal
+// for the typical multi-KB web asset; a very large file grows the slab by its full size, so stream
+// those with the buffer path instead.
 static async Task SendSlabAsync(TcpConnection conn, TlsSession? tls, AssetCache.Asset asset)
 {
     Span&lt;byte&gt; header = stackalloc byte[256];
@@ -8319,7 +8324,7 @@ static unsafe void WriteNative(TcpConnection conn, TlsSession? tls, nint data, i
 // Every response byte goes through here. TlsSession.Write is correct under BOTH backends - it
 // writes plaintext to the slab when the kernel encrypts, and encrypts into the slab when BoringSSL
 // does - so no call site has to know which one is in play. A bare conn.Write would be right only
-// for cleartext and kTLS, and silently wrong for BoringSSL.
+// for cleartext and kTLS, and is refused where BoringSSL encrypts, as it would be cleartext there.
 static void Emit(TcpConnection conn, TlsSession? tls, ReadOnlySpan&lt;byte&gt; bytes)
 {
     if (tls is null) conn.Write(bytes);
@@ -8406,7 +8411,7 @@ sealed class Carry
         _length -= count;
     }
 }</code></pre>
-    <p class="ex-foot">Every file under the root is opened <b>once</b> and the descriptors shared across reactors, read positionally off the ring - nothing locked, nothing cached in memory. The knob worth reading is <code>tlsMode</code>, because it decides whether the fast path is even legal, and the whole question is <em>what is the write slab supposed to hold when it is sent?</em> Cleartext: the slab IS the wire. <b>kTLS</b>: the slab holds plaintext and the kernel makes the records - so <code>ReadFileAsync</code> can still read the file straight into it and the bytes are never copied. <b>BoringSSL</b>: the slab must hold ciphertext, so the body has to pass through <code>TlsSession.Write</code>, which needs a source buffer - and that buffer IS the copy. The sample refuses that combination rather than serving the file in the clear. Measured on one saturated reactor at 4 KiB, skipping the copy is worth <b>1.22&times;</b> cleartext and <b>1.21&times;</b> under kTLS; at 64 KiB the kernel's per-byte crypto overtakes it and BoringSSL wins outright.</p>
+    <p class="ex-foot">Every file under the root is opened <b>once</b> and the descriptors shared across reactors, read positionally off the ring - nothing locked, nothing cached in memory. The knob worth reading is <code>tlsMode</code>, because it decides whether the fast path is even legal, and the whole question is <em>what is the write slab supposed to hold when it is sent?</em> Cleartext: the slab IS the wire. <b>kTLS</b>: the slab holds plaintext and the kernel makes the records - so <code>ReadFileAsync</code> can still read the file straight into it and the bytes are never copied, on each connection whose <code>tls.KernelTx</code> says the kernel took it (one whose client's FIN came in with its Finished is BoringSSL's, and takes the buffer path). <b>BoringSSL</b>: the slab must hold ciphertext, so the body has to pass through <code>TlsSession.Write</code>, which needs a source buffer - and that buffer IS the copy. The sample refuses that combination rather than serving the file in the clear. Measured on one saturated reactor at 4 KiB, skipping the copy is worth <b>1.22&times;</b> cleartext and <b>1.21&times;</b> under kTLS; at 64 KiB the kernel's per-byte crypto overtakes it and BoringSSL wins outright.</p>
   </div>
 </div>
 </section>

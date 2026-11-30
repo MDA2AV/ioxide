@@ -69,6 +69,10 @@ internal static unsafe class Ktls
     /// refuses with ENOTCONN: its peer's FIN is already in (CLOSE_WAIT), or it was reset or shut down. That is the peer's
     /// doing, not the module's, and the connection can keep BoringSSL: a socket in CLOSE_WAIT still sends.
     /// </summary>
+    /// <remarks>
+    /// Refused or not, the attempt takes zero-copy from the socket: the kernel clears SOCK_SUPPORT_ZC before it asks
+    /// net/tls, so SEND_ZC fails on it from here with EOPNOTSUPP.
+    /// </remarks>
     public static bool Attach(int fd)
     {
         int errno;

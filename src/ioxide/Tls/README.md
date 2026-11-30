@@ -37,12 +37,15 @@ the first.
   encrypts into the connection's write slab; inbound records decrypt through
   `TlsSession.Decrypt`. No kernel module, TLS 1.2 and 1.3, any ciphersuite, session resumption
   available (each reactor issues its own ticket keys, so a ticket resumes on the reactor that
-  minted it).
+  minted it). The connection's own writes (`Write`, `GetSpan`, `ReadFileAsync`) throw on such a
+  connection rather than put plaintext on the wire.
 - **`KernelTx = true`** hands transmit to the kernel (kTLS TX): the negotiated keys are
   programmed into the socket and the reactor's ordinary io_uring sends carry plaintext the
   kernel turns into records. `TlsSession.Write` stays correct - it writes plaintext straight to
   the connection in this mode. The cost: the `tls` kernel module, TLS 1.3 only, one ciphersuite,
-  no resumption. The payoff is `sendfile` and NIC offload, not loopback throughput.
+  no resumption. The payoff is `sendfile` and NIC offload, not loopback throughput. It is granted
+  per connection: one whose peer's FIN came in with its Finished keeps BoringSSL, and
+  `TlsSession.KernelTx` says which a connection got.
 - **`KernelRx = true`** (requires `KernelTx`, experimental) hands receive to the kernel as well;
   see the `TlsOptions.KernelRx` doc for why it is a research toggle.
 - **The handshake** rides the ring like any other I/O: BoringSSL drives memory BIOs, the service

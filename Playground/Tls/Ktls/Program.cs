@@ -71,7 +71,8 @@ var tlsOptions = new TlsOptions
 
     // NOT the default - TLS is BoringSSL both ways unless you ask for this. It is what lets the
     // handler below write PLAINTEXT to the connection: the kernel turns it into records on send.
-    // Remove this line and conn.Write would put cleartext on the wire.
+    // Remove this line and every connection is BoringSSL's, where conn.Write is refused rather than
+    // put cleartext on the wire - which is why the handler asks the session first.
     KernelTx        = true,
 
     // Full kTLS: the kernel decrypts inbound too. Experimental - about one first connection in

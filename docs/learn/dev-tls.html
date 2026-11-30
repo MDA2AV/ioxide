@@ -134,17 +134,22 @@ private static void KeylogCallback(nint ssl, nint line)
     <p>With <code>KernelTx</code> on, once the handshake is done and all server flights are
     flushed, <code>Ktls.Attach</code> puts the TLS ULP on the socket - unless the socket has left
     ESTABLISHED, which the kernel refuses: a client whose FIN came in with its Finished keeps
-    BoringSSL both ways, and its request is answered in the turn that brought it. Then
+    BoringSSL both ways, and a handler that answers in the turn that brought the request is ahead of
+    the FIN's completion. That connection's own writes are refused from there, as on any connection
+    BoringSSL encrypts (<code>TcpConnection.RefuseHandlerWrites</code>), and zero-copy sends are off,
+    since the refused attach took them from the socket. Then
     <code>Ktls.EnableTx</code> programs the TX keys into the socket and
     <code>conn.SendOpFlags = 0</code> clears <code>MSG_WAITALL</code> (kTLS rejects it; the
     reactor's partial-send loop preserves correctness). From the next write on the kernel produces
     the records - which is what makes the kTLS samples' bare <code>conn.Write</code> legal on a
-    session that reports <code>KernelTx</code>, and nowhere else. <code>TlsSession.Write</code> is
+    session that reports <code>KernelTx</code>, and nowhere else: elsewhere it throws. <code>TlsSession.Write</code> is
     correct in either mode, which is why every other sample goes through it. With
     <code>KernelRx</code> also on, the RX keys are programmed with the record sequence advanced past
     whatever the handshake already consumed. A partial record left behind holds the handoff until
     its rest arrives, for about a second and up to 1 MiB; past either the connection keeps the
-    userspace reader, because the bytes BoringSSL holds are gone for the kernel.</p>
+    userspace reader, because the bytes BoringSSL holds are gone for the kernel. So does one whose
+    FIN arrives while the handoff waits: nothing can come after it, and the handler gets the
+    connection in that turn, ahead of the FIN's completion.</p>
 <p class="src"><b>TlsService.cs</b> · the handoff - attach the ULP, program TX keys, then drop MSG_WAITALL</p>
 <pre><code class="language-csharp">bool kernel = _options.KernelTx &amp;&amp; Ktls.Attach(conn.ClientFd);   // false: the socket left ESTABLISHED
 
@@ -155,6 +160,10 @@ if (kernel)
     Ktls.EnableTx(conn.ClientFd, secret);
     conn.SendOpFlags = 0;                // clear MSG_WAITALL - kTLS rejects it (EOPNOTSUPP)
     session.MarkTxEnabled();
+}
+else
+{
+    conn.RefuseHandlerWrites();          // BoringSSL makes the records: plaintext to the connection would go out as it is
 }</code></pre>
 
     <h2>TlsSession &middot; <span class="dim">TlsSession.cs</span></h2>

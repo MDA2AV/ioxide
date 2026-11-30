@@ -278,6 +278,7 @@ public sealed unsafe partial class TcpConnection
         Volatile.Write(ref _closed, 0);
         Volatile.Write(ref _recvOverflowed, 0);
         Volatile.Write(ref _flushArmed, 0);
+        Volatile.Write(ref _flushIdle, 0);   // the next life's handler writes as it likes until a TLS session says otherwise
         Volatile.Write(ref _flushInProgress, 0);
         _flushListener = null;
         Volatile.Write(ref FlushArmedMs, 0);

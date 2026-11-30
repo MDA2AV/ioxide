@@ -7,6 +7,8 @@ using System.Security.Cryptography;
 using System.Text;
 using ioxide;
 using ioxide.tls;
+using ioxide.utils;
+using Microsoft.Win32.SafeHandles;
 
 namespace Ioxide.Tests;
 
@@ -54,6 +56,28 @@ internal static class KtlsHandoffEdgeTests
                 }, skip: tx && !ktls);
             }
 
+            // The same with TcpOptions.ZeroCopySend. The refused TCP_ULP took SEND_ZC from the socket (the kernel clears
+            // SOCK_SUPPORT_ZC before net/tls refuses), so the fallback has to send plainly, or every send fails with
+            // EOPNOTSUPP and the connection closes unanswered.
+            runner.Test($"tls half-close ({mode}, raw session, ZeroCopySend): a client that sends its request and half-closes with its Finished is still answered", () =>
+            {
+                var log = new ServerLog();
+                (string cert, string key) = TestCert.Ensure();
+                var options = new TlsOptions { CertificatePath = cert, KeyPath = key, KernelTx = tx, KernelRx = rx };
+                int port = TestServer.StartConfigured(LineEchoHandlers.Create(LineEchoHandlers.Path.Raw, log), new ServerConfig
+                {
+                    RecvBufferSize = 4096,
+                    RecvSlots = 256,
+                    Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 64, RecvQueueEntries = 64, ZeroCopySend = true },
+                }, r => TlsService.Start(r, options)).Port;
+                Assert.True(Converse(port, "warm") == "ack:warm", $"the warm-up exchange failed: {log}");
+
+                string answer = FinishAndClose(port, "half-closed");
+
+                Assert.True(answer == "ack:half-closed",
+                    $"the client half-closed after its request and was not answered: got '{answer}' ({log})");
+            }, skip: tx && !ktls);
+
             // The same with no request: a client that handshakes and closes at once, as a probe does. Its handler is
             // handed the connection and reads the end, rather than seeing a handshake failure.
             runner.Test($"tls close ({mode}): a client that closes right after its Finished reaches its handler, which reads the end", () =>
@@ -65,8 +89,128 @@ internal static class KtlsHandoffEdgeTests
 
                 Assert.True(log.WaitFor("eof") is not null,
                     $"the handler never read the end of a client that closed after its handshake: {string.Join(" | ", log.Real)}");
+
+                // Its FIN was in before the handshake ended, so this is the path under test and not a client that
+                // happened to close later.
+                string? accepted = log.WaitFor("accepted", 0);
+                Assert.True(accepted is not null && accepted.Contains("kernelTx=False kernelRx=False", StringComparison.Ordinal),
+                    $"the session does not report BoringSSL in both directions: {accepted}");
+            }, skip: tx && !ktls);
+
+            // A FIN that comes after the handshake, with the rest of a request whose record the Finished's segment
+            // cut: under kTLS RX the receive handoff is waiting on that rest when the FIN comes. It stays on BoringSSL
+            // and the handler has the connection in that turn, ahead of the FIN's completion. 1600 ms is past the
+            // handoff's bound, so there the handler is waiting on the rest itself.
+            foreach (int pauseMs in new[] { 300, 1_600 })
+            {
+                runner.Test($"tls half-close ({mode}): a client whose request's record is cut, and whose FIN comes with its rest {pauseMs} ms later, is answered", () =>
+                {
+                    var log = new ServerLog();
+                    int port = Start(log, LineEchoHandlers.Path.Pipe, tx, rx);
+                    Assert.True(Converse(port, "warm") == "ack:warm", $"the warm-up exchange failed: {log}");
+
+                    (string answer, _) = PauseInsideRecord(port, "cut", pauseMs, log, finWithRest: true);
+
+                    Assert.True(answer == "ack:cut", $"not answered: got '{answer}' ({string.Join(" | ", log.Real)})");
+                }, skip: tx && !ktls);
+            }
+
+            // The same as an upload: the Finished in front of a 30,001-byte line sent in 3000-byte pieces 15 ms apart,
+            // each turn ending inside a record, and the FIN corked onto the last piece.
+            runner.Test($"tls half-close ({mode}): a client whose FIN comes with the last piece of a paced request is answered", () =>
+            {
+                var log = new ServerLog();
+                int port = Start(log, LineEchoHandlers.Path.Pipe, tx, rx);
+                Assert.True(Converse(port, "warm") == "ack:warm", $"the warm-up exchange failed: {log}");
+
+                using var tcp = new TcpClient { NoDelay = true };
+                tcp.Connect("127.0.0.1", port);
+                tcp.ReceiveTimeout = 8_000;
+                var held = new HoldingStream(tcp.GetStream());
+                using var ssl = new SslStream(held, leaveInnerStreamOpen: true, (_, _, _, _) => true);
+                ssl.AuthenticateAsClient(new SslClientAuthenticationOptions
+                {
+                    TargetHost = "localhost",
+                    EnabledSslProtocols = SslProtocols.Tls13,
+                });
+
+                // 30,000 carriage returns and a newline: one line, which the handler trims to "" and answers with "ack:".
+                ssl.Write(Encoding.ASCII.GetBytes(new string('\r', 30_000) + "\n"));
+                ssl.Flush();
+                held.Release(chunk: 3_000, pauseMs: 15, finWithLast: tcp.Client);
+
+                string answer = ReadLine(ssl);
+                Assert.True(answer == "ack:", $"not answered: got '{answer}' ({string.Join(" | ", log.Real)})");
             }, skip: tx && !ktls);
         }
+
+        // Fail closed. On a connection BoringSSL encrypts - the default, and a kTLS connection the kernel was not
+        // granted - every write a handler can make to the connection itself is refused, so a handler written for kernel
+        // TX that took the option for the outcome throws instead of putting plaintext on the wire. The session's own
+        // writes still go out. Checked on the bytes the client received, not on what its SslStream makes of them.
+        (string Name, bool Tx, bool Rx, bool Fin)[] refusing =
+        [
+            ("BoringSSL", false, false, false),
+            ("kTLS TX, peer's FIN in at the handshake's end", true, false, true),
+            ("kTLS TX and RX, peer's FIN in at the handshake's end", true, true, true),
+        ];
+        foreach ((string mode, bool tx, bool rx, bool fin) in refusing)
+        {
+            runner.Test($"tls write ({mode}): the handler's own writes to the connection are refused, and none of them reaches the wire", () =>
+            {
+                var log = new ServerLog();
+                string file = WriteFileBody();
+                try
+                {
+                    int port = StartRawWrites(log, tx, rx, file);
+
+                    (List<string> lines, byte[] raw) = ExchangeRecorded(port, "plain?", fin);
+
+                    string? attempts = log.WaitFor("attempts");
+                    Assert.True(attempts is not null, $"the handler never made its attempts: {string.Join(" | ", log.Real)}");
+                    Assert.True(attempts == $"attempts refused: {Attempts}",
+                        $"a write to the connection itself was taken on a connection BoringSSL encrypts: {attempts}");
+                    string? afterFlush = log.WaitFor("after a flush");
+                    Assert.True(afterFlush == "after a flush refused: Write GetSpan",
+                        $"after a flush, a write to the connection itself was taken: {afterFlush ?? log.ToString()}");
+                    Assert.True(!Contains(raw, MarkerText) && !Contains(raw, FileBodyText),
+                        $"plaintext the handler wrote is on the wire, in the {raw.Length} bytes the client received");
+                    Assert.True(lines.SequenceEqual(["ack:plain?"]),
+                        $"the session's own answer is not all that arrived: [{string.Join(" | ", lines)}] ({log})");
+                }
+                finally
+                {
+                    File.Delete(file);
+                }
+            }, skip: tx && !ktls);
+        }
+
+        // The control: where the kernel encrypts, the same writes are the fast path. They are taken, and reach the client
+        // encrypted and in order, ahead of the session's answer.
+        runner.Test("tls write (kTLS TX): where the kernel encrypts, the handler's own writes are taken and go out encrypted", () =>
+        {
+            var log = new ServerLog();
+            string file = WriteFileBody();
+            try
+            {
+                int port = StartRawWrites(log, tx: true, rx: false, file);
+
+                (List<string> lines, byte[] raw) = ExchangeRecorded(port, "plain?", finWithRequest: false);
+
+                Assert.True(log.WaitFor("attempts") == $"attempts taken: {Attempts}",
+                    $"a write to the connection itself was refused where the kernel encrypts: {log}");
+                Assert.True(log.WaitFor("after a flush") == "after a flush taken: Write GetSpan",
+                    $"after a flush, a write to the connection itself was refused where the kernel encrypts: {log}");
+                Assert.True(!Contains(raw, MarkerText) && !Contains(raw, FileBodyText), "the kernel sent the handler's plaintext as it was");
+                string[] expected = [MarkerText, MarkerText, MarkerText, MarkerText, FileBodyText, "ack:plain?"];
+                Assert.True(lines.SequenceEqual(expected),
+                    $"the client did not read the writes and then the answer: [{string.Join(" | ", lines)}] ({log})");
+            }
+            finally
+            {
+                File.Delete(file);
+            }
+        }, skip: !ktls);
 
         // The handshake deadline settles when SSL_accept completes, not before: a client that holds back its Finished
         // has not finished, and is cut at the deadline, under kTLS as without it, even though it sent everything else.
@@ -101,23 +245,31 @@ internal static class KtlsHandoffEdgeTests
         // for a cut record's rest under its own bound (TlsService.MaxHandoffWaitMs). A client whose request stops halfway
         // through its record for longer than both is handed to its handler when the handoff gives up, with the kernel
         // sending and BoringSSL receiving, and answered once the rest comes.
-        runner.Test("ktls rx: a record cut by a pause longer than the handshake deadline is waited for by the handler on BoringSSL, not by the handoff", () =>
+        // With HandshakeTimeoutMs = 0 there is no handshake deadline at all, and the handoff's bound still holds: it is
+        // its own, not the handshake's.
+        foreach (int handshakeTimeoutMs in new[] { 1_000, 0 })
         {
-            var log = new ServerLog();
-            int port = Start(log, LineEchoHandlers.Path.Pipe, tx: true, rx: true, handshakeTimeoutMs: 1_000);
+            string name = handshakeTimeoutMs == 0
+                ? "ktls rx: with HandshakeTimeoutMs = 0, a record cut by a long pause is still waited for by the handler on BoringSSL, not by the handoff"
+                : "ktls rx: a record cut by a pause longer than the handshake deadline is waited for by the handler on BoringSSL, not by the handoff";
+            runner.Test(name, () =>
+            {
+                var log = new ServerLog();
+                int port = Start(log, LineEchoHandlers.Path.Pipe, tx: true, rx: true, handshakeTimeoutMs);
 
-            // One whole exchange first, so the reactor's first handshake is not also the JIT's.
-            Assert.True(Converse(port, "warm") == "ack:warm", $"the warm-up exchange failed: {log}");
+                // One whole exchange first, so the reactor's first handshake is not also the JIT's.
+                Assert.True(Converse(port, "warm") == "ack:warm", $"the warm-up exchange failed: {log}");
 
-            (string answer, string? acceptedBeforeRest) = PauseInsideRecord(port, "paused", pauseMs: 2_500, log);
+                (string answer, string? acceptedBeforeRest) = PauseInsideRecord(port, "paused", pauseMs: 2_500, log);
 
-            Assert.True(acceptedBeforeRest is not null,
-                "2500 ms into a pause inside its first record, the connection still was not its handler's: the handoff "
-                + $"held it, or the handshake deadline cut it: {string.Join(" | ", log.Real)}");
-            Assert.True(acceptedBeforeRest!.Contains("kernelTx=True kernelRx=False", StringComparison.Ordinal),
-                $"the connection did not end up with the kernel sending and BoringSSL receiving: {acceptedBeforeRest}");
-            Assert.True(answer == "ack:paused", $"the request was not answered once the rest of its record came: got '{answer}' ({log})");
-        }, skip: !ktls);
+                Assert.True(acceptedBeforeRest is not null,
+                    "2500 ms into a pause inside its first record, the connection still was not its handler's: the handoff "
+                    + $"held it, or the handshake deadline cut it: {string.Join(" | ", log.Real)}");
+                Assert.True(acceptedBeforeRest!.Contains("kernelTx=True kernelRx=False", StringComparison.Ordinal),
+                    $"the connection did not end up with the kernel sending and BoringSSL receiving: {acceptedBeforeRest}");
+                Assert.True(answer == "ack:paused", $"the request was not answered once the rest of its record came: got '{answer}' ({log})");
+            }, skip: !ktls);
+        }
 
         // The receive-handoff tests below upload in pieces of 3000 bytes: one segment and one receive buffer each, so a
         // turn ends where a piece ends - inside a 16 KiB record, with the rest not yet sent. (A larger piece arrives in
@@ -264,11 +416,7 @@ internal static class KtlsHandoffEdgeTests
             ssl.Write(Encoding.ASCII.GetBytes(line + "\n"));
             ssl.Flush();
         }
-
-        const int IPPROTO_TCP = 6, TCP_CORK = 3;
-        tcp.Client.SetRawSocketOption(IPPROTO_TCP, TCP_CORK, BitConverter.GetBytes(1));
-        held.Release();
-        tcp.Client.Shutdown(SocketShutdown.Send);
+        held.Release(finWithLast: tcp.Client);
 
         return ReadLine(ssl);
     }
@@ -294,9 +442,10 @@ internal static class KtlsHandoffEdgeTests
     /// <summary>
     /// Sends the client's Finished with the first half of the record carrying <paramref name="line"/>, waits
     /// <paramref name="pauseMs"/>, notes whether the server's handler had this connection by then, sends the record's
-    /// rest and reads the answer.
+    /// rest - with the client's FIN in the same segment when <paramref name="finWithRest"/> - and reads the answer.
     /// </summary>
-    private static (string Answer, string? AcceptedBeforeRest) PauseInsideRecord(int port, string line, int pauseMs, ServerLog log)
+    private static (string Answer, string? AcceptedBeforeRest) PauseInsideRecord(int port, string line, int pauseMs, ServerLog log,
+        bool finWithRest = false)
     {
         int earlier = Accepted(log).Count;   // the log is the server's, and earlier connections are in it
 
@@ -320,9 +469,247 @@ internal static class KtlsHandoffEdgeTests
         held.ReleasePart(finished + record / 2);
         Thread.Sleep(pauseMs);
         string? accepted = Accepted(log).Skip(earlier).FirstOrDefault();
-        held.Release();
+        held.Release(finWithLast: finWithRest ? tcp.Client : null);
 
         return (ReadLine(ssl), accepted);
+    }
+
+    /// <summary>
+    /// One connection: the handshake with the client's Finished held back, then the Finished and a line in one segment,
+    /// with the client's FIN corked onto it when <paramref name="finWithRequest"/>. Reads lines until one starts with
+    /// "ack:", then everything until the server closes, and hands back the lines and every byte the client received,
+    /// as it was on the wire.
+    /// </summary>
+    private static (List<string> Lines, byte[] Raw) ExchangeRecorded(int port, string line, bool finWithRequest)
+    {
+        using var tcp = new TcpClient { NoDelay = true };
+        tcp.Connect("127.0.0.1", port);
+        tcp.ReceiveTimeout = 8_000;
+
+        var recorded = new RecordingStream(tcp.GetStream());
+        var held = new HoldingStream(recorded);
+        using var ssl = new SslStream(held, leaveInnerStreamOpen: true, (_, _, _, _) => true);
+        ssl.AuthenticateAsClient(new SslClientAuthenticationOptions
+        {
+            TargetHost = "localhost",
+            EnabledSslProtocols = SslProtocols.Tls13,
+        });
+
+        ssl.Write(Encoding.ASCII.GetBytes(line + "\n"));
+        ssl.Flush();
+        held.Release(finWithLast: finWithRequest ? tcp.Client : null);
+
+        var lines = new List<string>();
+        while (lines.Count < 8)
+        {
+            string next = ReadLine(ssl);
+            lines.Add(next);
+            if (next.StartsWith("ack:", StringComparison.Ordinal) || next.StartsWith('<'))
+            {
+                break;
+            }
+        }
+
+        if (!finWithRequest)
+        {
+            tcp.Client.Shutdown(SocketShutdown.Send);   // the server holds the connection until the client's end
+        }
+        recorded.ReadToEnd();
+        return (lines, recorded.Received);
+    }
+
+    private const string MarkerText = "plaintext-the-handler-wrote";
+    private const string FileBodyText = "plaintext-from-a-file";
+    private const string Attempts = "Write GetSpan GetMemory Advance TcpConnectionPipeWriter ReadFileAsync";
+
+    private static byte[] Marker => Encoding.ASCII.GetBytes(MarkerText + "\n");
+
+    // A file for ReadFileAsync to read, under TMPDIR; the caller deletes it.
+    private static string WriteFileBody()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"ioxide-tls-write-{Guid.NewGuid():N}.txt");
+        File.WriteAllText(path, FileBodyText + "\n");
+        return path;
+    }
+
+    private static bool Contains(byte[] raw, string text) => raw.AsSpan().IndexOf(Encoding.ASCII.GetBytes(text)) >= 0;
+
+    /// <summary>
+    /// A handler that tries every way of writing to the connection itself - each with plaintext of its own, the last
+    /// a read of <paramref name="file"/> straight into the slab - logs which were taken and which refused, answers the
+    /// line that came with the Finished through the session, and holds the connection until the client's end.
+    /// </summary>
+    private static int StartRawWrites(ServerLog log, bool tx, bool rx, string file)
+    {
+        (string cert, string key) = TestCert.Ensure();
+        var options = new TlsOptions { CertificatePath = cert, KeyPath = key, KernelTx = tx, KernelRx = rx };
+
+        return TestServer.Start(async (reactor, connection) =>
+        {
+            TlsSession? session = null;
+            try
+            {
+                try
+                {
+                    session = await reactor.GetService<TlsService>().AcceptAsync(connection);
+                }
+                catch (Exception e)
+                {
+                    log.Add($"handshake failed: {e.Message}");
+                    return;
+                }
+                log.Add($"accepted kernelTx={session.KernelTx} kernelRx={session.KernelRx}");
+
+                // Synchronous where refused, so a half-closed client's FIN is still unread when the answer goes out.
+                var taken = new List<string>();
+                var refused = new List<string>();
+                void Try(string what, Action write)
+                {
+                    try
+                    {
+                        write();
+                        taken.Add(what);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        refused.Add(what);
+                    }
+                }
+
+                Try("Write", () => connection.Write(Marker));
+                Try("GetSpan", () =>
+                {
+                    Marker.CopyTo(connection.GetSpan(Marker.Length));
+                    connection.Advance(Marker.Length);
+                });
+                Try("GetMemory", () =>
+                {
+                    Marker.CopyTo(connection.GetMemory(Marker.Length).Span);
+                    connection.Advance(Marker.Length);
+                });
+                Try("Advance", () => connection.Advance(0));
+                Try("TcpConnectionPipeWriter", () => new TcpConnectionPipeWriter(connection).Write(Marker));
+
+                using (SafeFileHandle handle = File.OpenHandle(file))
+                {
+                    ValueTask<int> read = default;
+                    Try("ReadFileAsync", () => read = connection.ReadFileAsync((int)handle.DangerousGetHandle(), FileBodyText.Length + 1, 0));
+                    if (taken.Contains("ReadFileAsync"))
+                    {
+                        int n = await read;
+                        try
+                        {
+                            connection.AdvanceWrite(n);
+                        }
+                        catch (InvalidOperationException)
+                        {
+                            // Read into the slab but not committed: the attempt is still logged as taken.
+                        }
+                    }
+                }
+
+                log.Add(Describe("attempts", taken, refused));
+
+                session.Write(connection, Encoding.ASCII.GetBytes("ack:" + Encoding.ASCII.GetString(session.DrainPlaintext())));
+                await connection.FlushAsync();
+
+                // Again once a flush has come and gone: it took the guard, and has to hand the refusal back.
+                taken.Clear();
+                refused.Clear();
+                Try("Write", () => connection.Write(Marker));
+                Try("GetSpan", () =>
+                {
+                    Marker.CopyTo(connection.GetSpan(Marker.Length));
+                    connection.Advance(Marker.Length);
+                });
+                log.Add(Describe("after a flush", taken, refused));
+                await connection.FlushAsync();
+
+                while (true)
+                {
+                    RecvSnapshot snapshot = await connection.ReadAsync();
+                    while (connection.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                    {
+                        if (item.HasBuffer)
+                        {
+                            connection.ReturnBuffer(in item);
+                        }
+                    }
+                    if (snapshot.IsClosed)
+                    {
+                        break;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                log.Add($"fault: {e.Message}");
+            }
+            finally
+            {
+                session?.Dispose();
+                connection.DecRef();
+            }
+        }, r => TlsService.Start(r, options));
+    }
+
+    private static string Describe(string what, List<string> taken, List<string> refused)
+        => refused.Count == 0 ? $"{what} taken: {string.Join(' ', taken)}"
+            : taken.Count == 0 ? $"{what} refused: {string.Join(' ', refused)}"
+            : $"{what} refused: {string.Join(' ', refused)}; taken: {string.Join(' ', taken)}";
+
+    /// <summary>Keeps every byte read through it, as read.</summary>
+    private sealed class RecordingStream(Stream inner) : Stream
+    {
+        private readonly MemoryStream _received = new();
+
+        public byte[] Received => _received.ToArray();
+
+        /// <summary>Reads on, past whatever the TLS client read, until the server closes or goes quiet.</summary>
+        public void ReadToEnd()
+        {
+            var buffer = new byte[4096];
+            try
+            {
+                while (Read(buffer, 0, buffer.Length) > 0)
+                {
+                }
+            }
+            catch (IOException)
+            {
+                // Reset, or nothing more within the receive timeout: what came is what there is.
+            }
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            int n = inner.Read(buffer);
+            _received.Write(buffer[..n]);
+            return n;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            int n = await inner.ReadAsync(buffer, token);
+            _received.Write(buffer.Span[..n]);
+            return n;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
+            => ReadAsync(buffer.AsMemory(offset, count), token).AsTask();
+
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+        public override void Write(ReadOnlySpan<byte> buffer) => inner.Write(buffer);
+        public override void Flush() => inner.Flush();
+        public override bool CanRead => true;
+        public override bool CanWrite => true;
+        public override bool CanSeek => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
     }
 
     private static List<string> Accepted(ServerLog log)
@@ -517,15 +904,31 @@ internal static class KtlsHandoffEdgeTests
 
         public int HeldBytes => (int)_held.Length;
 
-        /// <summary>Sends what is held: in one write, or in <paramref name="chunk"/>-byte writes with a pause after each.</summary>
-        public void Release(int chunk = int.MaxValue, int pauseMs = 0)
+        /// <summary>
+        /// Sends what is held: in one write, or in <paramref name="chunk"/>-byte writes with a pause after each. With
+        /// <paramref name="finWithLast"/>, the client's FIN goes out in the last write's segment (TCP_CORK holds the
+        /// data until the FIN is tacked onto it), and no pause follows it.
+        /// </summary>
+        public void Release(int chunk = int.MaxValue, int pauseMs = 0, Socket? finWithLast = null)
         {
+            const int IPPROTO_TCP = 6, TCP_CORK = 3;
             byte[] all = _held.ToArray();
             for (int i = 0; i < all.Length; i += chunk)
             {
+                bool last = i + chunk >= all.Length;
+                if (last && finWithLast is not null)
+                {
+                    finWithLast.SetRawSocketOption(IPPROTO_TCP, TCP_CORK, BitConverter.GetBytes(1));
+                }
+
                 inner.Write(all, i, Math.Min(chunk, all.Length - i));
                 inner.Flush();
-                if (pauseMs > 0)
+
+                if (last && finWithLast is not null)
+                {
+                    finWithLast.Shutdown(SocketShutdown.Send);
+                }
+                else if (pauseMs > 0)
                 {
                     Thread.Sleep(pauseMs);
                 }

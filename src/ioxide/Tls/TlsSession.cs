@@ -39,9 +39,16 @@ public sealed unsafe class TlsSession : IDisposable
     /// </summary>
     public bool KernelRx { get; private set; }
 
-    /// <summary>True when the kernel encrypts outbound records - the opt-in, not the default.
-    /// Handlers do not branch on this: <see cref="Write"/> is correct either way, and this only
-    /// reports which path it takes.</summary>
+    /// <summary>
+    /// True when the kernel encrypts this connection's outbound records. <see cref="TlsOptions.KernelTx"/> asks for
+    /// that and the end of the handshake decides it: a client whose FIN came in with its Finished is served by
+    /// BoringSSL. <see cref="Write"/> and <see cref="TlsConnectionDualPipe"/> are correct either way.
+    /// </summary>
+    /// <remarks>
+    /// This, not the option, is what a handler that writes plaintext to the connection itself - <c>Write</c>,
+    /// <c>GetSpan</c>, <c>ReadFileAsync</c>, a <see cref="TcpConnectionPipeWriter"/> - has to go by. Where it is false
+    /// those calls throw rather than put cleartext on the wire.
+    /// </remarks>
     public bool KernelTx { get; private set; }
 
     internal void MarkKernelRx() => KernelRx = true;
@@ -492,7 +499,10 @@ public sealed unsafe class TlsSession : IDisposable
         StageRecords(connection);
     }
 
-    /// <summary>Moves the records waiting in the write BIO into the connection's slab, and returns the bytes staged.</summary>
+    /// <summary>
+    /// Moves the records waiting in the write BIO into the connection's slab, and returns the bytes staged. Through the
+    /// connection's record entries, which a connection that refuses the handler's plaintext still takes.
+    /// </summary>
     internal int StageRecords(TcpConnection connection)
     {
         int staged = 0;
@@ -505,7 +515,7 @@ public sealed unsafe class TlsSession : IDisposable
             }
 
             int chunk = Math.Min(pending, 16 * 1024);
-            Span<byte> destination = connection.GetSpan(chunk);
+            Span<byte> destination = connection.GetSpanForRecords(chunk);
 
             int n;
             fixed (byte* d = destination)
@@ -517,7 +527,7 @@ public sealed unsafe class TlsSession : IDisposable
             {
                 return staged;
             }
-            connection.Advance(n);
+            connection.AdvanceRecords(n);
             staged += n;
         }
     }

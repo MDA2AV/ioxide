@@ -221,8 +221,8 @@ internal sealed class HopDuplexPipe : IDuplexPipe, IAsyncDisposable
                         {
                             // Correct in both TLS modes: under kTLS TX the plaintext goes into the
                             // slab as-is (the kernel makes the records on send); by default BoringSSL
-                            // encrypts here. A bare slab copy would put CLEARTEXT on the wire for
-                            // every configuration that did not opt into the kernel path.
+                            // encrypts here. A bare slab copy would be CLEARTEXT on the wire wherever
+                            // BoringSSL encrypts, and the connection refuses it there.
                             _tls.Write(_conn, segment.Span);
                         }
                     }

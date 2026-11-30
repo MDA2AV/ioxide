@@ -36,7 +36,8 @@ public static class Wire
     ///
     /// The session has to be threaded through because the correct call depends on it: with kTLS
     /// the kernel produces the records so plaintext goes straight to the connection, and without
-    /// it a bare conn.Write puts CLEARTEXT on a socket the peer is reading as TLS.
+    /// it a bare conn.Write would be CLEARTEXT on a socket the peer is reading as TLS, so the
+    /// connection refuses it.
     /// </summary>
     public static void Write(TcpConnection conn, int status, string body, TlsSession? tls = null)
     {
