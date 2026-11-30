@@ -105,7 +105,8 @@ deliberately does not.
   command - and the driver on the remaining performance cores. `AVOID_CPUS` keeps a core out of
   every role.
 - **`ab.sh`** - one sample, two git refs: each built in its own worktree under `bench/.work/ab/`,
-  runs interleaved a, b, a, b so drift hits both, and requests/s plus the server's CPU per request
+  runs both in every round, a first in odd rounds and b first in even ones, so drift and the cost
+  of going second hit both, and requests/s plus the server's CPU per request
   from `/proc`. The driver is `Bench.Clients`, built once from the current tree, so it needs no
   `wrk` - and its numbers compare only with each other, never with `wrk`'s:
   `bash bench/ab.sh origin/main HEAD Tls/OpenSslPipes`.

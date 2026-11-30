@@ -153,6 +153,9 @@ run() {   # <tree>
 median() { sort -n | awk '{ v[NR] = $1 } END { if (NR) print v[int((NR + 1) / 2)] }'; }
 
 RESULTS="$WORK/$(date -u +%Y%m%dT%H%M%SZ).tsv"
+if [ $((ROUNDS % 2)) -ne 0 ]; then
+  echo "ROUNDS=$ROUNDS is odd: a runs first once more than b; an even count puts each side first as often" >&2
+fi
 printf 'round\tside\tref\treq_s\tcpu_us_per_req\tserver_cores\tfailed\n' >"$RESULTS"
 echo "== $SAMPLE, $ROUNDS rounds of ${SECONDS_}s, server $REACTORS reactors on $SERVER_CPUS, driver $DRIVER_REACTORS reactors x $PER_REACTOR connections on $CLIENT_CPUS"
 printf '   %-5s %-4s %-24s %10s %12s %7s %7s\n' round side ref req/s cpu/req cores failed
