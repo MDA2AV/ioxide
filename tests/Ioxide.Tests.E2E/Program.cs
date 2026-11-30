@@ -43,6 +43,7 @@ internal static class Program
         PipeReaderContractTests.Register(runner);
         WriteContractTests.Register(runner);
         StreamContractTests.Register(runner);
+        SegmentedIovLimitTests.Register(runner);
         PipeValidityTests.Register(runner);
         TcpTimeoutTests.Register(runner);
         AcceptExhaustionTests.Register(runner);

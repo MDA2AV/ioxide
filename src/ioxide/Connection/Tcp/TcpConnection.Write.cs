@@ -23,7 +23,7 @@ public sealed unsafe partial class TcpConnection : IBufferWriter<byte>
     internal int   WriteInFlight;
 
     // Write-overflow strategy, chosen once at construction. Grow (default) reallocs the primary slab;
-    // Segmented chains the connection's own segments, flushed via one SENDMSG (TcpConnection.Write.Segmented.cs).
+    // Segmented chains the connection's own segments, flushed via SENDMSG (TcpConnection.Write.Segmented.cs).
     private WriteOverflowStrategy _overflow;
 
     // Outstanding IORING_CQE_F_NOTIF completions for in-flight zero-copy sends. The slab can't be

@@ -1786,7 +1786,8 @@ bool zeroCopy = false;
 int slabSize = 256 * 1024;
 
 // What overflow does: Grow reallocates the slab in place, Segmented chains extra segments and
-// sends them as one SENDMSG. Same bytes on the wire either way - checksum both and see.
+// sends them by vectored SENDMSG, up to 1,024 a call. Same bytes on the wire either way -
+// checksum both and see.
 WriteOverflowStrategy overflow = WriteOverflowStrategy.Grow;
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -1872,7 +1873,7 @@ foreach (Thread thread in threads)
 {
     thread.Join();
 }</code></pre>
-    <p class="ex-foot">The write path under a payload that does not fit the slab, and the knobs that shape it: <code>WriteSlabSize</code>, <code>WriteOverflow</code> (<code>Grow</code> reallocates, <code>Segmented</code> chains slabs into one SENDMSG) and <code>ZeroCopySend</code>, which only pays off once the response is large enough for the pinning to be worth it.</p>
+    <p class="ex-foot">The write path under a payload that does not fit the slab, and the knobs that shape it: <code>WriteSlabSize</code>, <code>WriteOverflow</code> (<code>Grow</code> reallocates, <code>Segmented</code> chains slabs into vectored SENDMSG, up to 1,024 a call) and <code>ZeroCopySend</code>, which only pays off once the response is large enough for the pinning to be worth it.</p>
   </div>
   <div class="pane pane-hop">
     <div class="pane-head">

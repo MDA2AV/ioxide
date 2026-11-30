@@ -10,7 +10,12 @@ public enum WriteOverflowStrategy
     /// <summary>Grow the single contiguous slab (realloc + copy); the flush stays one SEND.</summary>
     Grow,
 
-    /// <summary>Chain the connection's own segments and flush them with one vectored SENDMSG (no realloc copies).</summary>
+    /// <summary>
+    /// Chain the connection's own segments and flush them with vectored SENDMSG (no realloc copies): one, or one per
+    /// 1,024 iovecs, the most the kernel takes in one, for a response spilled into more segments than that. A response
+    /// holds int.MaxValue bytes at most: a write past that is refused with an <see cref="OutOfMemoryException"/>, as
+    /// <see cref="WriteOverflowStrategy.Grow"/> refuses one past its cap.
+    /// </summary>
     Segmented,
 }
 
@@ -48,7 +53,7 @@ public sealed record TcpOptions
     public int PoolMax       { get; init; } = 1024;
 
     // How a response larger than WriteSlabSize is buffered: grow the slab (default) or chain the
-    // connection's own segments, flushed with one vectored SENDMSG.
+    // connection's own segments, flushed with vectored SENDMSG.
     public WriteOverflowStrategy WriteOverflow { get; init; } = WriteOverflowStrategy.Grow;
 
     // Inject IORING_OP_SEND_ZC (zero-copy send) for the response path instead of IORING_OP_SEND.

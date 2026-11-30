@@ -36,8 +36,8 @@ public sealed unsafe partial class Reactor
         sqe->user_data = Tag(KindTcpSend, gen, conn.Slot);
     }
 
-    // Vectored send: one SQE gathers every write segment (primary + overflow) from the iovec the
-    // connection prepared in BuildIovec. Plain SENDMSG (no zero-copy) for the segmented path.
+    // Vectored send: one SQE gathers the write segments (primary + overflow), UIO_MAXIOV at most, from
+    // the iovec the connection prepared in BuildIovec. Plain SENDMSG (no zero-copy) for the segmented path.
     private void SubmitSendMsg(TcpConnection conn, ushort gen)
     {
         IoUringSqe* sqe = GetSqeOrFlush();

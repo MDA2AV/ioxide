@@ -164,7 +164,8 @@ PANES = {
         ["curl -s http://127.0.0.1:8080/ | wc -c"],
         "The write path under a payload that does not fit the slab, and the knobs that shape it: "
         "<code>WriteSlabSize</code>, <code>WriteOverflow</code> (<code>Grow</code> reallocates, "
-        "<code>Segmented</code> chains slabs into one SENDMSG) and <code>ZeroCopySend</code>, which "
+        "<code>Segmented</code> chains slabs into vectored SENDMSG, up to 1,024 a call) and "
+        "<code>ZeroCopySend</code>, which "
         "only pays off once the response is large enough for the pinning to be worth it."),
     "hop": (
         "Tcp/Hop", "TCP &middot; leaving the reactor", "ioxide",

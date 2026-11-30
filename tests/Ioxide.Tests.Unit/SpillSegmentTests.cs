@@ -7,6 +7,7 @@ namespace Ioxide.Tests;
 /// <summary>
 /// A Segmented connection's spill segments are its own: each twice the last, kept for its next response and
 /// freed when it is recycled. A pool the reactor shared between connections handed one to two of them (#402).
+/// They go out UIO_MAXIOV iovecs to a SENDMSG at most (#675), and hold no more than a flush counts.
 /// </summary>
 internal static unsafe class SpillSegmentTests
 {
@@ -54,14 +55,144 @@ internal static unsafe class SpillSegmentTests
                 conn.Dispose();
             }
         });
+
+        // The kernel refuses a msghdr of more than UIO_MAXIOV iovecs whole, so a response spilled into 1024 segments or
+        // more sent nothing, and its connection was torn down (#675).
+        runner.Test("tcp: a Segmented flush's msghdr names 1024 iovecs at most, the most one sendmsg takes, and what a send took moves it on to the rest", () =>
+        {
+            TcpConnection conn = Connection(64);   // segments of 4 KiB from the sixth on
+            try
+            {
+                var seen = new List<string>();
+
+                Spill(conn, 1023);   // the slab and 1023 segments: one SENDMSG, as before
+                BuildIovec(conn);
+                Native.iovec* iov = conn.MsgHdr->msg_iov;
+                seen.Add(Window(conn, iov));
+                conn.CompleteFlush();
+
+                Spill(conn, 1024);   // one more: all of the first 1024, then the one left
+                BuildIovec(conn);
+                iov = conn.MsgHdr->msg_iov;
+                seen.Add(Window(conn, iov));
+                conn.AdvanceIov(Bytes(iov, 0, 1024));
+                seen.Add(Window(conn, iov));
+                conn.CompleteFlush();
+
+                Spill(conn, 1100);   // a short send that stops 10 bytes into the third entry, then all the next SENDMSG named
+                BuildIovec(conn);
+                iov = conn.MsgHdr->msg_iov;
+                seen.Add(Window(conn, iov));
+                conn.AdvanceIov(64 + 128 + 10);
+                seen.Add($"{Window(conn, iov)} from {conn.MsgHdr->msg_iov->iov_len} bytes");
+                conn.AdvanceIov(Bytes(iov, 2, 1026));
+                seen.Add(Window(conn, iov));
+                conn.CompleteFlush();
+
+                Assert.Equal("0+1024 | 0+1024, 1024+1 | 0+1024, 2+1024 from 246 bytes, 1026+75", $"{seen[0]} | {seen[1]}, {seen[2]} | {seen[3]}, {seen[4]}, {seen[5]}");
+            }
+            finally
+            {
+                conn.Dispose();
+            }
+        });
+
+        // What a flush counts is an int (WriteInFlight): past int.MaxValue bytes it wrapped, and the flush sent part of the
+        // response as if it were all of it. The spans here are only advanced over, never written, so the gigabytes they
+        // reserve are never touched. Each response begins with the slab full, so a GiB more is asked for of a segment
+        // that has other bytes before it: the slab, a GiB and a GiB are a byte past int.MaxValue.
+        runner.Test("tcp: a Segmented response is refused once a write would take it past int.MaxValue bytes, the most a flush counts, as Grow refuses past its cap", () =>
+        {
+            const int GiB = 1 << 30;
+            const int Rest = int.MaxValue - Slab - GiB;   // all that is left after the slab and a GiB: a GiB less the slab and a byte
+            TcpConnection conn = Connection();
+            try
+            {
+                var first = new List<string>
+                {
+                    Ask(conn, 1, Slab),
+                    Ask(conn, GiB, GiB),
+                    Ask(conn, Rest + 1, 0),   // a byte past it
+                    Ask(conn, Rest, Rest),    // all of it, in a segment no bigger than that
+                    Ask(conn, 1, 1),
+                    WriteOne(conn),
+                };
+                conn.CompleteFlush();   // sent: the next response counts from nothing
+
+                var second = new List<string>
+                {
+                    Ask(conn, 1, Slab),
+                    Ask(conn, GiB, GiB / 2),   // half of the segment the first one kept
+                    Ask(conn, GiB - 1, 0),     // a segment for nearly a GiB more, given back unwritten below
+                };
+                conn.AdvanceWrite(0);   // as a file read that read nothing does
+                second.Add(Ask(conn, GiB / 2, GiB / 2));   // the rest of the first segment, written to again
+                second.Add(Ask(conn, Rest, Rest));         // and up to int.MaxValue again, in a segment no bigger than that
+                second.Add(Ask(conn, 1, 1));
+                conn.CompleteFlush();
+
+                Assert.Equal($"{Slab}, {GiB}, refused, {Rest}, refused, write refused | {Slab}, {GiB}, {GiB - 1}, {GiB / 2}, {Rest}, refused",
+                    $"{string.Join(", ", first)} | {string.Join(", ", second)}");
+            }
+            finally
+            {
+                conn.Dispose();
+            }
+        });
     }
 
     // On a reactor that never runs, as AdapterParkTests uses.
-    private static TcpConnection Connection()
+    private static TcpConnection Connection(int slab = Slab)
     {
         var reactor = new Reactor(0, new ServerConfig { ReactorCount = 1, Tcp = null, Udp = null });
-        return new TcpConnection(reactor, -1, Slab, 8, WriteOverflowStrategy.Segmented);
+        return new TcpConnection(reactor, -1, slab, 8, WriteOverflowStrategy.Segmented);
     }
+
+    // Where the msghdr's entries start in the flush's iovec, and how many it names.
+    private static string Window(TcpConnection conn, Native.iovec* iov)
+        => $"{conn.MsgHdr->msg_iov - iov}+{conn.MsgHdr->msg_iovlen}";
+
+    // What entries [from, to) of the iovec hold now.
+    private static int Bytes(Native.iovec* iov, int from, int to)
+    {
+        long sum = 0;
+        for (int i = from; i < to; i++)
+        {
+            sum += (long)iov[i].iov_len;
+        }
+        return (int)sum;
+    }
+
+    // A span of `size`, advanced over by `advance`: its length, or the refusal.
+    private static string Ask(TcpConnection conn, int size, int advance)
+    {
+        try
+        {
+            int length = conn.GetSpan(size).Length;
+            conn.Advance(Math.Min(advance, length));
+            return $"{length}";
+        }
+        catch (OutOfMemoryException)
+        {
+            return "refused";
+        }
+    }
+
+    private static string WriteOne(TcpConnection conn)
+    {
+        try
+        {
+            conn.Write("x"u8);
+            return "write taken";
+        }
+        catch (OutOfMemoryException)
+        {
+            return "write refused";
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "BuildIovec")]
+    private static extern void BuildIovec(TcpConnection conn);
 
     // Fills the primary slab and then `segments` spill segments, returning where each starts and its size.
     private static (List<nint> Starts, List<int> Sizes) Spill(TcpConnection conn, int segments)

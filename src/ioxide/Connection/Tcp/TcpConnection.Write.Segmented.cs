@@ -8,7 +8,8 @@ namespace ioxide;
 /// <summary>
 /// Segmented write overflow (<see cref="WriteOverflowStrategy.Segmented"/>). When a response outgrows
 /// the primary write slab (see TcpConnection.Write.cs) the extra bytes spill into segments chained here,
-/// each twice the last, then flushed with a single vectored SENDMSG instead of growing one contiguous buffer.
+/// each twice the last, then flushed with vectored SENDMSG instead of growing one contiguous buffer: one
+/// SENDMSG, or one per UIO_MAXIOV iovecs for a response spilled into more segments than that.
 /// </summary>
 public sealed unsafe partial class TcpConnection
 {
@@ -24,6 +25,10 @@ public sealed unsafe partial class TcpConnection
     // not per reactor: the flush orders their rent and return, which a pool shared between connections lacked (#402).
     private int _ovKept;
 
+    // The bytes in every chained segment but the last, the one being written to: with WriteTail and the last's Used,
+    // all the response holds, which RentOverflow keeps within what a flush counts.
+    private int _ovSealed;
+
     // Stable scatter-gather descriptors for SENDMSG; the kernel reads them until the send completes.
     private iovec*  _iov;
     private msghdr* _msg;
@@ -36,18 +41,30 @@ public sealed unsafe partial class TcpConnection
     // Chains the next segment, big enough for `need`: the one kept at this position if it is, else a new one
     // twice the size of the last (from twice the slab, up to 64 slabs), so a response that spills a lot
     // spills into few segments.
+    //
+    // A response holds int.MaxValue bytes at most, the most a flush counts (WriteInFlight): past it the count wrapped,
+    // and the flush sent part of the response, or none of it, as if that were all. So the segment is no bigger than the
+    // room the response has left, and a write that needs more is refused here, before anything is handed out for it, as
+    // Grow refuses past its cap.
     private void RentOverflow(int need)
     {
         _ov ??= new OvSeg[8];
         int k = _ovCount;
+
+        long room = int.MaxValue - (WriteTail + (long)_ovSealed + (k > 0 ? _ov[k - 1].Used : 0));
+        if (need > room)
+        {
+            throw new OutOfMemoryException($"The response cannot spill past {int.MaxValue} bytes, the most one flush sends, to hold {need} more; flush before writing more.");
+        }
+
         if (k == _ov.Length)
         {
             Array.Resize(ref _ov, _ov.Length * 2);
         }
 
-        if (k >= _ovKept || _ov[k].Cap < need)
+        if (k >= _ovKept || _ov[k].Cap < need || _ov[k].Cap > room)
         {
-            int cap = (int)Math.Min(Math.Max((long)_baseSlabSize << Math.Min(k + 1, 6), need), int.MaxValue);
+            int cap = (int)Math.Min(Math.Max((long)_baseSlabSize << Math.Min(k + 1, 6), need), room);
 
             // Allocated before the kept segment it replaces is freed, so an allocation that throws leaves that
             // one as it was. Freed first, _ov[k] kept the freed block and its size, for the next spill to write
@@ -55,13 +72,17 @@ public sealed unsafe partial class TcpConnection
             nint ptr = (nint)NativeMemory.AlignedAlloc((nuint)cap, 64);
             if (k < _ovKept)
             {
-                NativeMemory.AlignedFree((void*)_ov[k].Ptr);   // kept, but too small for this write
+                NativeMemory.AlignedFree((void*)_ov[k].Ptr);   // kept, but too small for this write or bigger than its room
             }
 
             _ov[k] = new OvSeg { Ptr = ptr, Used = 0, Cap = cap };
             _ovKept = Math.Max(_ovKept, k + 1);
         }
 
+        if (k > 0)
+        {
+            _ovSealed += _ov[k - 1].Used;   // written to no more: only the last segment is
+        }
         _ovCount = k + 1;
         _inOverflow = true;
     }
@@ -75,11 +96,19 @@ public sealed unsafe partial class TcpConnection
         {
             _ovCount--;
             _inOverflow = _ovCount > 0;
+            if (_inOverflow)
+            {
+                _ovSealed -= _ov[_ovCount - 1].Used;   // the last again, so written to again
+            }
         }
     }
 
     // Builds the stable iovec/msghdr describing [primary, overflow...] for a SENDMSG. Lazily allocates
     // and grows the iovec storage; the msghdr is allocated once and reused.
+    //
+    // The msghdr names UIO_MAXIOV entries at most: the kernel refused one with more whole, so a response spilled into
+    // 1,024 segments or more sent nothing and lost its connection. The SENDMSG's completion then finds the flush not
+    // done and sends on from where it stopped (AdvanceIov), as it does after a short send.
     private void BuildIovec()
     {
         int n = 1 + _ovCount;
@@ -107,10 +136,11 @@ public sealed unsafe partial class TcpConnection
 
         _sendIovIndex = 0;
         _msg->msg_iov    = _iov;
-        _msg->msg_iovlen = (nuint)n;
+        _msg->msg_iovlen = (nuint)Math.Min(n, UIO_MAXIOV);
     }
 
-    // Advances the iovec past `sent` bytes after a partial SENDMSG, so a resubmit covers the remainder.
+    // Advances the iovec past `sent` bytes after a SENDMSG that sent part of the flush - a short send, or all of the
+    // UIO_MAXIOV entries it named of more - so a resubmit covers the remainder, again UIO_MAXIOV entries at most.
     internal void AdvanceIov(int sent)
     {
         int n = 1 + _ovCount;
@@ -130,7 +160,7 @@ public sealed unsafe partial class TcpConnection
             }
         }
         _msg->msg_iov    = _iov + _sendIovIndex;
-        _msg->msg_iovlen = (nuint)(n - _sendIovIndex);
+        _msg->msg_iovlen = (nuint)Math.Min(n - _sendIovIndex, UIO_MAXIOV);
     }
 
     // Keeps the segments for the next response and clears the overflow state.
@@ -141,6 +171,7 @@ public sealed unsafe partial class TcpConnection
             _ov![i].Used = 0;
         }
         _ovCount = 0;
+        _ovSealed = 0;
         _inOverflow = false;
         _flushVectored = false;
     }
