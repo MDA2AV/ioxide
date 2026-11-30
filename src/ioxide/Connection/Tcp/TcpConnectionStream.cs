@@ -14,6 +14,14 @@ namespace ioxide;
 /// the pipe adapter expose ring memory directly). Single reader, single writer, on any thread: reads complete on the
 /// connection's reactor.
 /// </summary>
+/// <remarks>
+/// Once the connection has closed - its peer gone, a send failed, a timeout - every write fails with an
+/// <see cref="IOException"/>, as a <c>NetworkStream</c>'s does. The connection drops what is written then and says so
+/// only through <see cref="TcpConnection.IsClosed"/>, which the pipe writer turns into <c>FlushResult.IsCompleted</c>; a
+/// <see cref="Stream"/> has nothing but an exception to say it with, and without one a writer that loops until a write
+/// throws (server-sent events, a log tail, an <c>SslStream</c> on this stream) never stopped (#674). Reads are unchanged:
+/// the peer's close reads as 0. <see cref="FlushAsync(CancellationToken)"/> stays quiet, as a <c>NetworkStream</c>'s does.
+/// </remarks>
 public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueTaskSource, IRecvBufferHolder
 {
     private readonly TcpConnection _conn;
@@ -219,7 +227,8 @@ public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueT
         ValueTask flush = _conn.FlushAsync();
         if (flush.IsCompletedSuccessfully)
         {
-            return ValueTask.CompletedTask;
+            // Already over, which on a closed connection means dropped: its flush gives the bytes up and completes.
+            return _conn.IsClosed ? ValueTask.FromException(ClosedError()) : ValueTask.CompletedTask;
         }
 
         _writeCore.Reset();
@@ -228,9 +237,17 @@ public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueT
         return new ValueTask(this, _writeCore.Version);
     }
 
+    // A flush ends the same way whether it was sent or its connection closed under it, so the close is read here, where
+    // the pipe writer reads it for FlushResult.IsCompleted.
     private void OnFlushDone()
     {
         _pendingFlush.GetResult();
+        if (_conn.IsClosed)
+        {
+            _writeCore.SetException(ClosedError());
+            return;
+        }
+
         _writeCore.SetResult(true);
     }
 
@@ -246,8 +263,15 @@ public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueT
             _conn.Advance(n);
             remaining = remaining.Slice(n);
             await _conn.FlushAsync();
+            if (_conn.IsClosed)
+            {
+                throw ClosedError();   // nothing more of it is sent
+            }
         }
     }
+
+    private static IOException ClosedError()
+        => new("Unable to write data to the transport connection: the connection has closed.");
 
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
         ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
@@ -255,6 +279,9 @@ public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueT
     public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
         WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
+    // Quiet about a closed connection, as a NetworkStream's FlushAsync is: the writes above flush what they stage and
+    // report the close themselves, so none of the stream's bytes are left here to lose. SslStream's DisposeAsync awaits
+    // this one when its inner stream is left open, and would fail for every client that left.
     public override Task FlushAsync(CancellationToken cancellationToken) => _conn.FlushAsync().AsTask();
 
     public override void Flush() { }

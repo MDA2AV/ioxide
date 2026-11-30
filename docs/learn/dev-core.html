@@ -462,7 +462,8 @@ internal void Clear()
     ValueTask flush = _conn.FlushAsync();
     if (flush.IsCompletedSuccessfully)
     {
-        return ValueTask.CompletedTask;
+        // Already over, which on a closed connection means dropped: its flush gives the bytes up and completes.
+        return _conn.IsClosed ? ValueTask.FromException(ClosedError()) : ValueTask.CompletedTask;
     }
 
     _writeCore.Reset();                              // park: chain this Stream's own IVTS
@@ -477,6 +478,12 @@ routes each <code>GetResult</code>/<code>OnCompleted</code> to the right backing
 write each park with zero allocation and no async state machine. The one cost the <code>Stream</code>
 contract forces is a copy into the caller's buffer - the raw read API and the pipe adapter expose ring
 memory directly; <code>Stream</code> cannot.</p>
+<p>The other thing a <code>Stream</code> forces is how a closed connection is reported. The connection drops what is
+written once it has closed, and the pipe writer reports that as <code>FlushResult.IsCompleted</code>; a
+<code>Stream</code> has only an exception. So a write whose flush completes on a closed connection - at once, or
+parked (<code>OnFlushDone</code> reads <code>IsClosed</code> too) - fails with an <code>IOException</code>, as a
+<code>NetworkStream</code>'s does, and a writer looping until a write throws stops. Reads still end with 0, and
+<code>FlushAsync</code> stays quiet, as <code>NetworkStream</code>'s does.</p>
 
     <h2>Configuration &middot; <span class="dim">ServerConfig.cs, IoxideRuntime.cs</span></h2>
     <p><code>ServerConfig</code> is the record of tunables. At the root, the engine and its recv
