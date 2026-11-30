@@ -19,7 +19,8 @@ public sealed class RingPool<T> : IDisposable where T : class
     /// Rent a resource, waiting (without blocking a thread) if none is idle.
     /// </summary>
     /// <exception cref="ObjectDisposedException">The pool is disposed; or the reactor the rent was made on stopped
-    /// while it waited, and the resource that came for it went on to the next renter.</exception>
+    /// while it waited, and the resource that came for it went back to the pool: on to the next renter, or disposed
+    /// with the pool if it was disposed meanwhile.</exception>
     public ValueTask<T> RentAsync()
     {
         TaskCompletionSource<T> waiter;
@@ -51,10 +52,24 @@ public sealed class RingPool<T> : IDisposable where T : class
             // the switch's ObjectDisposedException, not the item. Kept here, the item would be neither the renter's nor
             // the pool's, one fewer for every rent after; returned, it goes on as any other does: to the next renter,
             // idle, or disposed with the pool.
-            Return(item);
+            GiveBack(item);
             throw;
         }
         return item;
+    }
+
+    // A pool disposed meanwhile disposes the item here, on the renter's behalf. A Dispose that throws is reported, not
+    // thrown: the rent failed because its reactor stopped, and that is what the renter is told.
+    private void GiveBack(T item)
+    {
+        try
+        {
+            Return(item);
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"[ioxide] ring pool: disposing a {typeof(T).Name} a renter on a stopped reactor gave back threw: {e.Message}");
+        }
     }
 
     /// <summary>
