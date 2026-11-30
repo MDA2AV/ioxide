@@ -130,16 +130,30 @@ public sealed unsafe partial class TcpConnection
         ReleaseParkedFlush();
     }
 
-    internal void InitRefs() => Volatile.Write(ref _refs, 2);
+    // A life starts here, and the guard on its handler's release opens (DecRef). The refs first: a release
+    // that finds the guard open then finds them too, so not even a stale one takes them below 0.
+    internal void InitRefs()
+    {
+        Volatile.Write(ref _refs, 2);
+        Volatile.Write(ref _handlerRefReleased, 0);
+    }
 
     /// <summary>
     /// The handler's release. A peer still connected gets a FIN; the read side stays open until
     /// it closes, bounded by <see cref="TcpOptions.ReadTimeoutMs"/>.
     /// </summary>
+    /// <remarks>
+    /// Once, when the handler is done: the connection can be recycled there and then, and pooled for the
+    /// next one accepted. A second call is ignored until another connection is accepted into this object;
+    /// made after that, it releases that connection, as anything done with a connection past its life
+    /// reaches the next (#527).
+    /// </remarks>
     public void DecRef()
     {
         // Once per life: a handler that lets go and then throws would otherwise be let go again by the
-        // fault path, recycling the connection under the reactor's ref (#242).
+        // fault path, recycling the connection under the reactor's ref (#242). It stays shut past the
+        // recycle the first call can make inline, until the next accept, or a second call would take
+        // the next life's release (#667).
         if (Interlocked.Exchange(ref _handlerRefReleased, 1) != 0)
         {
             return;
@@ -249,7 +263,8 @@ public sealed unsafe partial class TcpConnection
         return true;
     }
 
-    // Set by the handler's release, whoever makes it - the handler or the fault path; reset per pool life (#94).
+    // Set by the handler's release, whoever makes it - the handler or the fault path (#94) - and
+    // cleared by the next life's InitRefs, not by the recycle (#667).
     private int _handlerRefReleased;
 
     /// <summary>
@@ -316,7 +331,6 @@ public sealed unsafe partial class TcpConnection
 
         _recv.Reset();
         BufferHolder = null;
-        Volatile.Write(ref _handlerRefReleased, 0);
         IncrementalMode = false;
         SendOpFlags = 0x100;   // MSG_WAITALL; a kTLS connection re-sets this per handshake
         ListenerPort = 0;
