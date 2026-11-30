@@ -17,13 +17,25 @@ public sealed unsafe partial class Reactor
     // Loop Mode
     private readonly bool _incremental;
 
+    // Set by the first Run: a reactor runs once.
+    private int _ran;
+
     /// <summary>
     /// The reactor lifecycle, on the caller's (= the reactor's) thread: bind the thread, create
     /// the ring, open transports, pick the recv-buffer mode, run the loop until <see cref="Stop"/>,
-    /// tear down.
+    /// tear down. A reactor runs once, however its run ends: a second call throws
+    /// <see cref="InvalidOperationException"/>, and a restart is a new <see cref="Reactor"/>.
     /// </summary>
     public void Run()
     {
+        // A run keeps what it makes in the reactor's fields, and its teardown frees whatever they hold when it comes. A
+        // second run made from OnFault would have its ring, listeners and buffers freed under it by the first one's
+        // teardown, and one made after it would start already stopped.
+        if (Interlocked.Exchange(ref _ran, 1) != 0)
+        {
+            throw new InvalidOperationException($"Reactor {_id} has run already. A reactor runs once: start a new Reactor in its place.");
+        }
+
         BindReactorThread();
 
         // Set once the loop is entered, so Teardown can tell a failed start from a stop.
@@ -75,6 +87,14 @@ public sealed unsafe partial class Reactor
         }
         catch (Exception e) when (OnFault is not null)
         {
+            // A refused ring takes no op from here on, from OnFault on this thread either, where one would reach no ring.
+            // Only then: after any other fault a connection handed over while OnFault runs is still taken, for the teardown
+            // to close.
+            if (_ring is null)
+            {
+                _stopRequested = true;
+            }
+
             // Handled by the host, so it does not escape to kill the process. Teardown still runs.
             OnFault(this, e);
         }

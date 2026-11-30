@@ -32,6 +32,7 @@ internal static class ReactorStartTests
     public static void Register(Runner runner)
     {
         RegisterRingRefused(runner);
+        RegisterRunOnce(runner);
         RegisterOpBeforeRun(runner);
         RegisterPostsBeforeRun(runner);
         RegisterStopBeforeRun(runner);
@@ -127,6 +128,7 @@ internal static class ReactorStartTests
         // looking like a running one with nothing running it, so whoever still held it waited forever (#669).
         runner.Test("start: a reactor whose ring the kernel refused is a stopped one: a switch, a post and a ring op from another thread end, and the thread that ran it is not its reactor's", () =>
         {
+            SkipUnlessRefused();
             Exception? reported = null;
             var reactor = new Reactor(0, RefusedConfig())
             {
@@ -137,21 +139,13 @@ internal static class ReactorStartTests
             ThreadView? there = null;
             var thread = new Thread(() =>
             {
-                try
-                {
-                    reactor.Run();
-                }
-                catch (Exception e)
-                {
-                    escaped = e;   // past OnFault: the teardown's own, say; on a host's bare thread it ends the process
-                }
+                escaped = Catch(reactor.Run);   // past OnFault: the teardown's own, say; on a host's bare thread it ends the process
                 there = ViewFrom(reactor);
             }) { IsBackground = true, Name = "ring-refused" };
             thread.Start();
 
             Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "Run did not return after the ring was refused");
-            Assert.True(reported is InvalidOperationException && reported.Message.Contains("32768"),
-                $"control: the start did not fail on the refused ring: {reported?.Message ?? "no fault"}");
+            Assert.True(IsRefusal(reported), $"control: the start did not fail on the refused ring: {reported?.Message ?? "no fault"}");
             Assert.True(escaped is null, $"Run threw past OnFault: {escaped?.GetType().Name}: {escaped?.Message}");
 
             List<string> problems = StoppedProblems(reactor, there);
@@ -163,7 +157,9 @@ internal static class ReactorStartTests
         // ring to free there, nor a number to keep on /dev/null (#573): neither was ever made.
         runner.Test("start: a refused ring with no OnFault set propagates out of Run as itself, and leaves a stopped reactor and no descriptor behind", () =>
         {
+            SkipUnlessRefused();
             var reactor = new Reactor(0, RefusedConfig());
+            WarmUp();
             int fdsBefore = FdCount.Stable();
             HashSet<int> devNullsBefore = ExecInheritance.Referring("/dev/null");
             int ringsBefore = IoUringMappings();
@@ -172,20 +168,13 @@ internal static class ReactorStartTests
             ThreadView? there = null;
             var thread = new Thread(() =>
             {
-                try
-                {
-                    reactor.Run();
-                }
-                catch (Exception e)
-                {
-                    escaped = e;
-                }
+                escaped = Catch(reactor.Run);
                 there = ViewFrom(reactor);
             }) { IsBackground = true, Name = "ring-refused-unhandled" };
             thread.Start();
 
             Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "Run did not return after the ring was refused");
-            Assert.True(escaped is InvalidOperationException && escaped.Message.Contains("32768"),
+            Assert.True(IsRefusal(escaped),
                 $"what propagated out of Run was not the refused ring: {escaped?.GetType().Name}: {escaped?.Message ?? "nothing"}");
 
             List<string> problems = StoppedProblems(reactor, there);
@@ -210,32 +199,25 @@ internal static class ReactorStartTests
             Assert.True(problems.Count == 0, "a reactor whose ring was refused, with no OnFault, was left half started: " + string.Join("; ", problems));
         });
 
-        // What was handed over before the teardown is in the queues when it runs, and ends there as it does on any reactor
-        // that stops: posts made before Run, which wait for a loop, and what another thread hands over while OnFault runs,
-        // when the reactor's thread is still bound and nothing is refused yet.
-        runner.Test("start: what was handed to a reactor before its refused ring's teardown ends as on a stopped one: a post and a switch made before Run, and a post, a switch and a ring op from another thread while OnFault runs", () =>
+        // What was posted before the teardown is in the queue when it runs, and ends there as it does on any reactor that
+        // stops: posts made before Run, which wait for a loop, and posts another thread makes while OnFault runs, the
+        // reactor's thread still bound.
+        runner.Test("start: what was posted to a reactor before its refused ring's teardown ends as on a stopped one: a post and a switch made before Run, and a post and a switch from another thread while OnFault runs", () =>
         {
+            SkipUnlessRefused();
             var ran = new ConcurrentQueue<string>();
+            Exception? reported = null;
             Task? switchedInFault = null;
-            Task<int>? waitInFault = null;
-            Exception? refusedInFault = null;
             var reactor = new Reactor(0, RefusedConfig())
             {
-                OnFault = (r, _) =>
+                OnFault = (r, e) =>
                 {
+                    reported = e;
                     var other = new Thread(() =>
                     {
                         r.ScheduleOnReactor(_ => ran.Enqueue("a post made during OnFault"), null);
                         switchedInFault = SwitchTo(r);
-                        try
-                        {
-                            waitInFault = new RingTimer(r).DelayAsync(60_000).AsTask();
-                        }
-                        catch (Exception e)
-                        {
-                            refusedInFault = e;
-                        }
-                    }) { IsBackground = true, Name = "hands-over-in-fault" };
+                    }) { IsBackground = true, Name = "posts-in-fault" };
                     other.Start();
                     other.Join();
                 },
@@ -245,19 +227,10 @@ internal static class ReactorStartTests
             Task switchedBefore = SwitchTo(reactor);
 
             Exception? escaped = null;
-            var thread = new Thread(() =>
-            {
-                try
-                {
-                    reactor.Run();
-                }
-                catch (Exception e)
-                {
-                    escaped = e;
-                }
-            }) { IsBackground = true, Name = "ring-refused-handed" };
+            var thread = new Thread(() => escaped = Catch(reactor.Run)) { IsBackground = true, Name = "ring-refused-posted" };
             thread.Start();
             Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "Run did not return after the ring was refused");
+            Assert.True(IsRefusal(reported), $"control: the start did not fail on the refused ring: {reported?.Message ?? "no fault"}");
             Assert.True(escaped is null, $"Run threw past OnFault: {escaped?.GetType().Name}: {escaped?.Message}");
 
             var problems = new List<string>();
@@ -277,22 +250,6 @@ internal static class ReactorStartTests
                 }
             }
 
-            if (refusedInFault is not null)
-            {
-                if (refusedInFault is not ObjectDisposedException)
-                {
-                    problems.Add($"a RingTimer wait handed over during OnFault threw {refusedInFault.GetType().Name}, not ObjectDisposedException");
-                }
-            }
-            else if (waitInFault is null || !waitInFault.Wait(ReturnsWithinMs))
-            {
-                problems.Add("a RingTimer wait handed over during OnFault was taken and never completed");
-            }
-            else if (waitInFault.Result != -ECANCELED)
-            {
-                problems.Add($"a RingTimer wait handed over during OnFault completed with {waitInFault.Result}, not -ECANCELED");
-            }
-
             // The teardown drops them before Run returns, as a stop drops what it finds: none of them would ever have run.
             if (!ran.IsEmpty)
             {
@@ -303,7 +260,64 @@ internal static class ReactorStartTests
                 problems.Add($"{QueuedPosts(reactor)} posts are left in its queue");
             }
 
-            Assert.True(problems.Count == 0, "what was handed to a reactor whose ring was refused did not end: " + string.Join("; ", problems));
+            Assert.True(problems.Count == 0, "what was posted to a reactor whose ring was refused did not end: " + string.Join("; ", problems));
+        });
+
+        // OnFault runs before the teardown, on the reactor's thread, still bound: an op made there takes the direct way,
+        // which led into the ring that was never made, and one from another thread was taken for a ring that would never
+        // submit it. With no ring the reactor takes no op from OnFault on, from any thread.
+        runner.Test("start: a ring op made while a refused ring's OnFault runs is refused with ObjectDisposedException, on the reactor's thread and from another, not taken for a ring that was never made", () =>
+        {
+            SkipUnlessRefused();
+            Exception? reported = null;
+            bool onReactorThread = false;
+            object here = "OnFault never ran", elsewhere = "OnFault never ran";
+            var reactor = new Reactor(0, RefusedConfig())
+            {
+                OnFault = (r, e) =>
+                {
+                    reported = e;
+                    onReactorThread = r.OnReactorThread;
+                    here = Submit(r);
+                    var other = new Thread(() => elsewhere = Submit(r)) { IsBackground = true, Name = "op-in-fault" };
+                    other.Start();
+                    other.Join();
+                },
+            };
+
+            Exception? escaped = null;
+            var thread = new Thread(() => escaped = Catch(reactor.Run)) { IsBackground = true, Name = "ring-refused-op" };
+            thread.Start();
+            Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "Run did not return after the ring was refused");
+            Assert.True(IsRefusal(reported), $"control: the start did not fail on the refused ring: {reported?.Message ?? "no fault"}");
+            Assert.True(escaped is null, $"Run threw past OnFault: {escaped?.GetType().Name}: {escaped?.Message}");
+            Assert.True(onReactorThread, "control: OnFault did not run on the reactor's thread");
+
+            const string Refused = $"threw {nameof(ObjectDisposedException)}";
+            string hereEnded = Outcome(here), elsewhereEnded = Outcome(elsewhere);
+            Assert.True(hereEnded == Refused && elsewhereEnded == Refused,
+                $"a RingTimer wait made during OnFault on the reactor's thread {hereEnded}, and one from another thread {elsewhereEnded}; both should have {Refused}");
+
+            // The wait it took, or what refused it.
+            static object Submit(Reactor reactor)
+            {
+                try
+                {
+                    return new RingTimer(reactor).DelayAsync(60_000).AsTask();
+                }
+                catch (Exception e)
+                {
+                    return e;
+                }
+            }
+
+            // Looked at once Run has returned: a wait taken can only end with the teardown, after OnFault.
+            static string Outcome(object submitted) => submitted switch
+            {
+                Exception e => $"threw {e.GetType().Name}",
+                Task<int> wait => wait.Wait(ReturnsWithinMs) ? $"was taken, and completed with {wait.Result}" : "was taken, and never completed",
+                _ => $"{submitted}",
+            };
         });
 
         foreach (bool rebalance in new[] { false, true })
@@ -312,9 +326,11 @@ internal static class ReactorStartTests
 
             // A host's reactors share one config, and each makes its own ring, which the kernel can refuse one of and not the
             // others (RLIMIT_MEMLOCK or the descriptor limit used up by the rings before it). That one never joins the fleet:
-            // its teardown must leave the fleet alone, and the stop a host then makes of all it started has to reach it and end.
+            // its teardown must leave the fleet alone, the others' looks must go over its empty place while they serve, and
+            // the stop a host then makes of all it started has to reach it and end.
             runner.Test($"start: a fleet one of whose rings the kernel refused serves on the others, the refused one is a stopped one, and the whole fleet's stop ends ({mode})", () =>
             {
+                SkipUnlessRefused();
                 const int Size = 3, Refused = 1;
                 int port = TestServer.NextPort();
                 var config = new ServerConfig
@@ -329,7 +345,7 @@ internal static class ReactorStartTests
                         PoolMax = 8,
                         RecvQueueEntries = 64,
                         Rebalance = rebalance,
-                        RebalanceIntervalMs = 3 * Reactor.TickMs,   // the fleet's looks, every three ticks, with one member missing
+                        RebalanceIntervalMs = 3 * Reactor.TickMs,   // a look every three ticks, the least there is
                     },
                 };
 
@@ -352,11 +368,7 @@ internal static class ReactorStartTests
                     };
                     threads[i] = new Thread(() =>
                     {
-                        try
-                        {
-                            reactor.Run();
-                        }
-                        catch (Exception e)
+                        if (Catch(reactor.Run) is { } e)
                         {
                             faults.Enqueue($"r{reactor.ShardIndex}: Run threw past OnFault: {e.GetType().Name}: {e.Message}");
                         }
@@ -368,7 +380,7 @@ internal static class ReactorStartTests
 
                 try
                 {
-                    // The others first: the refused one is torn down while their fleet runs, and looks if it rebalances.
+                    // The others first, so the refused one is torn down while their fleet runs, a member short.
                     for (int i = 0; i < Size; i++)
                     {
                         if (i != Refused)
@@ -385,12 +397,27 @@ internal static class ReactorStartTests
                     List<string> problems = StoppedProblems(reactors[Refused], there: null);
                     Assert.True(problems.Count == 0, "the fleet's reactor whose ring was refused was left half started: " + string.Join("; ", problems));
 
-                    for (int i = 0; i < 12; i++)
+                    // With Rebalance, on until the fleet has made a look among the requests, and one more after it: the look goes
+                    // over the members, the refused one's place empty, while the other two serve.
+                    long lookBefore = rebalance ? PairedLook(reactors[0]) : 0;
+                    int sinceLook = rebalance ? -1 : 0;   // requests served since the look was seen; -1 before
+                    var watch = Stopwatch.StartNew();
+                    for (int i = 0; i < 12 || sinceLook < 1; i++)
                     {
+                        Assert.True(watch.ElapsedMilliseconds < 10_000,
+                            $"the fleet made no look in {watch.ElapsedMilliseconds} ms of requests, so none went over the refused one's place");
+                        if (sinceLook < 0 && PairedLook(reactors[0]) != lookBefore)
+                        {
+                            sinceLook = 0;
+                        }
                         (int status, string body) = Client.Get(port, "/");
                         Assert.Equal(200, status);
                         Assert.Equal("ok", body);
-                        Thread.Sleep(100);   // across a few looks
+                        if (sinceLook >= 0)
+                        {
+                            sinceLook++;
+                        }
+                        Thread.Sleep(100);
                     }
 
                     // As a host stops what it started: every reactor, the one whose ring was refused included.
@@ -427,6 +454,88 @@ internal static class ReactorStartTests
                 Assert.True(leaked <= 2, $"the stopped fleet left {leaked} more descriptors open");
             });
         }
+    }
+
+    private static void RegisterRunOnce(Runner runner)
+    {
+        // What a run makes is kept in the reactor's fields, and its teardown frees what they hold when it comes. A second Run
+        // after the first had stopped started already stopped: it ran OnStart again and returned at once, telling no one.
+        runner.Test("start: a reactor runs once: Run again, once it has run and stopped, throws InvalidOperationException and starts nothing", () =>
+        {
+            int starts = 0;
+            using var started = new ManualResetEventSlim();
+            Reactor reactor = Bare();
+            reactor.OnStart = _ =>
+            {
+                Interlocked.Increment(ref starts);
+                started.Set();
+            };
+            var thread = new Thread(reactor.Run) { IsBackground = true, Name = "runs-once" };
+            thread.Start();
+            Assert.True(started.Wait(TimeSpan.FromSeconds(10)), "the reactor never started");
+            reactor.Stop();
+            Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "the reactor did not stop");
+
+            Exception? again = Catch(reactor.Run);
+            Assert.True(again is InvalidOperationException && again.Message.Contains("runs once"), $"a second Run {Describe(again)}");
+            Assert.True(starts == 1, $"OnStart ran {starts} times");
+            Assert.True(!reactor.OnReactorThread && Reactor.Current is null, "the second Run bound its caller's thread to the reactor");
+        });
+
+        // A host that restarts a reactor from its OnFault, on a thread of its own, would have the first run's teardown, still to
+        // come, unmap the second run's ring under it. Here the cause is left in place, so that a second run let through ends
+        // in a refused ring of its own, which fails the test, rather than in a ring unmapped under it, which ends the process.
+        runner.Test("start: a reactor whose ring was refused runs once too: Run again, from OnFault or once the first Run has returned, throws InvalidOperationException, and the first run ends as it would have", () =>
+        {
+            SkipUnlessRefused();
+            var faults = new ConcurrentQueue<string>();
+            Exception? fromOnFault = null;
+            bool restarted = false;
+            var reactor = new Reactor(0, RefusedConfig())
+            {
+                OnFault = (r, e) =>
+                {
+                    faults.Enqueue(e.Message);
+                    if (restarted)
+                    {
+                        return;
+                    }
+                    restarted = true;
+                    var restart = new Thread(() => fromOnFault = Catch(r.Run)) { IsBackground = true, Name = "restart-from-onfault" };
+                    restart.Start();
+                    restart.Join(TimeSpan.FromSeconds(10));
+                },
+            };
+
+            Exception? escaped = null;
+            ThreadView? there = null;
+            var thread = new Thread(() =>
+            {
+                escaped = Catch(reactor.Run);
+                there = ViewFrom(reactor);
+            }) { IsBackground = true, Name = "ring-refused-once" };
+            thread.Start();
+            Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "Run did not return after the ring was refused");
+            Assert.True(escaped is null, $"Run threw past OnFault: {escaped?.GetType().Name}: {escaped?.Message}");
+
+            Exception? after = Catch(reactor.Run);
+
+            var problems = new List<string>();
+            if (!(fromOnFault is InvalidOperationException && fromOnFault.Message.Contains("runs once")))
+            {
+                problems.Add($"a Run from OnFault {Describe(fromOnFault)}");
+            }
+            if (!(after is InvalidOperationException && after.Message.Contains("runs once")))
+            {
+                problems.Add($"a Run once the first had returned {Describe(after)}");
+            }
+            if (faults.Count != 1 || !faults.First().Contains("32768"))
+            {
+                problems.Add($"OnFault was told {faults.Count} times: {string.Join("; ", faults)}");
+            }
+            problems.AddRange(StoppedProblems(reactor, there));
+            Assert.True(problems.Count == 0, "a reactor whose ring was refused ran again: " + string.Join("; ", problems));
+        });
     }
 
     private static void RegisterOpBeforeRun(Runner runner)
@@ -546,6 +655,7 @@ internal static class ReactorStartTests
                     OnFault = (_, e) => fault = e,
                 };
 
+                WarmUp();
                 int fdsBefore = FdCount.Stable();
                 HashSet<int> devNullsBefore = ExecInheritance.Referring("/dev/null");
                 if (!fromOnStart)
@@ -590,6 +700,46 @@ internal static class ReactorStartTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_ringEntries")]
     private static extern ref uint RingEntriesOf(Reactor reactor);
+
+    // Every kernel since 5.4 refuses more than 32768 entries, and ioxide never asks it to clamp them. One that took them would
+    // leave these tests no refused ring to look at, and their reactors running: they skip there instead.
+    private static void SkipUnlessRefused()
+    {
+        try
+        {
+            Ring.Create(65_536).Dispose();
+        }
+        catch (InvalidOperationException e) when (IsRefusal(e))
+        {
+            return;
+        }
+        throw new SkipException("this kernel takes a ring of 65536 entries, so there is no refused ring to look at");
+    }
+
+    // The refusal RefusedConfig meets: the message names the most a kernel takes.
+    private static bool IsRefusal(Exception? e) => e is InvalidOperationException && e.Message.Contains("32768");
+
+    private static Exception? Catch(Action action)
+    {
+        try
+        {
+            action();
+            return null;
+        }
+        catch (Exception e)
+        {
+            return e;
+        }
+    }
+
+    private static string Describe(Exception? e) => e is null ? "returned without an exception" : $"threw {e.GetType().Name}: {e.Message}";
+
+    // The last look its Rebalance fleet made (Reactor.Fleet.Paired), whether or not it paired anyone; before it joins, none.
+    private static long PairedLook(Reactor reactor)
+    {
+        object? fleet = typeof(Reactor).GetField("_fleetOf", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(reactor);
+        return fleet is null ? long.MinValue : (long)fleet.GetType().GetField("Paired")!.GetValue(fleet)!;
+    }
 
     // What the thread that ran a reactor finds of it once Run has returned: read before anything else is done there.
     private sealed record ThreadView(bool OnReactorThread, bool Current, string Submitted);
@@ -669,13 +819,15 @@ internal static class ReactorStartTests
         return problems;
     }
 
-    // The runtime opens descriptors of its own the first time a process connects a socket or a reactor writes to the
-    // console (an assembly's mappings, the signal pipe): done once here, so they are not taken for the fleet's.
+    // The runtime opens descriptors of its own the first time a process connects a socket, a reactor writes to the console
+    // or tears down, or a RingTimer is made (an assembly's mappings, the signal pipe): done here, before a test counts its
+    // descriptors, so they are not taken for what it left open when it is the first in its process.
     private static void WarmUp()
     {
         int port = TestServer.Start(Handlers.Raw);
         Assert.Equal(200, Client.Get(port, "/").Status);
         TestServer.StopAll();
+        _ = new RingTimer(Bare());
     }
 
     // Two lines of /proc/self/maps per ring: the SQ/CQ rings and the SQEs.
