@@ -110,6 +110,7 @@ internal static class Program
         H3LargeResponseTests.Register(runner);
         OffReactorStreamTests.Register(runner);
         OffReactorH2FixTests.Register(runner);
+        OffReactorH2EarlyFlushTests.Register(runner);
         OffReactorH3FixTests.Register(runner);
         KestrelTlsTests.Register(runner);
         KestrelListenAddressTests.Register(runner);

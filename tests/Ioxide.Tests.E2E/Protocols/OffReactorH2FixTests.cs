@@ -12,7 +12,9 @@ namespace Ioxide.Tests;
 /// Three ways an HTTP/2 connection still lost its reactor after #441, each on both stacks: headers a
 /// handler wrote off the reactor went out later, read from memory it had already reused; a pipe that
 /// completes on the thread pool took the read loop and the write pump there; and a RunAsync begun off
-/// the reactor never learned it, so nothing the handler called was marshalled.
+/// the reactor never learned it, so nothing the handler called was marshalled. Over a pipe of another
+/// kind the managed stack is given the connection's host for that (#685); the nghttp2 twin learns it
+/// from its first read that completes on the reactor.
 /// </summary>
 internal static class OffReactorH2FixTests
 {
@@ -69,7 +71,7 @@ internal static class OffReactorH2FixTests
 
         // A connection handler that awaited something another thread completed calls RunAsync from there.
         runner.Test("h2 RunAsync begun on the thread pool (http2): an upload read and echoed from the pool arrives whole, served on the reactor", () =>
-            AssertLateStart((pipe, calls) => new Http2Connection(pipe, RfcWindow).RunAsync((_, body, writer) =>
+            AssertLateStart((pipe, calls) => new Http2Connection(pipe, calls.Host!, RfcWindow).RunAsync((_, body, writer) =>
                 Echo(calls, body.ReadAsync, () => writer.WriteHeaders(new Http2Response { Status = 200 }), writer, writer.FlushAsync))));
 
         runner.Test("h2 RunAsync begun on the thread pool (nghttp2): an upload read and echoed from the pool arrives whole, served on the reactor", () =>
@@ -235,6 +237,7 @@ internal static class OffReactorH2FixTests
         int port = TestServer.Start(async (reactor, conn) =>
         {
             calls.Reactor = reactor;
+            calls.Host = conn.RingHost;
             try
             {
                 IDuplexPipe pipe = transport.Wrap(new TcpConnectionDualPipe(conn), reactor);
@@ -257,6 +260,7 @@ internal static class OffReactorH2FixTests
     private sealed class Calls
     {
         public Reactor? Reactor;
+        public IRingHost? Host;   // the connection's, for a stack over the wrapped pipe begun off the reactor
         private int _on;
         private int _off;
 
@@ -289,8 +293,8 @@ internal static class OffReactorH2FixTests
     /// Counts the calls that reach the test's transports from off their reactor. With viaPool reads and
     /// flushes complete on the thread pool, as a default Pipe completes a read, and a flush it held back,
     /// there. With fromReactorRead a connection counts once a read of its completes on the reactor: begun on
-    /// the pool it writes its SETTINGS from there, before it can know its reactor, and the harness's listen
-    /// probe, closed by then, never learns it. Such a connection makes no read until that flush is done, whose
+    /// the pool it writes its SETTINGS from there, before it is on its reactor, and the harness's listen
+    /// probe, closed by then, never reads there. Such a connection makes no read until that flush is done, whose
     /// completion brings it to the reactor: a read made before, from the pool, completes there at once when the
     /// client sent its request with the preface.
     /// </summary>
