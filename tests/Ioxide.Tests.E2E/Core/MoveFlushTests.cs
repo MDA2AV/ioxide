@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using ioxide;
 using ioxide.timer;
@@ -9,19 +10,14 @@ namespace Ioxide.Tests;
 /// <summary>
 /// A connection that something else than its reading handler flushes, while that handler waits in a read: a broadcast from
 /// another thread, a timer of the reactor it was accepted on. A flush asked for while the connection is between two
-/// reactors is lost: it names the connection by its place on the reactor it has left, finds nothing there, and whoever
-/// waits for it waits until the connection ends. The pending ones fail for that, and are to pass once it doesn't happen.
+/// reactors is queued where the connection was, under a place it no longer has there, and the reactor it comes to sends
+/// it (Reactor.Adopt): whoever waits for it is told, once, and the bytes arrive whole, however the move ends.
 /// </summary>
-/// <remarks>The controls next to them are the same without the move under way, and pass.</remarks>
+/// <remarks>The controls next to them are the same without the move under way.</remarks>
 internal static class MoveFlushTests
 {
-    private const string Lost = "a flush asked for off the reactor while its connection is between two of them is lost";
-
     // How long a flush may take that takes none.
     private const int FlushedWithinMs = 2_000;
-
-    // What the pending ones fail with, for that and nothing else.
-    private const string NeverCompleted = "never completed";
 
     public static void Register(Runner runner)
     {
@@ -43,7 +39,7 @@ internal static class MoveFlushTests
                 }
             });
 
-            runner.Pending($"move flush: one from another thread while its connection is between two reactors is sent ({mode})", () =>
+            runner.Test($"move flush: one from another thread while its connection is between two reactors is sent ({mode})", () =>
             {
                 using var fleet = new MoveFleet(2, ReadOnly, config());
                 (Socket client, TcpConnection conn) = fleet.Connect();
@@ -54,10 +50,10 @@ internal static class MoveFlushTests
                     AwaitAskedFor(conn);
                 }
                 AssertSent(client, said);
-            }, Lost, failsWith: NeverCompleted);
+            });
         }
 
-        runner.Pending("move flush: one from a timer of the old reactor, while its connection is between two, is sent", () =>
+        runner.Test("move flush: one from a timer of the old reactor, while its connection is between two, is sent", () =>
         {
             using var fleet = new MoveFleet(2, ReadOnly);
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -67,9 +63,9 @@ internal static class MoveFlushTests
                 Moves.On(fleet.A, () => said = Say(conn, "push"));   // on the thread it has just left
             }
             AssertSent(client, said);
-        }, Lost, failsWith: NeverCompleted);
+        });
 
-        runner.Pending("move flush: one through a pipe, from another thread while its connection is between two reactors, is sent", () =>
+        runner.Test("move flush: one through a pipe, from another thread while its connection is between two reactors, is sent", () =>
         {
             TcpConnectionDualPipe? pipe = null;
             using var fleet = new MoveFleet(2, async conn =>
@@ -94,9 +90,9 @@ internal static class MoveFlushTests
                 AwaitAskedFor(conn);
             }
             AssertSent(client, said);
-        }, Lost, failsWith: NeverCompleted);
+        });
 
-        runner.Pending("move flush: one through a stream, from another thread while its connection is between two reactors, is sent", () =>
+        runner.Test("move flush: one through a stream, from another thread while its connection is between two reactors, is sent", () =>
         {
             TcpConnectionStream? stream = null;
             using var fleet = new MoveFleet(2, async conn =>
@@ -121,9 +117,9 @@ internal static class MoveFlushTests
                 AwaitAskedFor(conn);
             }
             AssertSent(client, said);
-        }, Lost, failsWith: NeverCompleted);
+        });
 
-        runner.Pending("move flush: after one from another thread while its connection is between two reactors, it can be flushed again", () =>
+        runner.Test("move flush: after one from another thread while its connection is between two reactors, it can be flushed again", () =>
         {
             using var fleet = new MoveFleet(2, ReadOnly);
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -138,7 +134,10 @@ internal static class MoveFlushTests
             Task second = Task.Run(() => Say(conn, "push"));   // refused: the one before never ends
             Assert.True(Task.WaitAll([first, second], FlushedWithinMs), "a flush never completed");
             Assert.Equal("firstpush", MoveFleet.Receive(client, 9));
-        }, Lost, failsWith: NeverCompleted);
+        });
+
+        RegisterEnds(runner);
+        RegisterWhole(runner);
 
         runner.Test("move flush: control: whoever waits for one from another thread, while its connection is between two reactors, is told once the connection ends", () =>
         {
@@ -199,6 +198,243 @@ internal static class MoveFlushTests
         });
     }
 
+
+    // A flush asked for in transit, in every way a move can end: the connection let go of, either stopping, its peer gone,
+    // a send that stays in flight, a send timeout, sent home, closed for want of room.
+    private static void RegisterEnds(Runner runner)
+    {
+        foreach ((string mode, Func<ServerConfig> config, bool skip) in MoveFleet.Modes())
+        {
+            runner.Test($"move flush: let go of with one asked for in transit: the bytes, then the end ({mode})", () =>
+            {
+                using var fleet = new MoveFleet(2, ReadOnly, config());
+                (Socket client, TcpConnection conn) = fleet.Connect();
+                Task said;
+                using (InTransit(conn, fleet.B))
+                {
+                    said = Say(conn, "push");
+                    conn.DecRef();   // the half-close waits for it
+                    Thread.Sleep(20);
+                }
+                Assert.True(said.Wait(5_000), "whoever waits for the flush was never told");
+                Assert.Equal("push", MoveFleet.Receive(client, 4));
+                Assert.Equal(0, client.Receive(new byte[4]));
+                client.Dispose();
+                MoveFleet.AwaitLive(fleet.A, 0);
+                MoveFleet.AwaitLive(fleet.B, 0);
+            }, skip);
+
+            runner.Test($"move flush: one asked for in transit after it was let go of (half-closed already): told, and it ends ({mode})", () =>
+            {
+                using var fleet = new MoveFleet(2, ReadOnly, config());
+                (Socket client, TcpConnection conn) = fleet.Connect();
+                Task said;
+                using (InTransit(conn, fleet.B))
+                {
+                    conn.DecRef();
+                    Assert.Equal(0, client.Receive(new byte[4]));
+                    said = Say(conn, "push");
+                    Thread.Sleep(20);
+                }
+                Assert.True(said.Wait(5_000), "whoever waits for the flush was never told");
+                client.Dispose();
+                MoveFleet.AwaitLive(fleet.A, 0);
+                MoveFleet.AwaitLive(fleet.B, 0);
+            }, skip);
+
+            runner.Test($"move flush: the target stops with one asked for in transit: whoever waits for it is told ({mode})", () =>
+            {
+                using var fleet = new MoveFleet(2, ReadOnly, config());
+                (Socket client, TcpConnection conn) = fleet.Connect();
+                Task said;
+                using (InTransit(conn, fleet.B))
+                {
+                    said = Say(conn, "push");
+                    fleet.B.Stop();
+                }
+                Assert.True(said.Wait(5_000), "whoever waits for the flush was never told");
+                Assert.True(fleet.Threads[1].Join(5_000), "the stop never ended");
+                Assert.Equal(0, Moves.LiveOn(fleet.B));
+            }, skip);
+
+            runner.Test($"move flush: the giver stops with one asked for in transit: it is sent ({mode})", () =>
+            {
+                using var fleet = new MoveFleet(2, ReadOnly, config());
+                (Socket client, TcpConnection conn) = fleet.Connect();
+                Task said;
+                using (InTransit(conn, fleet.B))
+                {
+                    fleet.A.Stop();
+                    Assert.True(fleet.Threads[0].Join(5_000), "the stop never ended");
+                    said = Say(conn, "push");
+                    Thread.Sleep(20);
+                }
+                Assert.True(said.Wait(5_000), "whoever waits for the flush was never told");
+                Assert.Equal("push", MoveFleet.Receive(client, 4));
+            }, skip);
+
+            runner.Test($"move flush: reset by its peer with one asked for in transit: whoever waits for it is told, and nothing is left ({mode})", () =>
+            {
+                using var fleet = new MoveFleet(2, ReadOnly, config());
+                (Socket client, TcpConnection conn) = fleet.Connect();
+                Task said;
+                using (InTransit(conn, fleet.B))
+                {
+                    said = Say(conn, "push");
+                    client.LingerState = new LingerOption(true, 0);
+                    client.Close();
+                    Thread.Sleep(20);
+                }
+                Assert.True(said.Wait(5_000), "whoever waits for the flush was never told");
+                MoveFleet.AwaitLive(fleet.A, 0);
+                MoveFleet.AwaitLive(fleet.B, 0);
+            }, skip);
+
+            runner.Test($"move flush: a big one asked for in transit, to a client not reading, then moved on, arrives whole ({mode})", () =>
+            {
+                const int Big = 8 << 20;
+                using var fleet = new MoveFleet(3, ReadOnly, config());
+                (Socket client, TcpConnection conn) = fleet.Connect();
+                var bytes = new byte[Big];
+                for (int i = 0; i < Big; i++)
+                {
+                    bytes[i] = (byte)(i * 31 + (i >> 11));
+                }
+                Task said;
+                using (InTransit(conn, fleet.B))
+                {
+                    said = Task.Run(async () =>
+                    {
+                        conn.Write(bytes);
+                        await conn.FlushAsync();
+                    });
+                    Assert.True(SpinWait.SpinUntil(() => ArmedOf(conn) == 1, 5_000), "the flush was never armed");
+                }
+                Assert.True(SpinWait.SpinUntil(() => ArmedOf(conn) == 2, 5_000), "the reactor it came to never took the flush");
+                Assert.True(Moves.Begin(conn, fleet.Reactors[2], patient: true), "the next move was refused");
+                Moves.WaitFor(conn, Moves.Waiting);
+                var buffer = new byte[64 * 1024];
+                for (int got = 0; got < Big;)
+                {
+                    int n = client.Receive(buffer);
+                    Assert.True(n > 0 && buffer.AsSpan(0, n).SequenceEqual(bytes.AsSpan(got, n)), $"wrong bytes at {got}");
+                    got += n;
+                }
+                Assert.True(said.Wait(5_000), "whoever waits for the flush was never told");
+                Assert.True(SpinWait.SpinUntil(() => Moves.IsOn(conn, fleet.Reactors[2]), 5_000), "it never went on once the send was over");
+            }, skip);
+
+            runner.Test($"move flush: a send timeout ends one whose flush was asked for in transit ({mode})", () =>
+            {
+                ServerConfig c = config();
+                using var fleet = new MoveFleet(2, ReadOnly, c with { Tcp = c.Tcp! with { SendTimeoutMs = 700 } });
+                (Socket client, TcpConnection conn) = fleet.Connect();
+                Task said;
+                using (InTransit(conn, fleet.B))
+                {
+                    said = Task.Run(async () =>
+                    {
+                        conn.Write(new byte[8 << 20]);
+                        await conn.FlushAsync();
+                    });
+                    Assert.True(SpinWait.SpinUntil(() => ArmedOf(conn) == 1, 5_000), "the flush was never armed");
+                }
+                Assert.True(said.Wait(10_000), "whoever waits for the flush was never told");
+                MoveFleet.AwaitLive(fleet.B, 0);
+            }, skip);
+        }
+
+        bool cannotRunOut = !TestServer.KernelAtLeast(6, 12) || !LockedMemory.CanRunOut;
+
+        runner.Test("move flush: sent home with one asked for in transit: it is sent from there", () =>
+        {
+            using var fleet = new MoveFleet(2, ReadOnly, MoveFleet.Incremental(room: 4));
+            (Socket client, TcpConnection conn) = fleet.Connect();
+            MoveFleet.AwaitLive(fleet.B, 0);
+            Moves.Held b = InTransit(conn, fleet.B);
+            Task said = Say(conn, "push");
+            Moves.Held a = Moves.Hold(fleet.A);
+            using (LockedMemory.None())
+            {
+                b.Dispose();
+                Moves.On(fleet.B, static () => { });
+            }
+            a.Dispose();
+            Assert.True(said.Wait(5_000), "whoever waits for the flush was never told");
+            Assert.Equal("push", MoveFleet.Receive(client, 4));
+            Assert.True(Moves.IsOn(conn, fleet.A), Moves.Describe(conn));
+        }, cannotRunOut);
+        runner.Test("move flush: closed for want of room with one asked for in transit: whoever waits for it is told", () =>
+        {
+            using var fleet = new MoveFleet(2, ReadOnly, MoveFleet.Incremental(room: 4));
+            (Socket client, TcpConnection conn) = fleet.Connect();
+            MoveFleet.AwaitLive(fleet.B, 0);
+            Moves.Held b = InTransit(conn, fleet.B);
+            Task said = Say(conn, "push");
+            using (LockedMemory.None())
+            {
+                b.Dispose();
+                Assert.True(said.Wait(5_000), "whoever waits for the flush was never told");
+            }
+            MoveFleet.AwaitLive(fleet.A, 0);
+            MoveFleet.AwaitLive(fleet.B, 0);
+        }, cannotRunOut);
+    }
+
+    // The arm's order: whoever takes an armed flush - the reactor it is queued to, or one its connection has just come to -
+    // finds it whole. Here a thread takes it whenever it can, as soon as it is armed, while the reactor's own thread flushes
+    // a connection that is in no table, so that nothing is queued and that thread is the only one to take anything.
+    private static void RegisterWhole(Runner runner)
+    {
+        runner.Test("move flush: whoever takes an armed flush finds it whole", () =>
+        {
+            var reactor = new Reactor(0, new ServerConfig { ReactorCount = 2, Tcp = new TcpOptions { WriteOverflow = WriteOverflowStrategy.Segmented }, Udp = null });
+            var conn = new TcpConnection(reactor, -1, 64, 8, WriteOverflowStrategy.Segmented);
+            RefsOf(conn) = 2;
+            long taken = 0;
+            string? wrong = null;
+            int expected = 0;
+            bool over = false;
+            var taker = new Thread(() =>
+            {
+                while (!Volatile.Read(ref over))
+                {
+                    if (ClaimOf(conn))
+                    {
+                        int got = Volatile.Read(ref InFlightOf(conn));
+                        int want = Volatile.Read(ref expected);
+                        if (got != want)
+                        {
+                            wrong ??= $"{got} bytes in flight, not {want} (flush {taken})";
+                        }
+                        taken++;
+                        CompleteFlushOf(conn);
+                    }
+                }
+            });
+            taker.Start();
+            ThreadOf(reactor) = Environment.CurrentManagedThreadId;
+            var random = new Random(1);
+            for (int i = 0; i < 300_000 && wrong is null; i++)
+            {
+                int n = random.Next(1, 60);
+                Volatile.Write(ref expected, n);
+                conn.Write(new byte[n]);
+                ValueTask flush = conn.FlushAsync();
+                var spin = new SpinWait();
+                while (!flush.IsCompleted)
+                {
+                    spin.SpinOnce(-1);
+                }
+                flush.GetAwaiter().GetResult();
+            }
+            Volatile.Write(ref over, true);
+            taker.Join();
+            Assert.True(wrong is null, wrong ?? "");
+            Assert.True(taken > 0, "nothing was taken");
+        });
+    }
+
     // The connection given to a reactor that is held, until disposed.
     private static Moves.Held InTransit(TcpConnection conn, Reactor target)
     {
@@ -239,4 +475,22 @@ internal static class MoveFlushTests
             conn.DecRef();
         }
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_flushArmed")]
+    private static extern ref int ArmedOf(TcpConnection conn);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_refs")]
+    private static extern ref int RefsOf(TcpConnection conn);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "WriteInFlight")]
+    private static extern ref int InFlightOf(TcpConnection conn);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TryClaimFlush")]
+    private static extern bool ClaimOf(TcpConnection conn);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CompleteFlush")]
+    private static extern void CompleteFlushOf(TcpConnection conn);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_reactorThreadId")]
+    private static extern ref int ThreadOf(Reactor reactor);
 }

@@ -34,6 +34,7 @@ internal static class Program
         MoveStopTests.Register(runner);
         MoveStreamTests.Register(runner);
         MoveFlushTests.Register(runner);
+        MoveFlushStormTests.Register(runner);
         RebalanceTests.Register(runner);
         PipeReaderContractTests.Register(runner);
         WriteContractTests.Register(runner);
@@ -83,6 +84,7 @@ internal static class Program
         H3AlpnTests.Register(runner);
         Http2BodyTests.Register(runner);
         MoveHttp2Tests.Register(runner);
+        MoveWrappedHttp2Tests.Register(runner);
         Http2StreamedFaultTests.Register(runner);
         Http2BufferedFaultTests.Register(runner);
         Nghttp2ManyHeadersTests.Register(runner);
