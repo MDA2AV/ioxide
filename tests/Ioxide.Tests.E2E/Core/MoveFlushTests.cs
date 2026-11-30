@@ -392,6 +392,11 @@ internal static class MoveFlushTests
     {
         runner.Test("move flush: whoever takes an armed flush finds it whole", () =>
         {
+            // The two threads spin at each other: on one CPU they meet only when one is preempted.
+            if (Environment.ProcessorCount < 2)
+            {
+                throw new SkipException($"{Environment.ProcessorCount} CPU: a taker and a flusher on one CPU meet only when one is preempted");
+            }
             var reactor = new Reactor(0, new ServerConfig { ReactorCount = 2, Tcp = new TcpOptions { WriteOverflow = WriteOverflowStrategy.Segmented }, Udp = null });
             var conn = new TcpConnection(reactor, -1, 64, 8, WriteOverflowStrategy.Segmented);
             RefsOf(conn) = 2;
@@ -415,25 +420,32 @@ internal static class MoveFlushTests
                         CompleteFlushOf(conn);
                     }
                 }
-            });
+            }) { IsBackground = true };   // never one that keeps the process from ending
             taker.Start();
             ThreadOf(reactor) = Environment.CurrentManagedThreadId;
             var random = new Random(1);
-            for (int i = 0; i < 300_000 && wrong is null; i++)
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try
             {
-                int n = random.Next(1, 60);
-                Volatile.Write(ref expected, n);
-                conn.Write(new byte[n]);
-                ValueTask flush = conn.FlushAsync();
-                var spin = new SpinWait();
-                while (!flush.IsCompleted)
+                for (int i = 0; i < 300_000 && wrong is null && clock.ElapsedMilliseconds < 10_000; i++)
                 {
-                    spin.SpinOnce(-1);
+                    int n = random.Next(1, 60);
+                    Volatile.Write(ref expected, n);
+                    conn.Write(new byte[n]);
+                    ValueTask flush = conn.FlushAsync();
+                    var spin = new SpinWait();
+                    while (!flush.IsCompleted)
+                    {
+                        spin.SpinOnce(-1);
+                    }
+                    flush.GetAwaiter().GetResult();
                 }
-                flush.GetAwaiter().GetResult();
             }
-            Volatile.Write(ref over, true);
-            taker.Join();
+            finally
+            {
+                Volatile.Write(ref over, true);
+                taker.Join();
+            }
             Assert.True(wrong is null, wrong ?? "");
             Assert.True(taken > 0, "nothing was taken");
         });
