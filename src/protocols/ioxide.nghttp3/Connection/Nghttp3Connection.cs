@@ -53,6 +53,9 @@ public sealed partial class Nghttp3Connection : IDisposable
     // RFC 9114 H3_EXCESSIVE_LOAD: what a request whose assembled body passed MaxRequestBytes is reset with.
     private const ulong H3ExcessiveLoad = 0x107;
 
+    // RFC 9114 H3_MESSAGE_ERROR: what a malformed request is reset with (4.1.2).
+    private const ulong H3MessageError = 0x10e;
+
     // What the peer must be told, or null when there is nothing to tell it. Deliberately NOT
     // _protocolFailed: that flag also means "stop looping", and one site sets it on a perfectly
     // clean streamed response purely to unpark waiters - closing on it would send an error code to

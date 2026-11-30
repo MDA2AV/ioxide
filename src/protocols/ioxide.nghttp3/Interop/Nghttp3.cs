@@ -52,7 +52,8 @@ internal static unsafe class Nghttp3
 
     /// <summary>PushToEngine one recv item's bytes into nghttp3 - any stream, it demuxes uni stream types
     /// itself; fin marks the peer's half-close. Callbacks fire inline during the call. Returns
-    /// bytes consumed; negative = fatal connection error.</summary>
+    /// bytes consumed; negative = an error, which nghttp3 calls fatal to the connection. A malformed
+    /// request read on its own stream is the exception the caller makes (Nghttp3Connection.RefuseMalformed).</summary>
     [DllImport(Lib)] internal static extern long ih3_read_stream(nint connection, long streamId, byte* data, nuint dataLen, int fin);
 
     /// <summary>Queue a complete response on a request stream. Headers ride a packed
@@ -106,6 +107,12 @@ internal static unsafe class Nghttp3
     [DllImport(Lib)] internal static extern nint ih3_strerror(int liberr);
 
     internal const int NGHTTP3_ERR_STREAM_NOT_FOUND = -110;   // nghttp3.h
+
+    // nghttp3.h: what nghttp3_conn_read_stream reports a malformed message with - a field the message
+    // may not carry, a pseudo-header missing or out of place (HEADER), a body that disagrees with its
+    // content-length or an empty HEADERS frame (MESSAGING). Both mean H3_MESSAGE_ERROR.
+    internal const int NGHTTP3_ERR_MALFORMED_HTTP_HEADER = -105;
+    internal const int NGHTTP3_ERR_MALFORMED_HTTP_MESSAGING = -107;
 
     internal static string StrError(int liberr) => Marshal.PtrToStringUTF8(ih3_strerror(liberr)) ?? liberr.ToString();
 }

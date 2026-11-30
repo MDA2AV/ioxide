@@ -83,6 +83,7 @@ internal static class Program
         H3StopSendingTests.Register(runner);
         H3HeldChunkTests.Register(runner);
         H3ErrorCodeTests.Register(runner);
+        Nghttp3FieldValidityTests.Register(runner);
         Nghttp3ManyFieldsTests.Register(runner);
         H3CriticalStreamTests.Register(runner);
         H3AlpnTests.Register(runner);

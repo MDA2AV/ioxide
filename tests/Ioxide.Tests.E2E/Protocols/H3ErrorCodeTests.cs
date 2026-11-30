@@ -466,7 +466,7 @@ internal static class H3ErrorCodeTests
 
     /// <summary>
     /// A <see cref="QuicConnection"/> that records what the h3 layer asks of its transport -
-    /// SendStream payloads, stream resets and, above all, the application error code passed to Close. The read
+    /// SendStream payloads, stream resets, flow-control credit and, above all, the application error code passed to Close. The read
     /// surface (EnqueueStreamData / MarkClosed / ReadAsync) is the real base implementation, so
     /// the run loop under test is the production one; only the engine underneath is absent.
     /// </summary>
@@ -474,6 +474,7 @@ internal static class H3ErrorCodeTests
     {
         public readonly List<(long StreamId, byte[] Bytes, bool Fin)> Sent = [];
         public readonly List<(long StreamId, ulong Code)> Resets = [];
+        public readonly List<(long StreamId, long Bytes)> Credits = [];
         public ulong? ClosedWith;
         public int CloseCalls;
         private long _nextUni = 3;   // server-initiated uni ids: 3, 7, 11, ...
@@ -493,6 +494,9 @@ internal static class H3ErrorCodeTests
 
         public override void ResetStream(long streamId, ulong applicationErrorCode)
             => Resets.Add((streamId, applicationErrorCode));
+
+        public override void ConsumeStreamData(long streamId, long bytes)
+            => Credits.Add((streamId, bytes));
 
         public override long OpenUniStream()
         {
