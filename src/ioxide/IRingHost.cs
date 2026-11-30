@@ -64,5 +64,10 @@ public interface IRingHost
 public interface IRingCompletion
 {
     /// <param name="result">Bytes transferred, or a negative errno.</param>
+    /// <remarks>
+    /// Called on the reactor's thread, from its loop, or, for an operation the reactor stopped before taking, with
+    /// -ECANCELED on the thread pool. A throw out of it, or out of a continuation it runs inline, is caught and written
+    /// to stderr, as a posted callback's is, and the reactor goes on.
+    /// </remarks>
     void Complete(int result);
 }

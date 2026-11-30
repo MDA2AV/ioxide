@@ -205,8 +205,32 @@ public sealed unsafe partial class Reactor : IRingHost
 
         while (_remoteOps.TryDequeue(out RemoteOp op))
         {
-            ThreadPool.UnsafeQueueUserWorkItem(static completion => completion.Complete(-ECANCELED), op.Completion, preferLocal: false);
+            ThreadPool.UnsafeQueueUserWorkItem(static cancelled => cancelled.Reactor.CompleteClientOp(cancelled.Completion, -ECANCELED),
+                (Reactor: this, op.Completion), preferLocal: false);
         }
+    }
+
+    // A completion is its client's code, and so is the continuation it resumes inline. One that throws is reported, as a
+    // post that throws is, and whatever called it goes on: the dispatch, with the rest of its batch, where the throw would
+    // end the reactor and every connection on it; a stop, which it would make a fault; the thread pool, where it would end
+    // the process. The JIT inlines no method with a catch, so the dispatch reaches this one by a jump.
+    private void CompleteClientOp(IRingCompletion completion, int result)
+    {
+        try
+        {
+            completion.Complete(result);
+        }
+        catch (Exception e)
+        {
+            ReportCompletionThrew(e);
+        }
+    }
+
+    // A call of its own: the message's builder, a local of CompleteClientOp's, would be zeroed on every completion.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReportCompletionThrew(Exception e)
+    {
+        Console.Error.WriteLine($"[r{_id}] ring op completion threw: {e}");
     }
 
     // The stop's: each op still in the table ends through its own completion, as a cancelled one does while running.
@@ -252,7 +276,7 @@ public sealed unsafe partial class Reactor : IRingHost
             // Handed over before the stop and taken after it: submitted now, it could miss the stop's one cancel.
             if (_stopRequested)
             {
-                op.Completion.Complete(-ECANCELED);
+                CompleteClientOp(op.Completion, -ECANCELED);
             }
             // The only place the two submissions have to be told apart, and off the hot path:
             // once per cross-thread handover, not once per op.
