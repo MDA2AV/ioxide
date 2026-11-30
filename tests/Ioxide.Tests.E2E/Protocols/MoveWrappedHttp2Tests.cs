@@ -14,7 +14,10 @@ namespace Ioxide.Tests;
 /// <summary>
 /// An HTTP/2 stack over a pipe other than ioxide's two, whose connection keeps moving: an <c>SslStream</c>'s, as
 /// Playground/Http2/SslStream serves, and the application's own around ours, as one that counts or logs would be. The
-/// stack stays on the reactor it began on, and what it reads and flushes crosses to the connection's.
+/// stack stays on the reactor it began on, and what it reads and flushes crosses to the connection's. An application
+/// pins such a connection: a peer sending faster than that reactor reads would fill the connection's recv queue
+/// (MoveHttp2OverPipesTests' pending tests). These move it anyway, with requests that don't fill the queue, so that what
+/// the stack flushes from its reactor is seen to reach the connection wherever it is.
 /// </summary>
 internal static class MoveWrappedHttp2Tests
 {
@@ -95,9 +98,12 @@ internal static class MoveWrappedHttp2Tests
                         }
                     }
                 })).ToArray();
-                Task.WaitAll(callers, 60_000);
+                bool over = Task.WaitAll(callers, 60_000);
                 Console.WriteLine($"   {done} answered, {failed} of 16 callers gave up ({first}), {shuffle.Made} moves");
+                Assert.True(over, "callers were still waiting after 60 s");
                 Assert.True(failed == 0, $"{failed} callers never got an answer");
+                Assert.Equal(16 * 120, done);
+                Assert.True(shuffle.Made > 20, $"only {shuffle.Made} moves");
             });
         }
     }
@@ -169,9 +175,12 @@ internal static class MoveWrappedHttp2Tests
                             }
                         }
                     })).ToArray();
-                    Task.WaitAll(callers, 60_000);
+                    bool over = Task.WaitAll(callers, 60_000);
                     Console.WriteLine($"   {done} answered, {failed} of 16 callers gave up ({first}), {shuffle.Made} moves");
+                    Assert.True(over, "callers were still waiting after 60 s");
                     Assert.True(failed == 0, $"{failed} callers never got an answer");
+                    Assert.Equal(16 * 120, done);
+                    Assert.True(shuffle.Made > 20, $"only {shuffle.Made} moves");
                 });
             }
         }

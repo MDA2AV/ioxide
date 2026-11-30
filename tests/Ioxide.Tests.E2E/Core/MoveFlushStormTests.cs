@@ -65,6 +65,12 @@ internal static class MoveFlushStormTests
             }, config);
 
             (Socket Client, TcpConnection Conn)[] all = Enumerable.Range(0, 12).Select(i => fleet.Connect(fleet.Reactors[i % 3])).ToArray();
+            Assert.True(SpinWait.SpinUntil(() => all.All(pair => via switch
+            {
+                Via.Pipe   => pipes.ContainsKey(pair.Conn),
+                Via.Stream => streams.ContainsKey(pair.Conn),
+                _          => true,
+            }), 5_000), "a handler never made its pipe or stream");
             using var shuffle = new Moves.Shuffle(fleet.Reactors);
             int lost = 0, wrong = 0, threw = 0;
             long pushed = 0;
@@ -171,6 +177,7 @@ internal static class MoveFlushStormTests
                 }
             });
             (Socket Client, TcpConnection Conn)[] all = Enumerable.Range(0, 12).Select(i => fleet.Connect(fleet.Reactors[i % 3])).ToArray();
+            long made;
             using (var shuffle = new Moves.Shuffle(fleet.Reactors))
             {
                 long until = Environment.TickCount64 + 4_000;
@@ -183,9 +190,12 @@ internal static class MoveFlushStormTests
                     }
                     Thread.Sleep(1);
                 }
-                Console.WriteLine($"   beats {beats}, moves {shuffle.Made}, lost {lost}");
+                made = shuffle.Made;
+                Console.WriteLine($"   beats {beats}, moves {made}, lost {lost}");
             }
             Assert.True(lost == 0, $"{lost} of 12 heart-beats were lost (beats {beats})");
+            Assert.True(beats > 0, "no heart-beat ran");
+            Assert.True(made > 100, $"only {made} moves");
         });
     }
 }

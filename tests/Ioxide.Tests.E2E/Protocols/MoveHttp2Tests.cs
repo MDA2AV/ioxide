@@ -43,7 +43,7 @@ internal static class MoveHttp2Tests
                 Moves.To(conn, fleet.Reactors[i % 2]);
                 Assert.Equal($"{i % 2}", Get(client, "/"));
             }
-        });
+        }, stack.Skip);
 
         runner.Test($"move h2 ({stack.Name}): a request whose handler waits doesn't hold the connection, and is answered from where it is", () =>
         {
@@ -74,7 +74,7 @@ internal static class MoveHttp2Tests
             Assert.True(Task.WaitAll(waits, 10_000), "a request in progress over the move was never answered");
             Assert.True(waits.All(wait => wait.Result == "0"), $"answers of handlers begun before the move: {string.Join(" ", waits.Select(w => w.Result))}");
             Assert.Equal("1", Get(client, "/"));
-        });
+        }, stack.Skip);
 
         runner.Test($"move h2 ({stack.Name}): a handler that goes on on the reactor its connection has left is answered for from the new one", () =>
         {
@@ -99,7 +99,7 @@ internal static class MoveHttp2Tests
             Moves.To(conn, fleet.B);
             Assert.True(Task.WaitAll(waits, 10_000), "a request in progress over the move was never answered");
             Assert.True(waits.All(wait => wait.Result == "0"), "a handler began elsewhere than it did");
-        });
+        }, stack.Skip);
 
         foreach (bool pool in new[] { false, true })
         {
@@ -119,7 +119,7 @@ internal static class MoveHttp2Tests
                     Assert.True(back.AsSpan().SequenceEqual(upload), $"{back.Length} of {upload.Length} bytes came back, different from {FirstDifference(upload, back)} on");
                 }
                 Assert.True(shuffle.Made >= 10, $"only {shuffle.Made} moves were made");
-            });
+            }, stack.Skip);
         }
 
         runner.Test($"move h2 ({stack.Name}): many requests at once over a connection moved all the time are each answered with their own", () =>
@@ -158,7 +158,7 @@ internal static class MoveHttp2Tests
             Assert.True(Task.WaitAll(callers, 60_000), "a request was never answered");
             Assert.Equal(0, onWrong);
             Assert.True(shuffle.Made > 10, $"only {shuffle.Made} moves were made");
-        });
+        }, stack.Skip);
 
         runner.Test($"move h2 ({stack.Name}): a response that goes on and on goes on over moves", () =>
         {
@@ -191,7 +191,7 @@ internal static class MoveHttp2Tests
                 last = Finish(body.ReadAsync(buffer).AsTask(), "the end of the body");
             }
             while (last > 0);
-        });
+        }, stack.Skip);
 
         runner.Test($"move h2 ({stack.Name}): a connection that moved and ends is let go of by its new reactor", () =>
         {
@@ -207,14 +207,14 @@ internal static class MoveHttp2Tests
             }
             MoveFleet.AwaitLive(fleet.A, 0);
             MoveFleet.AwaitLive(fleet.B, 0);
-        });
+        }, stack.Skip);
     }
 
     private static MoveFleet Fleet(int reactors, Stack stack, Func<TcpConnection, Serving> serving)
     {
         var services = new TlsService[reactors];
         return new MoveFleet(reactors, conn => Serve(conn, stack.Over, services, serving(conn)), null,
-            stack.Over == Over.Tls ? (i, reactor) => services[i] = TlsService.Start(reactor, TlsOptions()) : null);
+            stack.Over is Over.Tls or Over.KtlsSend or Over.KtlsBoth ? (i, reactor) => services[i] = TlsService.Start(reactor, TlsOptions(stack.Over)) : null);
     }
 
     private static async Task Serve(TcpConnection conn, Over over, TlsService[] services, Serving serve)
@@ -229,7 +229,7 @@ internal static class MoveHttp2Tests
                 case Over.Pipe:
                     await serve(conn, new TcpConnectionDualPipe(conn));
                     break;
-                case Over.Tls:
+                case Over.Tls or Over.KtlsSend or Over.KtlsBoth:
                     await using (var pipe = new TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
                     {
                         await serve(conn, pipe);
@@ -243,14 +243,18 @@ internal static class MoveHttp2Tests
         }
     }
 
-    private static TlsOptions TlsOptions()
+    private static TlsOptions TlsOptions(Over over)
     {
         (string certificate, string key) = TestCert.Ensure();
-        return new TlsOptions { CertificatePath = certificate, KeyPath = key, Alpn = ["h2"] };
+        return new TlsOptions
+        {
+            CertificatePath = certificate, KeyPath = key, Alpn = ["h2"],
+            KernelTx = over is Over.KtlsSend or Over.KtlsBoth, KernelRx = over is Over.KtlsBoth,
+        };
     }
 
     /// <summary>What a stack is given: the connection, or one of the two pipes over it.</summary>
-    private enum Over { Connection, Pipe, Tls }
+    private enum Over { Connection, Pipe, Tls, KtlsSend, KtlsBoth }
 
     private delegate Task Serving(TcpConnection conn, IDuplexPipe? pipe);
 
@@ -260,10 +264,15 @@ internal static class MoveHttp2Tests
         {
             Over.Pipe => name + ", over a pipe",
             Over.Tls => name + ", over TLS",
+            Over.KtlsSend => name + ", over TLS, kTLS send",
+            Over.KtlsBoth => name + ", over TLS, kTLS both ways",
             _ => name,
         };
 
         public Over Over { get; } = over;
+
+        /// <summary>kTLS needs the kernel's tls module.</summary>
+        public bool Skip { get; } = over is Over.KtlsSend or Over.KtlsBoth && !Sidecars.KtlsAvailable();
 
         public abstract Serving Answer(Func<string, ValueTask<string>> answer);
         public abstract Serving Echo(bool pool);
@@ -353,7 +362,7 @@ internal static class MoveHttp2Tests
 
     private static HttpClient H2Client(Stack stack, int port) => new(new SocketsHttpHandler { SslOptions = { RemoteCertificateValidationCallback = (_, _, _, _) => true } })
     {
-        BaseAddress = new Uri($"{(stack.Over == Over.Tls ? "https" : "http")}://127.0.0.1:{port}"),
+        BaseAddress = new Uri($"{(stack.Over is Over.Tls or Over.KtlsSend or Over.KtlsBoth ? "https" : "http")}://127.0.0.1:{port}"),
         DefaultRequestVersion = HttpVersion.Version20,
         DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
         Timeout = TimeSpan.FromSeconds(60),

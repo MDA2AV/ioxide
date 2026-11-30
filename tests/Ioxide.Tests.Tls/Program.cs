@@ -52,6 +52,7 @@ internal static class Program
         DualStackTlsTests.Register(runner, ktls);
         TlsLetGoBufferTests.Register(runner, ktls);
         TlsMoveTests.Register(runner, ktls);
+        TlsMoveKtlsTests.Register(runner, ktls);
 
         return runner.Summary();
     }

@@ -74,6 +74,7 @@ internal static class Program
         StoppedPostTests.Register(runner);
         StoppedReturnTests.Register(runner);
         HttpClientGrowthTests.Register(runner);
+        FlushArmOrderTests.Register(runner);
 
         return runner.Summary();
     }

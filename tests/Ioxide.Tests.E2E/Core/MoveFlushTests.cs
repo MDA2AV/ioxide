@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
@@ -53,7 +54,7 @@ internal static class MoveFlushTests
             });
         }
 
-        runner.Test("move flush: one from a timer of the old reactor, while its connection is between two, is sent", () =>
+        runner.Test("move flush: one from the old reactor's thread, while its connection is between two, is sent", () =>
         {
             using var fleet = new MoveFleet(2, ReadOnly);
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -67,10 +68,11 @@ internal static class MoveFlushTests
 
         runner.Test("move flush: one through a pipe, from another thread while its connection is between two reactors, is sent", () =>
         {
-            TcpConnectionDualPipe? pipe = null;
+            // Per connection: every connection of the fleet runs this handler, those Connect lets go of too.
+            var pipes = new ConcurrentDictionary<TcpConnection, TcpConnectionDualPipe>();
             using var fleet = new MoveFleet(2, async conn =>
             {
-                pipe = new TcpConnectionDualPipe(conn);
+                var pipe = pipes[conn] = new TcpConnectionDualPipe(conn);
                 try
                 {
                     while (!(await pipe.Input.ReadAsync()).IsCompleted)
@@ -86,7 +88,8 @@ internal static class MoveFlushTests
             Task said;
             using (InTransit(conn, fleet.B))
             {
-                said = Task.Run(async () => await pipe!.Output.WriteAsync("push"u8.ToArray()));
+                TcpConnectionDualPipe pipe = pipes[conn];   // there: its handler waits in a read
+                said = Task.Run(async () => await pipe.Output.WriteAsync("push"u8.ToArray()));
                 AwaitAskedFor(conn);
             }
             AssertSent(client, said);
@@ -94,10 +97,10 @@ internal static class MoveFlushTests
 
         runner.Test("move flush: one through a stream, from another thread while its connection is between two reactors, is sent", () =>
         {
-            TcpConnectionStream? stream = null;
+            var streams = new ConcurrentDictionary<TcpConnection, TcpConnectionStream>();
             using var fleet = new MoveFleet(2, async conn =>
             {
-                stream = new TcpConnectionStream(conn);
+                var stream = streams[conn] = new TcpConnectionStream(conn);
                 try
                 {
                     while (await stream.ReadAsync(new byte[16]) > 0)
@@ -113,7 +116,8 @@ internal static class MoveFlushTests
             Task said;
             using (InTransit(conn, fleet.B))
             {
-                said = Task.Run(async () => await stream!.WriteAsync("push"u8.ToArray()));
+                TcpConnectionStream stream = streams[conn];
+                said = Task.Run(async () => await stream.WriteAsync("push"u8.ToArray()));
                 AwaitAskedFor(conn);
             }
             AssertSent(client, said);
@@ -131,7 +135,7 @@ internal static class MoveFlushTests
             }
             Moves.WaitFor(conn, Moves.None);
             Thread.Sleep(50);
-            Task second = Task.Run(() => Say(conn, "push"));   // refused: the one before never ends
+            Task second = Task.Run(() => Say(conn, "push"));   // taken: the one before was sent where it arrived
             Assert.True(Task.WaitAll([first, second], FlushedWithinMs), "a flush never completed");
             Assert.Equal("firstpush", MoveFleet.Receive(client, 9));
         });
@@ -139,7 +143,7 @@ internal static class MoveFlushTests
         RegisterEnds(runner);
         RegisterWhole(runner);
 
-        runner.Test("move flush: control: whoever waits for one from another thread, while its connection is between two reactors, is told once the connection ends", () =>
+        runner.Test("move flush: control: whoever waits for one from another thread, while its connection is between two reactors, is told, at the latest when the connection ends", () =>
         {
             using var fleet = new MoveFleet(2, ReadOnly);
             (Socket client, TcpConnection conn) = fleet.Connect();
