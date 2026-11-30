@@ -44,6 +44,7 @@ internal static class Program
         WriteContractTests.Register(runner);
         StreamContractTests.Register(runner);
         AdapterCancellationTests.Register(runner);
+        AdapterCancellationLiveTests.Register(runner);
         PipeValidityTests.Register(runner);
         TcpTimeoutTests.Register(runner);
         AcceptExhaustionTests.Register(runner);

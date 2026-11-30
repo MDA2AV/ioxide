@@ -255,6 +255,52 @@ internal static unsafe class WaiterSlotTests
             Assert.True(wrong == 0, $"{wrong} of {Rounds} rounds did not end with one read refused and the parked one, readied once, completing");
         }, skip: Environment.ProcessorCount < 2);
 
+        runner.Test("conn: a cancel's wake racing a read's claim never leaves that read parked with nothing to wake it", () =>
+        {
+            // WakeParkedRead (CancelPendingRead's, or a canceled token's) has no bytes to queue before it delivers, as a recv
+            // completion has, so it sets _pending in their place, ahead of DeliverRead's fence. Stored after it instead, a
+            // wake that read the slot empty twice stored it after a read had claimed the slot and looked: the read parked,
+            // and nothing was left to wake it. That window is a few instructions wide, hence the rounds.
+            Reactor reactor = NeverRunning();
+            TcpConnection conn = null!;
+            var listener = new CountingRecvListener();
+            bool parked = false;
+            int lost = 0, overlapped = 0;
+            Race(
+                setup: _ =>
+                {
+                    conn = Connection(reactor);
+                    listener.Calls = 0;
+                },
+                here: _ =>
+                {
+                    int before = Volatile.Read(ref Stage);
+                    parked = !conn.TryReadOrPark(listener, out RecvSnapshot unused);
+                    if (Volatile.Read(ref Stage) != before)
+                    {
+                        overlapped++;   // the wake ran while the read was on its way to the park
+                    }
+                },
+                there: _ =>
+                {
+                    conn.WakeParkedRead();
+                    Interlocked.Increment(ref Stage);
+                },
+                check: _ =>
+                {
+                    if (parked && Volatile.Read(ref listener.Calls) == 0)
+                    {
+                        lost++;
+                    }
+                    conn.MarkClosed();   // ends a read left parked
+                    conn.Dispose();
+                },
+                rounds: 2_000_000);
+
+            Assert.True(overlapped >= MinOverlapped, $"only {overlapped} reads met the wake: the race never ran");
+            Assert.True(lost == 0, $"{lost} reads stayed parked past a wake that had run");
+        }, skip: Environment.ProcessorCount < 2);
+
         runner.Test("conn: a flush that starts while the last one's completion is delivering is neither refused as armed nor signalled in its place", () =>
         {
             // CompleteFlush let go of the in-progress guard before it disarmed the flush, so a flush that
@@ -347,7 +393,7 @@ internal static unsafe class WaiterSlotTests
     /// test's own, once per round, the two sides skewed differently each time; <paramref name="setup"/>
     /// before and <paramref name="check"/> after, both here, with the other side done.
     /// </summary>
-    internal static void Race(Action<int> setup, Action<int> here, Action<int> there, Action<int> check)
+    internal static void Race(Action<int> setup, Action<int> here, Action<int> there, Action<int> check, int rounds = Rounds)
     {
         int go = 0, done = 0, skew = 0;
         Exception? fault = null;   // the other side's, which would otherwise end the process
@@ -378,7 +424,7 @@ internal static unsafe class WaiterSlotTests
 
         try
         {
-            for (int i = 1; i <= Rounds; i++)
+            for (int i = 1; i <= rounds; i++)
             {
                 setup(i);
                 Volatile.Write(ref skew, i / 8 * 3 % 8);

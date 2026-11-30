@@ -202,6 +202,20 @@ internal static class TlsPipeTests
             });
         }
 
+        // Under kTLS receive the input is the plaintext connection's own pipe reader (through TlsProloguePipeReader), whose
+        // read a cancel ends, woken on its reactor; under kTLS transmit the output is its own pipe writer, whose flush a
+        // cancel ends. The BoringSSL reader above still only cancels its next read.
+        foreach (bool byToken in new[] { true, false })
+        {
+            bool token = byToken;
+            string how = token ? "its token" : "CancelPendingRead from another thread";
+            runner.Test($"tls pipe: under kTLS RX, a read cancelled by {how} ends, woken on its reactor", () =>
+                KernelRxCancelledRead(token), skip: !ktls);
+        }
+
+        runner.Test("tls pipe: under kTLS TX, CancelPendingFlush from another thread ends a flush parked on a client that stopped reading", () =>
+            KernelTxCancelledFlush(), skip: !ktls);
+
         runner.Test("tls pipe: garbage after the handshake faults the reader, not a clean EOF", () =>
         {
             // The property both hand-rolled pumps get wrong. A TLS protocol error must reach the
@@ -443,6 +457,141 @@ internal static class TlsPipeTests
         };
 
     // Parks a read, cancels it 200 ms later from another thread, and reports what the read returned.
+    private static TlsOptions KernelOptions()
+    {
+        (string certPath, string keyPath) = TestCert.Ensure();
+        return new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelRx = true, KernelTx = true };
+    }
+
+    private static void KernelRxCancelledRead(bool byToken)
+    {
+        TlsOptions options = KernelOptions();
+        var affinity = new ReactorAffinity();
+        var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int port = TestServer.Start(async (reactor, connection) =>
+        {
+            TlsSession? session = null;
+            TlsConnectionDualPipe? pipe = null;
+            try
+            {
+                session = await reactor.GetService<TlsService>()!.AcceptAsync(connection);
+                pipe = new TlsConnectionDualPipe(connection, session);
+                PipeReader input = pipe.Input;
+                string kernel = $"kernel rx {session.KernelRx}";
+
+                using var cts = new CancellationTokenSource();
+                if (byToken)
+                {
+                    cts.CancelAfter(200);   // fires on a timer thread
+                }
+                else
+                {
+                    _ = Task.Delay(200).ContinueWith(_ => input.CancelPendingRead(), TaskScheduler.Default);
+                }
+
+                try
+                {
+                    ReadResult read = await input.ReadAsync(cts.Token);
+                    affinity.Check(reactor, "after the cancelled read");
+                    outcome.TrySetResult($"{kernel}: {(read.IsCanceled ? "canceled" : Encoding.ASCII.GetString(read.Buffer.ToArray()))}");
+                    input.AdvanceTo(read.Buffer.End);
+                }
+                catch (OperationCanceledException)
+                {
+                    affinity.Check(reactor, "after the cancelled read");
+                    outcome.TrySetResult($"{kernel}: OperationCanceledException");
+                }
+            }
+            catch
+            {
+                // Harness port probes fail the handshake; not this test's concern.
+            }
+            finally
+            {
+                if (pipe is not null)
+                {
+                    await pipe.DisposeAsync();
+                }
+                else
+                {
+                    session?.Dispose();
+                }
+                connection.DecRef();
+            }
+        }, r => TlsService.Start(r, options));
+
+        using var client = new TcpClient();
+        client.Connect("127.0.0.1", port);
+        using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+        ssl.AuthenticateAsClient(new SslClientAuthenticationOptions { TargetHost = "localhost" });
+
+        Assert.True(outcome.Task.Wait(TimeSpan.FromSeconds(3)), "the read was still waiting 3 s after its cancel");
+        Assert.Equal(byToken ? "kernel rx True: OperationCanceledException" : "kernel rx True: canceled", outcome.Task.Result);
+        Assert.True(affinity.Drift.Count == 0, "the cancel woke the handler off its reactor: " + string.Join("; ", affinity.Drift));
+    }
+
+    private static void KernelTxCancelledFlush()
+    {
+        TlsOptions options = KernelOptions();
+        var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int port = TestServer.Start(async (reactor, connection) =>
+        {
+            TlsSession? session = null;
+            TlsConnectionDualPipe? pipe = null;
+            try
+            {
+                session = await reactor.GetService<TlsService>()!.AcceptAsync(connection);
+                pipe = new TlsConnectionDualPipe(connection, session);
+                string kernel = $"kernel tx {session.KernelTx}";
+                PipeWriter output = pipe.Output;
+                output.Write(new byte[32 << 20]);   // far past what the sockets and a 4 KB window hold
+                Task<FlushResult> flush = output.FlushAsync().AsTask();
+                await Task.Delay(500);
+                if (flush.IsCompleted)
+                {
+                    outcome.TrySetResult($"{kernel}: the flush did not wait");
+                    return;
+                }
+
+                output.CancelPendingFlush();
+                if (await Task.WhenAny(flush, Task.Delay(3_000)) != flush)
+                {
+                    outcome.TrySetResult($"{kernel}: the flush was still waiting 3 s after its cancel");
+                    return;
+                }
+                outcome.TrySetResult($"{kernel}: canceled {(await flush).IsCanceled}");
+            }
+            catch (Exception e) when (session is not null)
+            {
+                outcome.TrySetResult($"threw {e.GetType().Name}: {e.Message}");
+            }
+            catch
+            {
+                // Harness port probes fail the handshake; not this test's concern.
+            }
+            finally
+            {
+                if (pipe is not null)
+                {
+                    await pipe.DisposeAsync();   // the send let go of is still in flight: its flush is the connection's to end
+                }
+                else
+                {
+                    session?.Dispose();
+                }
+                connection.DecRef();
+            }
+        }, r => TlsService.Start(r, options));
+
+        using var client = new TcpClient { ReceiveBufferSize = 4096 };
+        client.Connect("127.0.0.1", port);
+        using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+        ssl.AuthenticateAsClient(new SslClientAuthenticationOptions { TargetHost = "localhost" });
+
+        Assert.True(outcome.Task.Wait(TimeSpan.FromSeconds(10)), "the handler never reported");
+        Assert.Equal("kernel tx True: canceled True", outcome.Task.Result);
+    }
+
     private static Func<Reactor, TcpConnection, Task> CancelledReadHandler(
         bool byToken, ReactorAffinity affinity, TaskCompletionSource<string> outcome)
         => async (reactor, connection) =>
