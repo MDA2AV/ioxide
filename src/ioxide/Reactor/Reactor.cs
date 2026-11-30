@@ -227,7 +227,7 @@ public sealed unsafe partial class Reactor
     {
         WriteBufRingEntry(_bufRing, _bufRingTail & _bufRingMask, _bufSlab, _recvBufferSize, bid);
         _bufRingTail++;
-        _buffersReturned = true;   // lets the loop re-arm recvs parked on -ENOBUFS (#93)
+        _returnedBuffers++;   // lets the loop restart a recv parked on -ENOBUFS for it (#93)
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
