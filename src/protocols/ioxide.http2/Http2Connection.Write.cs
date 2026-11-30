@@ -158,17 +158,21 @@ public sealed partial class Http2Connection
                 _queuedData = 0;
             }
         }
-        catch
+        catch (Exception exception)
         {
             // The transport refused a write. Nothing staged can ever leave now, so later stages
             // must drop rather than throw from detached tails nobody observes.
             _writeDead = true;
             _failed = true;
-            if (!detached)
+
+            // An IOException is a Stream's word for a peer that has gone (a TcpConnectionStream's, a NetworkStream's, an
+            // SslStream's on either), so every caller hears it as the TCP pipe's IsCompleted, as Http2ResponseWriter's
+            // FlushAsync promises, and not as a handler fault. Anything else is the caller's to hear.
+            if (!detached && exception is not IOException)
             {
                 throw;
             }
-            return PeerGone;   // nobody awaits it: the read loop hears through IsBroken
+            return PeerGone;   // a detached pump's goes to nobody: the read loop hears through IsBroken
         }
         finally
         {
