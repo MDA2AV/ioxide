@@ -170,6 +170,9 @@ public sealed unsafe partial class TcpConnection
     // The taker, on its thread, with a slot of its own given to it.
     internal void ArriveOn(Reactor reactor)
     {
+        // Its mark counted the buffers handed back to the reactor it left, which this one's count has nothing to do with:
+        // here it was never restarted for any (Reactor.ParkStarvedRecv).
+        StarvedRestartMark = 0;
         ConnectionMove move = Moving;
         move.State = MoveNone;
         move.To = null;
