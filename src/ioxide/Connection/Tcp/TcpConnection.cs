@@ -48,7 +48,8 @@ public sealed unsafe partial class TcpConnection
     internal long ReadParkedMs;
 
     // Shared ring: the reactor's count of buffers handed back when it last restarted this connection's recv parked on
-    // -ENOBUFS. Left from an earlier life it is lower than anything still counted, so it does no harm.
+    // -ENOBUFS. Left from an earlier life it does no harm: by the time a recv of this life finds the ring empty, every
+    // buffer counted up to any earlier count has been published and taken.
     internal long StarvedRestartMark;
 
     // The last sweep that found a flush in flight. Nothing stamps a flush's completion - that is

@@ -78,6 +78,12 @@ public sealed unsafe partial class Reactor
 
         if (conn.CloseAfterSend)
         {
+            if (_recvStarved.Count > 0)
+            {
+                // A recv parked has no completion to end it, and left in the line its name could be answered by a later
+                // connection in the slot whose 16-bit tag is the same, whose recv would then be armed twice.
+                _recvStarved.Remove(((ulong)(ushort)conn.Generation << 32) | (uint)conn.Slot);
+            }
             Untrack(conn);
             conn.ReleaseReactorRef();
         }

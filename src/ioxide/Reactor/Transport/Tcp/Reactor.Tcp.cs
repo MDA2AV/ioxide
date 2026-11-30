@@ -104,7 +104,8 @@ public sealed unsafe partial class Reactor
     // Linux 6.8+ tells where the kernel is in a ring (IORING_REGISTER_PBUF_STATUS). Before, a tick restarts the oldest
     // waiter alone, and the rest once it found a buffer (_starvedProbe, as packed above, two passes later).
     private bool _ringHeadReadable = true;
-    private ulong _starvedProbe;
+    private const ulong NoProbe = ulong.MaxValue;   // no name: a name's top 16 bits are 0, and 0 is one (slot 0)
+    private ulong _starvedProbe = NoProbe;
     private int _starvedProbeAge;
 
     // Recvs parked on -ENOBUFS so far.
@@ -418,13 +419,13 @@ public sealed unsafe partial class Reactor
     private void RearmStarvedShared()
     {
         // The waiter a tick restarted alone, two passes on, has had its answer: not back in the line, it found a buffer.
-        if (_starvedProbe != 0 && ++_starvedProbeAge >= 2)
+        if (_starvedProbe != NoProbe && ++_starvedProbeAge >= 2)
         {
             if (!_recvStarved.Contains(_starvedProbe))
             {
                 _rearmedFor = Math.Min(_rearmedFor, _returnedBuffers - _bufferRingEntries);
             }
-            _starvedProbe = 0;
+            _starvedProbe = NoProbe;
         }
 
         long free = _returnedBuffers - _rearmedFor;
@@ -510,7 +511,7 @@ public sealed unsafe partial class Reactor
             return;
         }
 
-        if (_starvedProbe != 0)
+        if (_starvedProbe != NoProbe)
         {
             return;   // still to hear from the last one
         }
