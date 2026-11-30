@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using ioxide;
@@ -97,11 +98,11 @@ internal static unsafe class SpillSegmentTests
             }
         });
 
-        // What a flush counts is an int (WriteInFlight): past int.MaxValue bytes it wrapped, and the flush sent part of the
-        // response as if it were all of it. The spans here are only advanced over, never written, so the gigabytes they
-        // reserve are never touched. Each response begins with the slab full, so a GiB more is asked for of a segment
+        // A flush counts what is staged for it in an int (WriteInFlight): past int.MaxValue bytes the count wrapped, and the
+        // flush sent part of it as if it were all. The spans here are only advanced over, never written, so the gigabytes
+        // they reserve are never touched. Each response begins with the slab full, so a GiB more is asked for of a segment
         // that has other bytes before it: the slab, a GiB and a GiB are a byte past int.MaxValue.
-        runner.Test("tcp: a Segmented response is refused once a write would take it past int.MaxValue bytes, the most a flush counts, as Grow refuses past its cap", () =>
+        runner.Test("tcp: under Segmented, a span or write that would take what is staged for one flush past int.MaxValue bytes, the most a flush counts, is refused, as Grow refuses past its cap", () =>
         {
             const int GiB = 1 << 30;
             const int Rest = int.MaxValue - Slab - GiB;   // all that is left after the slab and a GiB: a GiB less the slab and a byte
@@ -133,6 +134,42 @@ internal static unsafe class SpillSegmentTests
 
                 Assert.Equal($"{Slab}, {GiB}, refused, {Rest}, refused, write refused | {Slab}, {GiB}, {GiB - 1}, {GiB / 2}, {Rest}, refused",
                     $"{string.Join(", ", first)} | {string.Join(", ", second)}");
+            }
+            finally
+            {
+                conn.Dispose();
+            }
+        });
+
+        // A Write copies segment by segment, so one past the room left took what fit and was refused only at the next
+        // segment, and a caller who flushed and wrote it again sent those bytes twice. It is refused before a byte is taken,
+        // whether the span it starts in is full or has room left; one that fits is taken whole, its end in a segment cut to
+        // what is left.
+        runner.Test("tcp: under Segmented, a Write that would take what is staged for one flush past int.MaxValue bytes is refused whole, taking nothing, and one that fits is taken whole", () =>
+        {
+            const int GiB = 1 << 30;
+            const int Rest = int.MaxValue - Slab - GiB;   // the room after the slab and a GiB
+            TcpConnection conn = Connection();
+            try
+            {
+                var seen = new List<string>();
+
+                // The slab, a GiB, then a segment cut to all but 10 bytes of the room, and full: no room in the span.
+                conn.Advance(conn.GetSpan(1).Length);
+                conn.Advance(conn.GetSpan(GiB).Length);
+                conn.Advance(conn.GetSpan(Rest - 10).Length);
+                seen.Add($"room {int.MaxValue - Staged(conn)}: {WriteOf(conn, 20)}, {WriteOf(conn, 10)}, {WriteOf(conn, 1)}");
+                conn.CompleteFlush();
+
+                // The same room, with 4 bytes of it left in the span: the loop took those, and 6 more in a new segment.
+                conn.Advance(conn.GetSpan(1).Length);
+                conn.Advance(conn.GetSpan(GiB).Length);
+                conn.Advance(conn.GetSpan(Rest - 6).Length - 4);
+                seen.Add($"room {int.MaxValue - Staged(conn)}: {WriteOf(conn, 20)}, {WriteOf(conn, 10)}, {WriteOf(conn, 1)}");
+                conn.CompleteFlush();
+
+                const string Expected = "room 10: Write(20) refused +0, Write(10) taken +10, Write(1) refused +0";
+                Assert.Equal($"{Expected} | {Expected}", string.Join(" | ", seen));
             }
             finally
             {
@@ -190,6 +227,39 @@ internal static unsafe class SpillSegmentTests
             return "write refused";
         }
     }
+
+    // A Write of `length` bytes: taken or refused, and how much it added to what is staged.
+    private static string WriteOf(TcpConnection conn, int length)
+    {
+        long before = Staged(conn);
+        string outcome;
+        try
+        {
+            conn.Write(new byte[length]);
+            outcome = "taken";
+        }
+        catch (OutOfMemoryException)
+        {
+            outcome = "refused";
+        }
+        return $"Write({length}) {outcome} +{Staged(conn) - before}";
+    }
+
+    // What is staged for the flush, counted from the slab and every chained segment.
+    private static long Staged(TcpConnection conn)
+    {
+        long staged = conn.WriteTail;
+        var segments = (Array)typeof(TcpConnection).GetField("_ov", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(conn)!;
+        for (int i = 0; i < OvCountOf(conn); i++)
+        {
+            object segment = segments.GetValue(i)!;
+            staged += (int)segment.GetType().GetField("Used")!.GetValue(segment)!;
+        }
+        return staged;
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_ovCount")]
+    private static extern ref int OvCountOf(TcpConnection conn);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "BuildIovec")]
     private static extern void BuildIovec(TcpConnection conn);

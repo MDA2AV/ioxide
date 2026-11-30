@@ -122,6 +122,16 @@ public sealed unsafe partial class TcpConnection : IBufferWriter<byte>
         }
 
         // Segmented mode: spill across the primary slab and the connection's own overflow segments.
+        //
+        // A source that would take what is staged past what a flush counts is refused before a byte of it is taken. The
+        // loop alone took what fit and was refused at the next segment, so a caller who flushed and wrote the source again
+        // sent those bytes twice. Only a source longer than the span it starts in can be refused, so the room (SpillRoom)
+        // is looked at only then.
+        if (source.Length > SpanLeft && source.Length > SpillRoom)
+        {
+            throw SpillRefused(source.Length);
+        }
+
         while (source.Length > 0)
         {
             Span<byte> dst = EnsureWritable(1);
