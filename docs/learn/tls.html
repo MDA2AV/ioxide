@@ -313,22 +313,32 @@ if (tls.NegotiatedAlpn == "h2")
 <pre><code class="language-csharp">reactor.TcpHandle = async (r, conn) =&gt;
 {
     var ssl = new SslStream(new TcpConnectionStream(conn), leaveInnerStreamOpen: false);
-    await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+    try
     {
-        ServerCertificate    = cert,
-        ApplicationProtocols = [SslApplicationProtocol.Http11],
-        EnabledSslProtocols  = SslProtocols.Tls12 | SslProtocols.Tls13,
-    });
+        await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+        {
+            ServerCertificate    = cert,
+            ApplicationProtocols = [SslApplicationProtocol.Http11],
+            EnabledSslProtocols  = SslProtocols.Tls12 | SslProtocols.Tls13,
+        });
 
-    var buffer = new byte[8192];
-    while (true)
-    {
-        int n = await ssl.ReadAsync(buffer);   // SslStream decrypts
-        if (n == 0) break;
-        await ssl.WriteAsync(response);        // SslStream encrypts
+        var buffer = new byte[8192];
+        while (true)
+        {
+            int n = await ssl.ReadAsync(buffer);   // SslStream decrypts
+            if (n == 0) break;
+            await ssl.WriteAsync(response);        // SslStream encrypts
+        }
     }
-    ssl.Dispose();
-    conn.DecRef();
+    catch (IOException)
+    {
+        // The client left mid-handshake or mid-response: a write to it throws, as over a NetworkStream.
+    }
+    finally
+    {
+        ssl.Dispose();
+        conn.DecRef();
+    }
 };</code></pre>
     <p><b>It stays on the reactor.</b> <code>TcpConnectionStream</code> is built on the same
     <code>RunContinuationsAsynchronously = false</code> value-task sources as the rest of the
