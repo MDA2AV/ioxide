@@ -15,10 +15,11 @@ namespace Ioxide.Tests;
 /// <summary>
 /// The HTTP/2 stacks over connections that move (TcpOptions.Rebalance), for what MoveHttp2Tests and
 /// MoveWrappedHttp2Tests leave out: over a pipe of another kind than ioxide's (an SslStream's, the application's own around
-/// ours) the stack stays on the reactor it began on, unless the managed one is given the connection's host, so flow
-/// control (responses past the peer's windows, uploads whose credit goes back as the handler reads) crosses between that
-/// reactor and the connection's on every frame; the SslStream handshake of Playground/Http2/SslStream, which pins nothing;
-/// and what a stop of one reactor does to a stack whose connection has left it, or that left with its connection.
+/// ours) the stack given no host stays on the reactor it began on, so flow control (responses past the peer's windows,
+/// uploads whose credit goes back as the handler reads) crosses between that reactor and the connection's on every frame;
+/// the SslStream handshake, pinning nothing; and what a stop of one reactor does to a stack whose connection has left it,
+/// or that left with its connection. MoveHttp2GivenHostTests has the managed stack given the connection's host, which
+/// follows it.
 /// </summary>
 internal static class MoveHttp2OverPipesTests
 {
@@ -72,12 +73,6 @@ internal static class MoveHttp2OverPipesTests
             {
                 runner.Test($"move h2 ({stack}, {Describe(over)}): requests are dispatched on the reactor the stack began on, wherever the connection is", () =>
                     StaysWhereItBegan(native, over));
-
-                if (!native && over == Foreign.Around)
-                {
-                    runner.Test($"move h2 ({stack}, {Describe(over)}, given the connection's host): requests are dispatched on the reactor the connection is on, wherever it goes", () =>
-                        FollowsGivenHost());
-                }
 
                 runner.Test($"move h2 ({stack}, {Describe(over)}): the reactor the stack began on stops while its connection is on another: what becomes of the next request", () =>
                     BeganOnStops(native, over));
@@ -496,34 +491,6 @@ internal static class MoveHttp2OverPipesTests
             Reactor to = fleet.Reactors[(beganOn.ShardIndex + 1 + i) % 2];
             Moves.To(conn, to);
             Assert.Equal($"{beganOn.ShardIndex}", Get(client, "/"));
-        }
-    }
-
-    // Given the connection's RingHost, the managed stack over a pipe of another kind is served where the connection is, as over
-    // ours (#685): begun on one reactor, it answers from the other once the connection has moved there.
-    private static void FollowsGivenHost()
-    {
-        using var fleet = new MoveFleet(2, async conn =>
-        {
-            try
-            {
-                await new Http2Connection(new Around(new TcpConnectionDualPipe(conn)), conn.RingHost)
-                    .RunAsync(_ => Http2Response.Text($"{Reactor.Current?.ShardIndex}"));
-            }
-            finally
-            {
-                conn.DecRef();
-            }
-        });
-        using HttpClient client = H2Client(fleet.Port, tls: false);
-        string first = Get(client, "/");
-        TcpConnection conn = fleet.TakeAccepted();
-        Assert.Equal($"{conn.Reactor.ShardIndex}", first);
-        for (int i = 0; i < 6; i++)
-        {
-            Reactor to = fleet.Reactors[(conn.Reactor.ShardIndex + 1) % 2];
-            Moves.To(conn, to);
-            Assert.Equal($"{to.ShardIndex}", Get(client, "/"));
         }
     }
 

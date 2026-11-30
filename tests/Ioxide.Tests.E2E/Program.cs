@@ -91,6 +91,7 @@ internal static class Program
         MoveWrappedHttp2Tests.Register(runner);
         MoveWrappedTlsHttp2Tests.Register(runner);
         MoveHttp2OverPipesTests.Register(runner);
+        MoveHttp2GivenHostTests.Register(runner);
         Http2StreamedFaultTests.Register(runner);
         Http2BufferedFaultTests.Register(runner);
         Nghttp2ManyHeadersTests.Register(runner);
