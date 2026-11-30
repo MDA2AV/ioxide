@@ -289,7 +289,7 @@ internal static class AdapterCancellationTests
             }
         });
 
-        runner.Test("pipereader: reads whose tokens are canceled on timer threads, around the moment they park, all end with OperationCanceledException", () =>
+        runner.Test("pipereader: reads whose tokens are canceled on other threads, around the moment they park, all end with OperationCanceledException", () =>
         {
             const int Rounds = 300;
             var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -311,8 +311,14 @@ internal static class AdapterCancellationTests
                     var random = new Random(673);
                     for (int round = 0; round < Rounds; round++)
                     {
-                        using var cts = new CancellationTokenSource();
-                        cts.CancelAfter(TimeSpan.FromTicks(random.Next(0, 20_000)));   // up to 2 ms: some fire before the read parks
+                        // Canceled by a pool thread after a random spin, so it lands anywhere: before the read, on its way to
+                        // the park, parked. CancelAfter would land at two points only, as it counts whole milliseconds.
+                        var cts = new CancellationTokenSource();
+                        ThreadPool.UnsafeQueueUserWorkItem(static state =>
+                        {
+                            Thread.SpinWait(state.Spins);
+                            state.Cts.Cancel();
+                        }, (Cts: cts, Spins: random.Next(0, 4_000)), preferLocal: false);
                         if ((round & 1) == 1)
                         {
                             await Task.Yield();
@@ -368,8 +374,16 @@ internal static class AdapterCancellationTests
             Assert.Equal("ended: OperationCanceledException", outcome);
         });
 
-        runner.Test("pipewriter: a flush whose caller was let go is still sent whole, once: writes are refused until it is done, and the writer flushes again after", () =>
+        runner.Test("pipewriter: a flush whose caller was let go is still sent whole, once: writes are refused until it is done, a FlushAsync waits for it (and a cancel ends that wait too), and the writer is used again after", () =>
             LetGoFlushKeepsItsSend());
+
+        // Under zero-copy a send the kernel took whole still holds the slab until its notification, after the peer's ACK: the
+        // cancel waits for it a little, so the flush reports it and the write after it is taken, as with a plain send.
+        foreach (int size in new[] { 5, 64 * 1024 })
+        {
+            runner.Test($"pipewriter: control: under ZeroCopySend, CancelPendingFlush right after each of 200 flushes of {size} bytes on the reactor is reported by that flush, and the write after it is taken", () =>
+                ZeroCopyCancelThenWrite(size), skip: !TestServer.KernelAtLeast(6, 0));
+        }
 
         runner.Test("pipewriter: control: CancelPendingFlush while a flush the kernel completes at once is in flight is reported by that flush, and a write right after it is not refused", () =>
         {
@@ -666,8 +680,9 @@ internal static class AdapterCancellationTests
 
     /// <summary>
     /// The flush of <see cref="OnParkedFlush"/>, its caller let go by a cancel: what it handed the kernel goes on. Until
-    /// it is done a write is refused, as while any flush is in flight; then the client reads everything, the writer
-    /// flushes a tail, and the client gets each byte once, in order.
+    /// it is done a write is refused, as while any flush is in flight, and a FlushAsync waits for it: one whose token is
+    /// canceled is let go again, and the next returns once the client has read everything. Then the writer flushes a tail,
+    /// and the client gets each byte once, in order.
     /// </summary>
     private static void LetGoFlushKeepsItsSend()
     {
@@ -712,16 +727,21 @@ internal static class AdapterCancellationTests
                 {
                     write = "a write is refused";
                 }
-                letGo.TrySetResult($"{ended}; {write}");   // the client reads now
+                // Waits for that send, as a Pipe's flush waits for its reader; a cancel ends this wait as any flush's.
+                using var cts = new CancellationTokenSource();
+                Task<FlushResult> rejoined = writer.FlushAsync(cts.Token).AsTask();
+                await Task.Delay(300);
+                string waited = rejoined.IsCompleted ? "a FlushAsync did not wait" : "a FlushAsync waits";
+                cts.Cancel();
+                string canceledWait = await EndOf(rejoined, static r => $"canceled {r.IsCanceled}");
 
-                // Its completion is the reactor's to run, and this can be on the reactor: waited for without its thread.
-                for (long deadline = Environment.TickCount64 + 30_000; Moves.FlushOutstandingOf(conn); await Task.Delay(1))
+                Task<FlushResult> again = writer.FlushAsync().AsTask();
+                letGo.TrySetResult($"{ended}; {write}; {waited}, {canceledWait}");   // the client reads now
+                string sent = await EndOf(again, static r => $"canceled {r.IsCanceled}");
+                if (sent != "ended: canceled False")
                 {
-                    if (Environment.TickCount64 > deadline)
-                    {
-                        outcome.TrySetResult("the send never finished");
-                        return;
-                    }
+                    outcome.TrySetResult($"the FlushAsync made after the cancel {sent}");
+                    return;
                 }
                 writer.Write("tail"u8);
                 FlushResult tail = await writer.FlushAsync();
@@ -748,7 +768,7 @@ internal static class AdapterCancellationTests
         {
             throw new SkipException(letGo.Task.Result["skip: ".Length..]);
         }
-        Assert.Equal("ended: canceled True; a write is refused", letGo.Task.Result);
+        Assert.Equal("ended: canceled True; a write is refused; a FlushAsync waits, ended: OperationCanceledException", letGo.Task.Result);
 
         var buffer = new byte[64 * 1024];
         long got = 0;
@@ -777,6 +797,95 @@ internal static class AdapterCancellationTests
         Assert.Equal("the tail's flush: canceled False", outcome.Task.Result);
         Assert.Equal((long)UnreadBytes + 4, got);
         Assert.Equal("tail", Encoding.ASCII.GetString(tail.ToArray()));
+    }
+
+    /// <summary>
+    /// On the reactor, 200 times on one connection: <paramref name="size"/> bytes written, flushed with
+    /// <see cref="TcpOptions.ZeroCopySend"/>, the flush canceled at once, and the next round's bytes written. A client that
+    /// reads all the time ACKs each send promptly, so its notification follows within the cancel's wait: every flush
+    /// reports the cancel itself, and no write is refused. Every byte arrives once, in order.
+    /// </summary>
+    private static void ZeroCopyCancelThenWrite(int size)
+    {
+        const int Rounds = 200;
+        var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        int port = TestServer.StartConfigured(async (_, conn) =>
+        {
+            var writer = new TcpConnectionPipeWriter(conn);
+            bool real = false;
+            int canceled = 0, refused = 0;
+            long position = 0;
+            try
+            {
+                if (!await Asked(conn))
+                {
+                    return;   // the harness's listen probe
+                }
+                real = true;
+
+                for (int round = 0; round < Rounds; round++)
+                {
+                    Span<byte> span;
+                    try
+                    {
+                        span = writer.GetSpan(size);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        refused++;   // its caller was let go with the send outstanding: waited for, then the round goes on
+                        await writer.FlushAsync();
+                        span = writer.GetSpan(size);
+                    }
+                    for (int i = 0; i < size; i++)
+                    {
+                        span[i] = At(position + i);
+                    }
+                    writer.Advance(size);
+                    position += size;
+
+                    ValueTask<FlushResult> flush = writer.FlushAsync();
+                    writer.CancelPendingFlush();
+                    if ((await flush).IsCanceled)
+                    {
+                        canceled++;
+                    }
+                }
+                outcome.TrySetResult($"{canceled} of {Rounds} reported canceled, {refused} writes refused");
+            }
+            catch (Exception e) when (real)
+            {
+                outcome.TrySetResult($"threw {e.GetType().Name}: {e.Message}");
+            }
+            finally
+            {
+                writer.Complete();
+                conn.DecRef();
+            }
+        }, new ServerConfig
+        {
+            RecvBufferSize = 4096, RecvSlots = 64,
+            Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 64, ZeroCopySend = true },
+        }).Port;
+
+        using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveTimeout = 30_000 };
+        client.Connect(IPAddress.Loopback, port);
+        client.Send("go"u8);
+
+        var buffer = new byte[256 * 1024];
+        long got = 0;
+        int n;
+        while ((n = client.Receive(buffer)) > 0)
+        {
+            for (int i = 0; i < n; i++, got++)
+            {
+                Assert.True(buffer[i] == At(got), $"byte {got} came wrong");
+            }
+        }
+
+        Assert.True(outcome.Task.Wait(10_000), "the handler never reported");
+        Assert.Equal($"{Rounds} of {Rounds} reported canceled, 0 writes refused", outcome.Task.Result);
+        Assert.Equal((long)Rounds * size, got);
     }
 
     private static byte At(long position) => (byte)((position * 31) ^ (position >> 13));

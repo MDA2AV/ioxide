@@ -7,8 +7,9 @@ namespace ioxide;
 /// <remarks>
 /// Parked through <see cref="TcpConnection.TryFlushOrPark"/>. <see cref="OnFlushDone"/> runs exactly
 /// once per flush that had to wait, from whichever path disarms it: the send's completion on the
-/// reactor, or the release of a flush whose connection closed before the kernel had it. Not at all
-/// for one whose caller the listener let go while the kernel had it (<see cref="TcpConnection.DetachFlush"/>).
+/// reactor, or the release of a flush whose connection closed before the kernel had it. For one whose
+/// caller the listener let go while the kernel had it, on the listener put in its place
+/// (<see cref="TcpConnection.DetachFlush"/>).
 /// </remarks>
 internal interface IFlushListener
 {

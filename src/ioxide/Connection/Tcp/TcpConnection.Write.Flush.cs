@@ -124,7 +124,22 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     /// the reactor - and then whichever path disarms it calls <paramref name="listener"/>, once, on
     /// its own thread.
     /// </summary>
-    internal bool TryFlushOrPark(IFlushListener listener)
+    internal bool TryFlushOrPark(IFlushListener listener) => FlushOrPark(listener) switch
+    {
+        FlushParked => false,
+        FlushBusy => throw new InvalidOperationException("FlushAsync already in progress."),
+        _ => true,
+    };
+
+    // What FlushOrPark did: the flush is over, the listener is parked on it, or another flush holds the in-progress guard.
+    internal const int FlushOver = 0, FlushParked = 1, FlushBusy = 2;
+
+    /// <summary>
+    /// <see cref="TryFlushOrPark"/> answering <see cref="FlushBusy"/> where that throws, for an adapter that has
+    /// something to wait for in a flush in flight: <see cref="TcpConnectionPipeWriter"/>, whose caller may have been let go
+    /// of one (<see cref="DetachFlush"/>).
+    /// </summary>
+    internal int FlushOrPark(IFlushListener listener)
     {
         if (Volatile.Read(ref _closed) == 1)
         {
@@ -133,15 +148,15 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
                 DropStaged();
             }
 
-            return true;
+            return FlushOver;
         }
 
         if (Interlocked.Exchange(ref _flushInProgress, 1) == 1)
         {
-            throw new InvalidOperationException("FlushAsync already in progress.");
+            return FlushBusy;
         }
 
-        return !ArmFlush(listener, out _);
+        return ArmFlush(listener, out _) ? FlushParked : FlushOver;
     }
 
     // The connection is already torn down, so the staged bytes are dropped rather than kept:
@@ -297,19 +312,15 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     /// <summary>
     /// Reactor thread serving the connection, once the asking listener's flush is with the kernel (<see cref="FlushOf"/>
     /// 2): its caller is let go now. The flush completes as ever, holding the in-progress guard until it does, so every
-    /// write and flush is still refused, but it tells nobody.
+    /// write and flush made meanwhile is refused, and its completion goes to <paramref name="standIn"/> instead.
     /// </summary>
-    internal void DetachFlush() => _flushListener = Detached;
+    internal void DetachFlush(IFlushListener standIn) => _flushListener = standIn;
 
-    // In the listener slot of a flush whose caller was let go: its completion has nobody to tell.
-    private static readonly IFlushListener Detached = new DetachedListener();
-
-    private sealed class DetachedListener : IFlushListener
-    {
-        public void OnParking() { }
-
-        public void OnFlushDone() { }
-    }
+    /// <summary>
+    /// Reactor thread: a zero-copy send (<see cref="TcpOptions.ZeroCopySend"/>) the kernel has taken whole, whose flush
+    /// waits only for the notification that the kernel let go of the slab, which follows the peer's ACK.
+    /// </summary>
+    internal bool AwaitingNotification => ZcNotifPending > 0 && WriteHead >= WriteInFlight;
 
     // FlushAsync parks the connection itself, and its awaiter's value task is _flushSignal.
     void IFlushListener.OnParking() => _flushSignal.Reset();

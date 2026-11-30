@@ -59,8 +59,8 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
         }
     }
 
-    // The token is ignored, as on TcpConnectionPipeReader: it would wake the caller on the token's
-    // thread, where disposing frees the session under a decrypt still running on the reactor.
+    // The token is ignored: it would wake the caller on the token's thread, where disposing frees the
+    // session under a decrypt still running on the reactor.
     public override ValueTask<ReadResult> ReadAsync(CancellationToken cancellationToken = default)
     {
         if (_cancelRequested)
@@ -112,8 +112,7 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
     public override void AdvanceTo(SequencePosition consumed, SequencePosition examined)
         => _plain.Reader.AdvanceTo(consumed, examined);
 
-    // Cancels the next read, never one already waiting, as on TcpConnectionPipeReader - so only the
-    // reactor ever wakes the caller.
+    // Cancels the next read, never one already waiting - so only the reactor ever wakes the caller.
     public override void CancelPendingRead() => _cancelRequested = true;
 
     public override void Complete(Exception? exception = null)

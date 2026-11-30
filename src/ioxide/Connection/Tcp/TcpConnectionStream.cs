@@ -12,7 +12,8 @@ namespace ioxide;
 /// value-task sources instead of an async state machine, preserving inline resume. The one cost
 /// the <see cref="Stream"/> contract forces is a copy into the caller's buffer (the raw API and
 /// the pipe adapter expose ring memory directly). Single reader, single writer, on any thread: reads complete on the
-/// connection's reactor, and a read that waits ends there too when its token is canceled, from any thread.
+/// connection's reactor, and a read that waits ends there too when its token is canceled, from any thread. A write's
+/// token, and a flush's, are not looked at: a write waits for its send.
 /// </summary>
 public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueTaskSource, IRecvBufferHolder
 {
