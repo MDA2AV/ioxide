@@ -66,8 +66,10 @@ public interface IRingCompletion
     /// <param name="result">Bytes transferred, or a negative errno.</param>
     /// <remarks>
     /// Called on the reactor's thread, from its loop, or, for an operation the reactor stopped before taking, with
-    /// -ECANCELED on the thread pool. A throw out of it, or out of a continuation it runs inline, is caught and written
-    /// to stderr, as a posted callback's is, and the reactor goes on.
+    /// -ECANCELED on the thread pool. A throw out of this call, the continuations it resumes inline included, is caught
+    /// and written to stderr, as a posted callback's is, and the reactor goes on. That holds for a ring op's completion
+    /// only: a continuation hung by hand on a connection's <see cref="TcpConnection.ReadAsync"/> or
+    /// <see cref="TcpConnection.FlushAsync"/> that throws still ends the reactor (<see cref="Reactor.OnFault"/>).
     /// </remarks>
     void Complete(int result);
 }

@@ -72,6 +72,12 @@ public interface IRingCompletion
       the operation.</li>
       <li><b>Any thread may submit</b> - off-reactor calls are marshalled to the reactor through
       its wake queue automatically.</li>
+      <li><b>A throw ends the call, not the reactor</b> - a <code>Complete</code> that throws, or a
+      continuation it resumes inline that does, is caught and written to stderr, and the reactor goes
+      on. An operation the reactor stopped before taking is completed with <code>-ECANCELED</code> on
+      the thread pool, under the same catch. Only a ring op's completion is guarded so: a continuation
+      hung by hand on a connection's <code>ReadAsync</code> or <code>FlushAsync</code> that throws
+      still ends the reactor (<code>OnFault</code>).</li>
       <li><b>Results follow io_uring's convention</b> - bytes transferred on success, 0 for a
       successful connect (or EOF on recv), a negative errno on failure. Clients translate these
       into their own error semantics.</li>

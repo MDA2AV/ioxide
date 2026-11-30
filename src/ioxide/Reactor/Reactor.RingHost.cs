@@ -89,6 +89,12 @@ public sealed unsafe partial class Reactor : IRingHost
     /// Without a handler the exception propagates out of <see cref="Run"/>, which on a bare
     /// <c>new Thread(reactor.Run)</c> terminates the process. Which of the two is right is the
     /// host's call: losing one shard of N silently is as bad as taking the server down unasked.
+    ///
+    /// A throw from the host's code the reactor calls doesn't come here: a posted callback's, a ticker's, a stopper's, a
+    /// connection or datagram handler's and a ring op's completion's (<see cref="IRingCompletion.Complete"/>, and what it
+    /// resumes inline) are each caught and written to stderr, and the reactor goes on. One exception: a continuation hung
+    /// by hand on a connection's <see cref="TcpConnection.ReadAsync"/> or <see cref="TcpConnection.FlushAsync"/> runs
+    /// inside the dispatch of the receive or the send, and one that throws ends the reactor here.
     /// </remarks>
     public Action<Reactor, Exception>? OnFault;
 
@@ -213,7 +219,10 @@ public sealed unsafe partial class Reactor : IRingHost
     // A completion is its client's code, and so is the continuation it resumes inline. One that throws is reported, as a
     // post that throws is, and whatever called it goes on: the dispatch, with the rest of its batch, where the throw would
     // end the reactor and every connection on it; a stop, which it would make a fault; the thread pool, where it would end
-    // the process. The JIT inlines no method with a catch, so the dispatch reaches this one by a jump.
+    // the process. Out of line on purpose, reached from the dispatchers by a tail jump: inlined there, the chain it inlines
+    // (a RingOpSource down to the awaiting state machine) made them save more registers on every completion, a receive's
+    // included. The JIT of .NET 10 and 11 inlines no method with a catch anyway; this keeps it so if a later one does.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void CompleteClientOp(IRingCompletion completion, int result)
     {
         try
