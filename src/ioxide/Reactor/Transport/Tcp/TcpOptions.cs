@@ -161,15 +161,11 @@ public sealed record TcpOptions
     /// and switches to that.</item>
     /// <item>A handler that has to keep it, through a transaction over several reads say, sets
     /// <see cref="TcpConnection.Pinned"/> meanwhile.</item>
-    /// <item>A connection that something other than its handler flushes while a read of it waits, as a broadcast to its
-    /// websocket does, or a timer of the reactor it was accepted on, has to be pinned, or flushed from its reactor, which
-    /// <c>await new ReactorSwitch(connection.RingHost)</c> gets to: a flush asked for anywhere else while the connection
-    /// is between two reactors can get lost. That flush never completes, the connection can't be written to again, and
-    /// only its peer or <see cref="SendTimeoutMs"/> ends it. One that its own handler flushes, between its reads, on
-    /// whichever thread, is safe. So are ioxide's HTTP/2 stacks, given the connection or one of ioxide's two pipes over it, and its TLS pipes
-    /// where BoringSSL encrypts: they take their flushes to the connection's reactor first. Over a pipe of another kind,
-    /// such as an <c>SslStream</c>'s, an HTTP/2 stack stays on the reactor it began on, and its connection has to be
-    /// pinned.</item>
+    /// <item>Flushes need none of this. One asked for on any thread, also while a read of the connection waits, as a
+    /// broadcast to its websocket or a timer of the reactor it was accepted on asks for one, is sent by the reactor serving
+    /// the connection by then: one asked for while the connection is between two reactors, by the reactor it comes to.
+    /// Over a pipe of another kind than ioxide's, such as an <c>SslStream</c>'s, an HTTP/2 stack stays on the reactor it
+    /// began on, and what it reads and flushes crosses to the connection's.</item>
     /// </list>
     /// A TLS handshake, and a connection served by Kestrel, stay where they are.
     ///

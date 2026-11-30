@@ -24,9 +24,8 @@ public sealed unsafe partial class TcpConnection
     /// <item>The connection object is pooled: kept past the connection's end, it follows the object's next connection.
     /// It is the reactor itself only for a connection that can't move.</item>
     /// </list>
-    /// A flush that something other than the connection's handler asks for while a read of it waits is made after
-    /// <c>await new ReactorSwitch(connection.RingHost)</c>: one asked for anywhere else while the connection is between
-    /// two reactors can get lost.
+    /// A flush needs none of this: asked for on any thread, it is sent by the reactor serving the connection, the one it
+    /// comes to if it is between two reactors.
     /// </remarks>
     public IRingHost RingHost => Movable ? Moving.RingHost ?? CreateRingHost() : _reactor;
 

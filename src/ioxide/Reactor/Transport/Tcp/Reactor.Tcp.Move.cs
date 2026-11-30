@@ -20,8 +20,9 @@ namespace ioxide;
 /// load the next bytes have nearly always arrived by the time a handler waits: with the recv armed, a busy connection is
 /// hardly ever idle.
 ///
-/// What other threads send a moving connection's way reaches it wherever it is by then (<see cref="TcpConnection.RingHost"/>),
-/// but for one thing: a flush another thread asks for while the connection is between two reactors can get lost.
+/// What other threads send a moving connection's way reaches it wherever it is by then: what goes through its host
+/// (<see cref="TcpConnection.RingHost"/>) follows it, and a flush asked for while it is between two reactors, which is queued
+/// where it was, is sent by the reactor it comes to (<see cref="Adopt"/>).
 /// </remarks>
 public sealed unsafe partial class Reactor
 {
@@ -217,12 +218,15 @@ public sealed unsafe partial class Reactor
         Interlocked.Decrement(ref (arrival.From ?? this)._givenAway);   // and others send it here
         Volatile.Write(ref _connectionsTaken, _connectionsTaken + 1);
 
-        // Past the new tag being there for all to see: a shutdown deferred since was queued under it.
+        // Past the new place being there for all to see. A shutdown deferred since, and a flush asked for since, were
+        // queued where the connection was. A flush is armed before it reads where to go (ArmFlush), so either its entry
+        // comes here, or it is armed by now and sent from here; TryClaimFlush sends it once.
         Interlocked.MemoryBarrier();
         if (conn.WriteShutdownDeferred)
         {
             DeferWriteShutdown(conn.Slot, conn.TagGen);
         }
+        SubmitFlush(conn, (ushort)conn.TagGen);
 
         SubmitRecvMultishot(conn, (ushort)conn.TagGen, _incremental ? conn.Bgid : BgId);
 
