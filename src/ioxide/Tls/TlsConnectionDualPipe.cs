@@ -27,8 +27,9 @@ namespace ioxide.tls;
 /// OUTCOME, which is what this reads.
 /// </summary>
 /// <remarks>
-/// Usable from any thread: reads and disposal from another run on the connection's reactor, and so do flushes where
-/// BoringSSL encrypts. Under kTLS transmit the writer is the connection's own, whose flushes are sent from any thread,
+/// Usable from any thread: disposal from another runs on the connection's reactor, and so do reads and flushes where
+/// BoringSSL decrypts and encrypts; under kTLS receive a read from another thread waits there, and only its completion
+/// runs on the reactor. Under kTLS transmit the writer is the connection's own, whose flushes are sent from any thread,
 /// also while the connection moves (<see cref="TcpOptions.Rebalance"/>).
 /// </remarks>
 public sealed class TlsConnectionDualPipe : IDuplexPipe, IAsyncDisposable

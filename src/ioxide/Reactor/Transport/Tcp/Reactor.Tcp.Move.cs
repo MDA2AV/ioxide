@@ -220,20 +220,22 @@ public sealed unsafe partial class Reactor
 
         // Past the new place being there for all to see. A shutdown deferred since, and a flush asked for since, were
         // queued where the connection was. A flush is armed before it reads where to go (ArmFlush), so either its entry
-        // comes here, or it is armed by now and sent from here; TryClaimFlush sends it once.
+        // comes here, or it is armed by now and sent from here, below; TryClaimFlush sends it once. That look stays after
+        // ArriveOn and this fence ("move pickup: an arrival finds the flush armed, or the arm reads the new place, round
+        // after round", MovePickupTests).
         Interlocked.MemoryBarrier();
         if (conn.WriteShutdownDeferred)
         {
             DeferWriteShutdown(conn.Slot, conn.TagGen);
         }
-        SubmitFlush(conn, (ushort)conn.TagGen);
 
         SubmitRecvMultishot(conn, (ushort)conn.TagGen, _incremental ? conn.Bgid : BgId);
 
         if (_stopRequested)
         {
-            AbortConnection(conn);   // the stop's walk may be past
+            AbortConnection(conn);   // the stop's walk may be past; it releases a flush armed on the way, unsent
         }
+        SubmitFlush(conn, (ushort)conn.TagGen);
         if (arrival.FlushDone)
         {
             conn.CompleteFlush();

@@ -212,6 +212,12 @@ public sealed unsafe partial class Reactor
         SpinWait sw = default;
         while (!_flushQ.TryEnqueue(packed))
         {
+            // Nothing drains the queue past the stop: a connection still on its way from here is sent its flush by the
+            // reactor it comes to (Adopt), and a closed one's is released by MarkClosed or ArmFlush's own closed check.
+            if (_postsClosed)
+            {
+                return;
+            }
             sw.SpinOnce();
         }
         Wake();

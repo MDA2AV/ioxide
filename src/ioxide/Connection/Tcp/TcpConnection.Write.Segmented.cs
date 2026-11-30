@@ -85,8 +85,10 @@ public sealed unsafe partial class TcpConnection
         int n = 1 + _ovCount;
         if (_iovCap < n)
         {
+            // Allocated before the old one is freed: a throw here leaves the old one where it was, not a pointer freed twice.
+            var grown = (iovec*)NativeMemory.AlignedAlloc((nuint)(sizeof(iovec) * n), 16);
             if (_iov != null) NativeMemory.AlignedFree(_iov);
-            _iov = (iovec*)NativeMemory.AlignedAlloc((nuint)(sizeof(iovec) * n), 16);
+            _iov = grown;
             _iovCap = n;
         }
         if (_msg == null)

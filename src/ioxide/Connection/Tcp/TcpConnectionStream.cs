@@ -11,7 +11,8 @@ namespace ioxide;
 /// slab and flush. Allocation-free at steady state: read and write chain onto the connection's
 /// value-task sources instead of an async state machine, preserving inline resume. The one cost
 /// the <see cref="Stream"/> contract forces is a copy into the caller's buffer (the raw API and
-/// the pipe adapter expose ring memory directly). Single reader, single writer, reactor-thread.
+/// the pipe adapter expose ring memory directly). Single reader, single writer, on any thread: reads complete on the
+/// connection's reactor.
 /// </summary>
 public sealed class TcpConnectionStream : Stream, IValueTaskSource<int>, IValueTaskSource, IRecvBufferHolder
 {

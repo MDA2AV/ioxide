@@ -76,6 +76,10 @@ for (int i = 0; i < threads.Length; i++)
     reactor.TcpHandle = async (r, conn) =>
     {
         SslStream? ssl = null;
+
+        // The stack over an SslStream can't see the connection, so it stays on this reactor: with TcpOptions.Rebalance
+        // the connection has to stay too, or its reads would cross to here from wherever it went.
+        conn.Pinned = true;
         try
         {
             ssl = new SslStream(new TcpConnectionStream(conn), leaveInnerStreamOpen: false);

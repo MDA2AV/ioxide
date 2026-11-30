@@ -189,8 +189,9 @@
       for it since the start) and arms a recv on the same descriptor. The handler resumes there, with that
       recv's completion.</li>
     </ol>
-    <p>So a handler may find itself on another reactor after a read, or after a flush that a read waits
-    beside, and an HTTP/2 request handler after any wait on its request or response: take what belongs
+    <p>So a handler may find itself on another reactor after a read, or after a flush or a file read that a
+    read waits beside (one asked for while the connection is between two reactors resumes on the one it is
+    leaving), and an HTTP/2 request handler after any wait on its request or response: take what belongs
     to a reactor from <code>Reactor.Current</code> then, or set <code>conn.Pinned</code> while it can't
     follow. What runs elsewhere and has to get to the connection's reactor keeps <code>conn.RingHost</code>
     instead of a reactor, and switches to it: <code>await new ReactorSwitch(conn.RingHost)</code> lands on the
@@ -199,8 +200,10 @@
     ioxide's pipes) and its TLS pipes do so; a TLS handshake and Kestrel's connections stay put. A flush
     needs no switch: one asked for on any thread is sent by the reactor serving the connection, and one asked
     for while the connection is between two reactors, which was queued where it was, by the reactor it comes
-    to. An HTTP/2 stack over a pipe of another kind, such as an <code>SslStream</code>'s, stays on the reactor
-    it began on, and what it reads and flushes crosses to the connection's.</p>
+    to. An HTTP/2 stack over a pipe of another kind, such as an <code>SslStream</code>'s, can't see its
+    connection and stays on the reactor it began on, so that connection is pinned: after a move every read
+    would be completed on the connection's reactor and go on on the stack's, and a peer sending faster than
+    that reactor reads fills the connection's recv queue, which resets it.</p>
 
     <h2>Wiring and services</h2>
     <p>Three seams connect an application: <code>TcpHandle</code> (the per-connection loop, with
@@ -231,6 +234,7 @@
       <tr><td><code>Tcp.PoolMax</code></td><td>1024</td><td>pooled connection objects per reactor (bounds native memory)</td></tr>
       <tr><td><code>Tcp.RecvQueueEntries</code></td><td>64</td><td>per-connection slice queue depth; each queued slice holds a recv buffer; overflow closes the connection and readers see an error</td></tr>
       <tr><td><code>Tcp.Rebalance</code></td><td>false</td><td>a busy reactor gives <a href="#rebalance">connections to one that is not</a></td></tr>
+      <tr><td><code>Tcp.RebalanceIntervalMs</code></td><td>60000</td><td>how often the reactors look at their loads together, with <code>Tcp.Rebalance</code>; at least three ticks</td></tr>
       <tr><td><code>Udp.Ports</code></td><td>[]</td><td>raw UDP sockets; datagrams reach <code>Reactor.OnDatagram</code></td></tr>
       <tr><td><code>Udp.Address</code></td><td>null</td><td>the address the UDP ports bind; null = every interface</td></tr>
       <tr><td><code>Udp.RecvSlots</code></td><td>16</td><td>shared UDP provided-buffer ring depth (in-flight datagrams)</td></tr>

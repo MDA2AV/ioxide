@@ -194,20 +194,28 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         _flushListener = listener;
         Volatile.Write(ref FlushArmedMs, _reactor.NowMs);   // the send clock; before the arm, so the sweep sees both
 
+        // Refused where main refused it, before what the kernel may still be sending of the last one is touched: its length
+        // and its iovec, which the writes below are for. The guard keeps this from happening; the arm below checks again.
+        if (Volatile.Read(ref _flushArmed) != 0)
+        {
+            throw new InvalidOperationException("FlushAsync already armed.");
+        }
+
         WriteInFlight = target;
 
         // A segmented response that spilled past the primary slab is gathered into one SENDMSG.
         _flushVectored = _inOverflow;
         if (_flushVectored)
         {
-            BuildIovec();
+            BuildIovecOrLetGo();
         }
 
         gen = Volatile.Read(ref _generation);
 
         // Armed last, once the flush is whole: whoever finds it armed may take it - the reactor its entry reaches, or
         // one its connection has just come to (Reactor.Adopt) - or end it, as a close does. Where to queue it is read
-        // only after the arm, so a reactor the connection arrives on either is where it goes, or finds it armed.
+        // only after the arm, so a reactor the connection arrives on either is where it goes, or finds it armed
+        // (MovePickupTests' litmus, and "move flush: whoever takes an armed flush finds it whole").
         if (Interlocked.CompareExchange(ref _flushArmed, 1, 0) != 0)
         {
             throw new InvalidOperationException("FlushAsync already armed.");
@@ -225,6 +233,22 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         }
 
         return true;
+    }
+
+    // Its one allocation can throw, and with nothing armed yet no clock or close would end a flush left half-way: the guard
+    // goes, as for a flush that never began, and the caller hears of it.
+    private void BuildIovecOrLetGo()
+    {
+        try
+        {
+            BuildIovec();
+        }
+        catch
+        {
+            _flushListener = null;
+            Volatile.Write(ref _flushInProgress, 0);
+            throw;
+        }
     }
 
     // The reactor takes a queued flush to the kernel. Fails if it was released first.

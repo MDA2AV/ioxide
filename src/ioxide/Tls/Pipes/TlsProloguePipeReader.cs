@@ -15,7 +15,7 @@ namespace ioxide.tls;
 /// it, every later read delegates straight to <c>inner</c> with no copy and no
 /// bookkeeping. It is a startup detour, not a pump.
 /// </summary>
-/// <remarks>Reactor thread only.</remarks>
+/// <remarks>One reader at a time, on any thread, as the pipe it fronts allows: the dual pipe hands it to whoever reads.</remarks>
 public sealed class TlsProloguePipeReader : PipeReader
 {
     /// <summary>

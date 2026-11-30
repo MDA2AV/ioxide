@@ -6,7 +6,8 @@ namespace ioxide;
 /// <summary>
 /// The connection's file-read facet: read a file descriptor straight into the write buffer, so a static
 /// file needs no intermediate buffer and no copy - the bytes land exactly where the next send picks
-/// them up. IORING_OP_READ on this connection's reactor, resumed inline. One read in flight per
+/// them up. IORING_OP_READ on this connection's reactor, resumed inline (one asked for while the connection is between two
+/// reactors runs on, and resumes on, the one it is leaving). One read in flight per
 /// connection at a time (reuses a single <see cref="RingOpSource"/>, like the flush facet).
 /// </summary>
 public sealed unsafe partial class TcpConnection
@@ -93,8 +94,18 @@ public sealed unsafe partial class TcpConnection
 
         ValueTask<int> pending = _fileRead.Prepare();
 
-        // Native memory, so the address outlives the span.
-        _reactor.SubmitRead(fileFd, (nint)Unsafe.AsPointer(ref MemoryMarshal.GetReference(destination)), len, fileOffset, _fileRead);
+        // Native memory, so the address outlives the span. A reactor that is stopping refuses the submit - one this
+        // connection is leaving can, while the next one hasn't taken it yet - and then nothing will complete the read:
+        // the connection's one file read is free again, or it could never read a file, nor move, in this life or a later one.
+        try
+        {
+            _reactor.SubmitRead(fileFd, (nint)Unsafe.AsPointer(ref MemoryMarshal.GetReference(destination)), len, fileOffset, _fileRead);
+        }
+        catch
+        {
+            _fileRead.Abandon();
+            throw;
+        }
         return pending;
     }
 
