@@ -5,7 +5,8 @@ namespace ioxide;
 /// use, return; when empty, renters queue FIFO. Waiter continuations run synchronously on the
 /// returning thread, so an inline return resumes the next handler inline - the no-thread-pool
 /// property holds under contention. A return from another thread sends the renter back to the
-/// reactor it rented on.
+/// reactor it rented on; if that reactor has stopped by then, the rent fails with
+/// <see cref="ObjectDisposedException"/> and the resource goes on to the next renter.
 /// </summary>
 public sealed class RingPool<T> : IDisposable where T : class
 {
@@ -17,6 +18,8 @@ public sealed class RingPool<T> : IDisposable where T : class
     /// <summary>
     /// Rent a resource, waiting (without blocking a thread) if none is idle.
     /// </summary>
+    /// <exception cref="ObjectDisposedException">The pool is disposed; or the reactor the rent was made on stopped
+    /// while it waited, and the resource that came for it went on to the next renter.</exception>
     public ValueTask<T> RentAsync()
     {
         TaskCompletionSource<T> waiter;
@@ -35,10 +38,22 @@ public sealed class RingPool<T> : IDisposable where T : class
     }
 
     // The returner may be on any thread: the renter continues on the reactor it rented on.
-    private static async ValueTask<T> WaitAsync(Task<T> waiting, Reactor? reactor)
+    private async ValueTask<T> WaitAsync(Task<T> waiting, Reactor? reactor)
     {
         T item = await waiting;
-        await new ReactorSwitch(reactor);
+        try
+        {
+            await new ReactorSwitch(reactor);
+        }
+        catch
+        {
+            // The renter's reactor has stopped, before the item came or while it was on its way there: the renter gets
+            // the switch's ObjectDisposedException, not the item. Kept here, the item would be neither the renter's nor
+            // the pool's, one fewer for every rent after; returned, it goes on as any other does: to the next renter,
+            // idle, or disposed with the pool.
+            Return(item);
+            throw;
+        }
         return item;
     }
 
