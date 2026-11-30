@@ -82,12 +82,34 @@ public sealed unsafe partial class Reactor
 
     private const int ENOBUFS = 105;
 
-    // Connections whose multishot recv died on -ENOBUFS, packed (gen << 32 | slot), both modes (#93).
-    // RearmStarvedRecvs re-arms them from the loop, gated on _buffersReturned - handler
-    // continuations run inline in CQE dispatch, so buffers can return BEFORE the batch's trailing
-    // -ENOBUFS is even seen; a per-return flag observed at the loop top misses neither ordering.
+    // Connections whose multishot recv died on -ENOBUFS, packed (gen << 32 | slot), oldest first, both modes (#93).
+    // RearmStarvedRecvs restarts them from the loop as buffers they can use come back. Buffers can come back before a
+    // recv's -ENOBUFS is seen - handler continuations run inline in CQE dispatch, and a full completion queue holds the
+    // -ENOBUFS back for a later enter - even before the pass that restarts other waiters for them: on the shared ring
+    // what they don't use is left over for it, a ring per connection is looked at as it parks, and TcpSweep restarts
+    // whoever waited a whole tick with buffers free.
     private readonly List<ulong> _recvStarved = [];
-    private bool _buffersReturned;
+
+    // Shared ring: the buffers handed back so far, and how many of them waiters have been restarted for or were found
+    // taken already. What lies between, at most the ring's size, is how many waiters the next pass restarts.
+    private long _returnedBuffers;
+    private long _rearmedFor;
+
+    // A ring per connection: one got a buffer back, or a waiter parked with one in its ring, since the pass last looked.
+    private bool _starvedRingRefilled;
+
+    // A pass restarted a waiter since the last tick, which then leaves them to the loop.
+    private bool _starvedRestarted;
+
+    // Linux 6.8+ tells where the kernel is in a ring (IORING_REGISTER_PBUF_STATUS). Before, a tick restarts the oldest
+    // waiter alone, and the rest once it found a buffer (_starvedProbe, as packed above, two passes later).
+    private bool _ringHeadReadable = true;
+    private const ulong NoProbe = ulong.MaxValue;   // no name: a name's top 16 bits are 0, and 0 is one (slot 0)
+    private ulong _starvedProbe = NoProbe;
+    private int _starvedProbeAge;
+
+    // Recvs parked on -ENOBUFS so far.
+    private long _starvedParks;
 
     // Shared mode: one reactor-wide provided-buffer ring; every CQE consumes a whole buffer, so
     // the EOF and stale paths must hand it straight back to the shared pool.
@@ -354,11 +376,47 @@ public sealed unsafe partial class Reactor
     private void ParkStarvedRecv(TcpConnection conn, ushort gen)
     {
         conn.ReadParkedMs = NowMs;   // the peer sent; the wait is ours, so the clock restarts
+        _starvedParks++;
         if (conn.HandlerReleased)
         {
             ReturnReleasedBuffers(conn);
         }
-        _recvStarved.Add(((ulong)gen << 32) | (uint)conn.Slot);
+
+        if (_incremental)
+        {
+            // Its own ring may have had a buffer back before this -ENOBUFS was seen: the next pass restarts it.
+            _starvedRingRefilled |= HasFreeBuffer(conn);
+        }
+        else
+        {
+            // Restarted for the buffers counted up to its mark, it found the ring empty: they had been taken. Never past
+            // this reactor's own count, whatever the mark says.
+            _rearmedFor = Math.Max(_rearmedFor, Math.Min(conn.StarvedRestartMark, _returnedBuffers));
+        }
+
+        ulong parked = ((ulong)gen << 32) | (uint)conn.Slot;
+        if (parked == _starvedProbe)
+        {
+            _recvStarved.Insert(0, parked);   // the tick's probe found the ring empty: it keeps its place
+        }
+        else
+        {
+            _recvStarved.Add(parked);
+        }
+    }
+
+    // A ring per connection: a buffer in it the kernel can still fill, at its head part filled or behind it untouched.
+    private bool HasFreeBuffer(TcpConnection conn)
+    {
+        bool[]? done = conn.KernelDone;
+        for (int bid = 0; done is not null && bid < done.Length; bid++)
+        {
+            if (!done[bid])
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     // Nobody will read a connection its handler let go, and its recv needs a buffer to reach the peer's close, which
@@ -370,29 +428,155 @@ public sealed unsafe partial class Reactor
         conn.DrainRecv();
     }
 
-    // Re-arm every recv parked on -ENOBUFS (#93). Runs once per loop iteration, but only when a
-    // buffer actually came back since the last sweep - so a parked connection can't spin the loop
-    // (no return, no re-arm).
+    // Restarts recvs parked on -ENOBUFS (#93), once a loop pass, as many as have a buffer to use: on the shared ring one
+    // for each buffer handed back since, oldest first, with a ring per connection those whose own ring has one. So a
+    // parked connection can't spin the loop (no buffer, no restart), nor one buffer restart them all.
     private void RearmStarvedRecvs()
     {
-        if (_recvStarved.Count == 0 || !_buffersReturned)
+        if (_recvStarved.Count == 0)
         {
             return;
         }
-        _buffersReturned = false;
 
-        for (int i = 0; i < _recvStarved.Count; i++)
+        if (_incremental)
         {
-            int    slot = (int)(uint)_recvStarved[i];
-            ushort gen  = (ushort)(_recvStarved[i] >> 32);
-            TcpConnection? conn = ConnAt(slot, gen);
-            if (conn != null)
+            RearmStarvedOwnRings();
+        }
+        else
+        {
+            RearmStarvedShared();
+        }
+    }
+
+    private void RearmStarvedShared()
+    {
+        // The waiter a tick restarted alone, two passes on, has had its answer: not back in the line, it found a buffer.
+        if (_starvedProbe != NoProbe && ++_starvedProbeAge >= 2)
+        {
+            if (!_recvStarved.Contains(_starvedProbe))
             {
-                SubmitRecvMultishot(conn, gen, _incremental ? conn.Bgid : BgId);
+                _rearmedFor = Math.Min(_rearmedFor, _returnedBuffers - _bufferRingEntries);
+            }
+            _starvedProbe = NoProbe;
+        }
+
+        long free = _returnedBuffers - _rearmedFor;
+        if (free <= 0)
+        {
+            return;
+        }
+        if (free > _bufferRingEntries)
+        {
+            free = _bufferRingEntries;   // more than the ring holds were handed back while nobody waited
+            _rearmedFor = _returnedBuffers - free;
+        }
+
+        int looked = 0, restarted = 0;
+        while (looked < _recvStarved.Count && restarted < free)
+        {
+            ulong  parked = _recvStarved[looked++];
+            ushort gen    = (ushort)(parked >> 32);
+            if (ConnAt((int)(uint)parked, gen) is { } conn)
+            {
+                conn.StarvedRestartMark = _returnedBuffers;   // its -ENOBUFS again would show what was counted up to here taken
+                SubmitRecvMultishot(conn, gen, BgId);
+                restarted++;
             }
             // stale entries (recycled connections) just drop
         }
-        _recvStarved.Clear();
+        _recvStarved.RemoveRange(0, looked);
+        _rearmedFor += restarted;
+        _starvedRestarted |= restarted > 0;
+    }
+
+    private void RearmStarvedOwnRings()
+    {
+        if (!_starvedRingRefilled)
+        {
+            return;
+        }
+        _starvedRingRefilled = false;
+
+        int kept = 0;
+        for (int i = 0; i < _recvStarved.Count; i++)
+        {
+            ulong  parked = _recvStarved[i];
+            ushort gen    = (ushort)(parked >> 32);
+            if (ConnAt((int)(uint)parked, gen) is not { } conn)
+            {
+                continue;   // stale entries (recycled connections) just drop
+            }
+
+            if (HasFreeBuffer(conn))
+            {
+                SubmitRecvMultishot(conn, gen, conn.Bgid);
+                _starvedRestarted = true;
+            }
+            else
+            {
+                _recvStarved[kept++] = parked;
+            }
+        }
+        _recvStarved.RemoveRange(kept, _recvStarved.Count - kept);
+    }
+
+    // From the tick, for waiters no pass restarted since the last one: the loop missed a buffer they could use, or the
+    // ring is still empty. With a ring per connection each one's own is looked at again. The shared ring's free buffers
+    // the kernel tells (6.8+), and are as many restarts; before 6.8 the oldest waiter is restarted alone to find out.
+    private void RescueStarvedRecvs()
+    {
+        if (_incremental)
+        {
+            _starvedRingRefilled = true;
+            RearmStarvedOwnRings();
+            return;
+        }
+
+        if (_ringHeadReadable && TryReadRingHead(out ushort head))
+        {
+            long free = (ushort)(_bufRingTail - head);
+            if (free > 0)
+            {
+                _rearmedFor = Math.Min(_rearmedFor, _returnedBuffers - free);
+                RearmStarvedShared();
+            }
+            return;
+        }
+
+        if (_starvedProbe != NoProbe)
+        {
+            return;   // still to hear from the last one
+        }
+        while (_recvStarved.Count > 0)
+        {
+            ulong  parked = _recvStarved[0];
+            ushort gen    = (ushort)(parked >> 32);
+            _recvStarved.RemoveAt(0);
+            if (ConnAt((int)(uint)parked, gen) is { } conn)
+            {
+                // Its recv goes in with the next pass's enter, and its answer is in by the pass after.
+                conn.StarvedRestartMark = _returnedBuffers;
+                SubmitRecvMultishot(conn, gen, BgId);
+                _starvedProbe = parked;
+                _starvedProbeAge = 0;
+                return;
+            }
+        }
+    }
+
+    // Where the kernel is in the shared ring (Linux 6.8+). A kernel that doesn't know the call is not asked again.
+    private bool TryReadRingHead(out ushort head)
+    {
+        var status = new io_uring_buf_status { buf_group = BgId };
+        int ret = io_uring_register(_ring.Fd, IORING_REGISTER_PBUF_STATUS, &status, 1);
+        if (ret < 0)
+        {
+            _ringHeadReadable = ret != -EINVAL;
+            head = 0;
+            return false;
+        }
+        head = (ushort)status.head;
+        return true;
     }
 
     // Accept-time only; the listener table is tiny (Port + ExtraPorts).

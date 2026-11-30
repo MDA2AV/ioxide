@@ -141,7 +141,7 @@ public sealed unsafe partial class Reactor
         ushort tail = Volatile.Read(ref *(ushort*)(conn.BufRing + 14));
         WriteBufRingEntry(conn.BufRing, tail & conn.BufRingMask, conn.BufSlab, _incRecvBufferSize, bid);
         Volatile.Write(ref *(ushort*)(conn.BufRing + 14), (ushort)(tail + 1));
-        _buffersReturned = true;   // lets the loop re-arm recvs parked on -ENOBUFS (#93)
+        _starvedRingRefilled = true;   // lets the loop restart a recv parked on -ENOBUFS on this ring (#93)
     }
 
     // Return queue payload: slot in the high 32 bits, gen in the next 16, bid in the low 16.

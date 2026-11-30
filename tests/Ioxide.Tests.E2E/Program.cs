@@ -22,6 +22,7 @@ internal static class Program
         RecvBufferReclaimTests.Register(runner);
         IncrementalDryRingTests.Register(runner);
         LetGoBufferTests.Register(runner);
+        StarvedRecvTests.Register(runner);
         LetGoHandlerStyleTests.Register(runner);
         KestrelLetGoTests.Register(runner);
         KestrelMoveTests.Register(runner);
