@@ -104,8 +104,7 @@ public static class Handlers
     // file: read the current file off the ring by path and frame a response; 404 on miss.
     public static async Task Files(Reactor r, TcpConnection conn)
     {
-        StaticAssets assets = r.GetService<StaticAssets>();
-        RingPool<AssetReader> readers = r.GetService<RingPool<AssetReader>>();
+        StaticAssets assets = r.GetService<StaticAssets>();   // one snapshot for every reactor, so taken once
 
         try
         {
@@ -118,7 +117,7 @@ public static class Handlers
                 {
                     if (lease.TryGet(path, out AssetCache.Asset asset))
                     {
-                        await SendAssetAsync(conn, readers, asset.Fd, (int)asset.Length);
+                        await SendAssetAsync(conn, asset.Fd, (int)asset.Length);
                     }
                     else
                     {
@@ -139,9 +138,12 @@ public static class Handlers
         }
     }
 
-    // Read the whole (test-sized) file off the ring into one buffer, then frame a plain response.
-    private static async Task SendAssetAsync(TcpConnection conn, RingPool<AssetReader> readers, int fd, int length)
+    // Read the whole (test-sized) file off the ring into one buffer, then frame a plain response. The readers are the
+    // reactor's own, taken from the one the request runs on: with TcpOptions.Rebalance the connection can change reactors
+    // at a read, and the accepting reactor's would send every file read back there (files.html).
+    private static async Task SendAssetAsync(TcpConnection conn, int fd, int length)
     {
+        RingPool<AssetReader> readers = Reactor.Current!.GetService<RingPool<AssetReader>>();
         AssetReader reader = await readers.RentAsync();
         try
         {

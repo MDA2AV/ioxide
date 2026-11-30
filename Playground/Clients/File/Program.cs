@@ -149,8 +149,7 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =>
     {
-        StaticAssets snapshot = r.GetService<StaticAssets>();
-        RingPool<AssetReader> readers = r.GetService<RingPool<AssetReader>>();
+        StaticAssets snapshot = r.GetService<StaticAssets>();   // the one snapshot every reactor shares
         TlsSession? tls = null;
 
         // Request bytes waiting to be framed. Both transports go through this, so the two differ
@@ -167,7 +166,7 @@ for (int i = 0; i < threads.Length; i++)
                 // A request can ride in with the handshake's final flight; serve it before parking
                 // in ReadAsync or the client waits on a response that never comes.
                 carry.Append(tls.DrainPlaintext());
-                await ServeAsync(conn, tls, carry, snapshot, readers, buffered);
+                await ServeAsync(conn, tls, carry, snapshot, buffered);
             }
 
             while (true)
@@ -183,7 +182,7 @@ for (int i = 0; i < threads.Length; i++)
                     }
                 }
 
-                await ServeAsync(conn, tls, carry, snapshot, readers, buffered);
+                await ServeAsync(conn, tls, carry, snapshot, buffered);
 
                 if (recv.IsClosed || (tls?.Closed ?? false)) return;
             }
@@ -232,8 +231,7 @@ static unsafe void Append(TlsSession? tls, in SpscRecvRing.Item item, Carry carr
 // One response per COMPLETE request in the carry, none for a partial one. Under kTLS the response
 // bytes go into the slab as plaintext and the kernel encrypts them on send, so both the slab and
 // buffer paths below are written exactly as they are for cleartext.
-static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, StaticAssets snapshot,
-    RingPool<AssetReader> readers, bool buffered)
+static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, StaticAssets snapshot, bool buffered)
 {
     int end;
     while ((end = carry.Span.IndexOf("\r\n\r\n"u8)) >= 0)
@@ -256,7 +254,7 @@ static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, S
             {
                 if (buffered)
                 {
-                    await SendBufferedAsync(conn, tls, readers, asset);
+                    await SendBufferedAsync(conn, tls, asset);
                 }
                 else
                 {
@@ -293,8 +291,13 @@ static async Task SendSlabAsync(TcpConnection conn, TlsSession? tls, AssetCache.
 // for the transform a TLS connection does here instead - tls.Write(conn, reader.Buffer[..n]), which
 // encrypts into the slab. Files bigger than the buffer take several reads at advancing offsets,
 // one flush each.
-static async Task SendBufferedAsync(TcpConnection conn, TlsSession? tls, RingPool<AssetReader> readers, AssetCache.Asset asset)
+//
+// The readers are the pool of the reactor this request runs on, Reactor.Current, not of the one that
+// accepted the connection: with TcpOptions.Rebalance a connection can change reactors at a read, and
+// a pool kept from the accepting reactor would send every file read back there.
+static async Task SendBufferedAsync(TcpConnection conn, TlsSession? tls, AssetCache.Asset asset)
 {
+    RingPool<AssetReader> readers = Reactor.Current!.GetService<RingPool<AssetReader>>();
     AssetReader reader = await readers.RentAsync();
     try
     {
