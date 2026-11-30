@@ -26,18 +26,6 @@ public sealed unsafe partial class Reactor
     {
         BindReactorThread();
 
-        // A kernel that refuses the ring is a fault the host must hear of too (#270); it gets its own
-        // catch because there is nothing to tear down until Create returns.
-        try
-        {
-            _ring = Ring.Create(_ringEntries);
-        }
-        catch (Exception e) when (OnFault is not null)
-        {
-            OnFault(this, e);
-            return;
-        }
-
         // Set once the loop is entered, so Teardown can tell a failed start from a stop.
         bool ranLoop = false;
 
@@ -45,6 +33,11 @@ public sealed unsafe partial class Reactor
         // the listener, the eventfd and both ring mappings.
         try
         {
+
+        // A kernel that refuses the ring is a fault the host must hear of too (#270), and the start it
+        // fails is torn down as any other: the thread is bound by now, and only the teardown unbinds it
+        // and closes the post queue, so that what is handed to the reactor ends as on a stopped one (#669).
+        _ring = Ring.Create(_ringEntries);
 
         // Transports, each a no-op unless configured: TCP listeners, UDP sockets, the QUIC demux.
         OpenTcpListeners();
@@ -87,7 +80,7 @@ public sealed unsafe partial class Reactor
         }
         finally
         {
-            // Runs on every exit path: a fatal io_uring_enter, a throw from OnStart, a full SQ.
+            // Runs on every exit path: a refused ring, a fatal io_uring_enter, a throw from OnStart, a full SQ.
             Teardown(startFailed: !ranLoop);
         }
     }
@@ -212,10 +205,11 @@ public sealed unsafe partial class Reactor
         // The ring goes either way, its memory with it. When the start failed its number does not: releasing that
         // mid-run kills an unrelated live connection - #242, whose bisect found the damage is the number being handed
         // out again, not the ring teardown. So /dev/null takes the ring's place at the number, and a host that retries
-        // a failed start is left a /dev/null descriptor per attempt rather than a ring (#573).
+        // a failed start is left a /dev/null descriptor per attempt rather than a ring (#573). A ring the kernel refused
+        // was never made: there is nothing to free and no number to keep.
         if (startFailed)
         {
-            _ring.DisposeKeepingNumber();
+            _ring?.DisposeKeepingNumber();
         }
         else
         {
