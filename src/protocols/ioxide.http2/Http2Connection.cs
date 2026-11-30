@@ -534,9 +534,11 @@ public sealed partial class Http2Connection : IDisposable
 
         GoAway(Http2Error.NoError);
 
-        // Outside a pass nothing else writes it, and the read loop waits on a read the client has no reason to
-        // end: the cancel ends it. The flush is started first, as the cancel can resume the loop before it
-        // returns, and the loop waits for that flush before its teardown.
+        // Outside a pass nothing else writes it, and the read loop waits on a read the client has no reason to end.
+        // The cancel ends that read on a pipe whose cancel reaches a read already waiting, as a default Pipe's does.
+        // ioxide's TCP pipe (until #712) and TLS pipe (until #716) cancel only the next read, so there the client's
+        // close or ReadTimeoutMs ends it, the answers and the GOAWAY already sent. The flush is started first, as the
+        // cancel can resume the loop before it returns, and the loop waits for that flush before its teardown.
         if (!_passFlushPending)
         {
             if (!_flushing)

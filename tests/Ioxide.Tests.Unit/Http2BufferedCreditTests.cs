@@ -113,7 +113,10 @@ internal static class Http2BufferedCreditTests
 
                 if (goAway)
                 {
+                    // The GOAWAY ends the connection itself, before the close below could.
                     client.Feed(GoAway());
+                    Assert.True(run.Wait(5_000) && WriterPool(client.Connection).Count == 1,
+                        "the peer's GOAWAY(INTERNAL_ERROR) left the connection open, its parked response waiting on credit");
                 }
                 client.Close(run);
                 Assert.True(WriterPool(client.Connection).Count == 1,

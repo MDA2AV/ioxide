@@ -93,6 +93,7 @@ internal static class Program
         MoveHttp2OverPipesTests.Register(runner);
         Http2StreamedFaultTests.Register(runner);
         Http2BufferedFaultTests.Register(runner);
+        Http2PeerGoAwayWireTests.Register(runner);
         Nghttp2ManyHeadersTests.Register(runner);
         Nghttp2EarlyAnswerTests.Register(runner);
         StreamedPeerGoneTests.Register(runner);
