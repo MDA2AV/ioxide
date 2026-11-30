@@ -16,8 +16,8 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     {
         RunContinuationsAsynchronously = false,
     };
-    // 0 idle, 1 armed (queued for the reactor), 2 with the kernel - which may read the slab until the
-    // send's final completion, so only that completion may end a flush in state 2 (#221, #244).
+    // 0 idle, 1 armed (whole, and queued for the reactor), 2 with the kernel - which may read the slab until
+    // the send's final completion, so only that completion may end a flush in state 2 (#221, #244).
     private int _flushArmed;
     private int _flushInProgress;
 
@@ -170,7 +170,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     // the connection is allowed to have outstanding. False when nothing was staged - the flush is
     // over before it started, and the listener slot was never touched. <paramref name="listener"/>
     // is the adapter parking on the flush, or this connection for FlushAsync's awaiter;
-    // <paramref name="gen"/> is the generation the flush was queued under.
+    // <paramref name="gen"/> is the life the flush belongs to, which its awaiter's token carries.
     private bool ArmFlush(IFlushListener listener, out int gen)
     {
         int target = WriteTail;
@@ -188,11 +188,15 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
 
         // Before arming: once armed, a close on the reactor can complete the flush, and a Reset after it
         // would lose that. So the listener readies its value task here, past the guard and with
-        // something to send, and the slot the disarming path reads is set next; the arm publishes both.
+        // something to send, and the slot the disarming path reads is set next; the arm publishes both,
+        // with what is to be sent.
         listener.OnParking();
         _flushListener = listener;
         Volatile.Write(ref FlushArmedMs, _reactor.NowMs);   // the send clock; before the arm, so the sweep sees both
-        if (Interlocked.CompareExchange(ref _flushArmed, 1, 0) != 0)
+
+        // Refused where main refused it, before what the kernel may still be sending of the last one is touched: its length
+        // and its iovec, which the writes below are for. The guard keeps this from happening; the arm below checks again.
+        if (Volatile.Read(ref _flushArmed) != 0)
         {
             throw new InvalidOperationException("FlushAsync already armed.");
         }
@@ -203,14 +207,25 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         _flushVectored = _inOverflow;
         if (_flushVectored)
         {
-            BuildIovec();
+            BuildIovecOrLetGo();
         }
 
-        // The generation lets the reactor drop a flush whose connection closed (or
-        // whose slot was reused) before the queue drained.
         gen = Volatile.Read(ref _generation);
 
-        _reactor.EnqueueFlush(Slot, gen);
+        // Armed last, once the flush is whole: whoever finds it armed may take it - the reactor its entry reaches, one its
+        // connection has just come to (Reactor.Adopt), or one that an entry read half-way through an arrival reaches,
+        // which can name another connection of the reactor left, in the same slot under the same tag number - or end it,
+        // as a close does. Where to queue it is read only after the arm, never hoisted above it: a reactor the connection
+        // arrives on then either is where the entry goes, or finds the flush armed (MovePickupTests' litmus, and "move
+        // flush: whoever takes an armed flush finds it whole").
+        if (Interlocked.CompareExchange(ref _flushArmed, 1, 0) != 0)
+        {
+            throw new InvalidOperationException("FlushAsync already armed.");
+        }
+
+        // The tag's generation lets the reactor drop a flush whose connection closed (or
+        // whose slot was reused) before the queue drained.
+        _reactor.EnqueueFlush(Slot, TagGen);
 
         // Race recovery: if close raced in after the entry guard, self-complete so we
         // don't hang on a send the reactor will never make.
@@ -220,6 +235,22 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         }
 
         return true;
+    }
+
+    // Its one allocation can throw, and with nothing armed yet no clock or close would end a flush left half-way: the guard
+    // goes, as for a flush that never began, and the caller hears of it.
+    private void BuildIovecOrLetGo()
+    {
+        try
+        {
+            BuildIovec();
+        }
+        catch
+        {
+            _flushListener = null;
+            Volatile.Write(ref _flushInProgress, 0);
+            throw;
+        }
     }
 
     // The reactor takes a queued flush to the kernel. Fails if it was released first.
