@@ -58,15 +58,18 @@
 // At startup, on the reactor thread.
 reactor.OnStart = r =&gt; PgPool.Start(r, options);
 
-// In the handler: rent → query → return, in one call.
-var pool   = reactor.GetService&lt;PgPool&gt;();
-var result = await pool.QueryAsync("SELECT 42");
+// In the handler: rent → query → return, in one call. Current is the pool of the reactor
+// this thread runs, one thread-static read (Reactor.Current.GetService&lt;PgPool&gt;() finds it too).
+// Off a reactor's thread - after an await that resumed on the thread pool, say - there is none:
+// get back first (await new ReactorSwitch(conn.RingHost)).
+var result = await PgPool.Current.QueryAsync("SELECT 42");
 
 // result.Value: "42" · result.Rows: 1 · result.CommandTag: "SELECT 1"</code></pre>
 
     <p>With <code>TcpOptions.Rebalance</code> the handler's connection can change reactors at a read,
-    so the pool is taken from <code>Reactor.Current</code> after it, not once for the connection's life
-    (<a href="architecture.html#rebalance">connections that change reactors</a>).</p>
+    so the pool is taken with <code>PgPool.Current</code> after it, not once for the connection's life
+    (<a href="architecture.html#rebalance">connections that change reactors</a>). Off a reactor's thread
+    there is none: get back to the connection's first (<code>await new ReactorSwitch(conn.RingHost)</code>).</p>
 
     <p>One <code>PgConnection</code> is one ordered conversation, and commands <em>pipeline</em>
     onto it - many in flight at once, answered in order. <code>QueryAsync</code> picks the next
@@ -89,7 +92,7 @@ var result = await pool.QueryAsync("SELECT 42");
     </table>
 <pre><code class="language-csharp">try
 {
-    var result = await pool.QueryAsync(sql);
+    var result = await PgPool.Current.QueryAsync(sql);
 }
 catch (PgException e) when (e.SqlState == "42P01")
 {
