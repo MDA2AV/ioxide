@@ -98,13 +98,15 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =>
     {
-        PgPool pg = PgPool.Current;
-
         try
         {
             while (true)
             {
                 RecvSnapshot snapshot = await conn.ReadAsync();
+
+                // Taken after every read, not once for the connection: the reactor this runs on now, which with
+                // TcpOptions.Rebalance can be another one than before the read.
+                PgPool pg = PgPool.Current;
 
                 // Drain the recv, pulling the request target out on the way past. The buffers must
                 // go back to the ring, so read what you need before returning them.

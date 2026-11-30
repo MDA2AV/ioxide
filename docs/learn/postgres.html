@@ -59,7 +59,9 @@
 reactor.OnStart = r =&gt; PgPool.Start(r, options);
 
 // In the handler: rent → query → return, in one call. Current is the pool of the reactor
-// this thread runs, one thread-static read (reactor.GetService&lt;PgPool&gt;() finds it too).
+// this thread runs, one thread-static read (Reactor.Current.GetService&lt;PgPool&gt;() finds it too).
+// Off a reactor's thread - after an await that resumed on the thread pool, say - there is none:
+// get back first (await new ReactorSwitch(conn.RingHost)).
 var result = await PgPool.Current.QueryAsync("SELECT 42");
 
 // result.Value: "42" · result.Rows: 1 · result.CommandTag: "SELECT 1"</code></pre>
@@ -85,7 +87,7 @@ var result = await PgPool.Current.QueryAsync("SELECT 42");
     </table>
 <pre><code class="language-csharp">try
 {
-    var result = await pool.QueryAsync(sql);
+    var result = await PgPool.Current.QueryAsync(sql);
 }
 catch (PgException e) when (e.SqlState == "42P01")
 {

@@ -52,6 +52,10 @@ public sealed class PgPool : IDisposable
     /// Open <see cref="PgOptions.PoolSize"/> connections and register the pool as a service; on the reactor's thread it
     /// is <see cref="Current"/> from then on.
     /// </summary>
+    /// <remarks>
+    /// Called from the reactor's <c>OnStart</c>, on its thread, as what it registers there (a service, a ticker, a
+    /// stopper) is. On another thread only before the reactor runs: the pool becomes <see cref="Current"/> once it does.
+    /// </remarks>
     public static PgPool Start(Reactor reactor, PgOptions options)
     {
         var pool = new PgPool(reactor, options);
