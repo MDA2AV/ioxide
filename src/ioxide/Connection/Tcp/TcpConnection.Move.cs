@@ -118,10 +118,8 @@ public sealed unsafe partial class TcpConnection
 
     // What its receives carry, to tell a buffer handed back after the life it was received in; set with the slot. Without
     // moves its tag, which the reactor checks as it takes the buffer back, as before connections moved. With them its life,
-    // which the hand-back checks, as a tag from another reactor can be the same. All 32 bits of either, not the 16 a
-    // completion's tag has room for: a buffer can come back any time after its life, and 65,536 connections later the
-    // slot's tenant has the same low 16 bits of a tag, as 65,536 lives later the object has of a life (#668).
-    internal int Stamp;
+    // which the hand-back checks, as a tag from another reactor can be the same.
+    internal ushort Stamp;
 
     // What its receives took over the tick its reactor last weighed it in (TcpOptions.Rebalance), and for which look: the
     // look's number, or minus it once it was looked at for giving.

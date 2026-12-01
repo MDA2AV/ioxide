@@ -136,7 +136,7 @@ internal static class ConnectionMoveTests
             Assert.True(!conn.Movable, "a connection without Rebalance can move");
             Receive(conn, 7);
             Assert.True(conn.TryGetItem(Snapshot(conn), out SpscRecvRing.Item item), "nothing was received");
-            Assert.Equal(conn.TagGen, item.Gen);
+            Assert.Equal((ushort)conn.TagGen, item.Gen);
             conn.ReturnBuffer(in item);
             conn.ReturnBuffers([item.AsMemoryManager()]);
             Assert.Equal(0L, conn.Returned);
@@ -156,7 +156,7 @@ internal static class ConnectionMoveTests
             Assert.True(conn.Movable, "a fleet's connection can't move");
             Receive(conn, 3);
             Assert.True(conn.TryGetItem(Snapshot(conn), out SpscRecvRing.Item item), "nothing was received");
-            Assert.Equal(conn.Generation, item.Gen);
+            Assert.Equal((ushort)conn.Generation, item.Gen);
             conn.ReturnBuffer(in item);
             Assert.Equal(1L, conn.Returned);
 
@@ -165,7 +165,7 @@ internal static class ConnectionMoveTests
             Track(b, conn);
             conn.ArriveOn(b);
             Assert.True(conn.TagGen != conn.Generation, "its tag is its life's number");
-            Assert.True(conn.Movable && conn.Stamp == conn.Generation, "where it arrived it carries something other than its life");
+            Assert.True(conn.Movable && conn.Stamp == (ushort)conn.Generation, "where it arrived it carries something other than its life");
         });
 
         runner.Test("move: a slice that continues the last one received grows it, with Rebalance and without", () =>
@@ -201,7 +201,6 @@ internal static class ConnectionMoveTests
                 var conn = new TcpConnection(reactor, -1, 64, 8);
                 conn.Clear();   // its second life: its number is not its tag's
                 conn.InitRefs();
-                TcpGenerationOf(reactor) = ushort.MaxValue;   // a tag past 16 bits, which goes back whole (#668)
                 Track(reactor, conn);
                 conn.IncrementalMode = incremental;   // as its ring's setup leaves it
                 Assert.True(conn.TagGen != conn.Generation, "its tag is its life's number");
@@ -216,9 +215,10 @@ internal static class ConnectionMoveTests
                 {
                     if (incremental)
                     {
-                        Assert.True(ReturnQIncOf(reactor)!.TryDequeue(out Reactor.IncrementalReturn back), $"buffer {bid} was not handed back (ring per connection)");
-                        Assert.True(back.Slot == conn.Slot && back.TagGen == conn.TagGen && back.Bid == bid,
-                            $"buffer {bid} came back as {back.Bid}, of slot {back.Slot} under tag {back.TagGen}, not {conn.Slot} and {conn.TagGen}");
+                        Assert.True(ReturnQIncOf(reactor)!.TryDequeue(out ulong packed), $"buffer {bid} was not handed back (ring per connection)");
+                        UnpackReturn(null, packed, out int slot, out ushort gen, out ushort got);
+                        Assert.True(slot == conn.Slot && gen == (ushort)conn.TagGen && got == bid,
+                            $"buffer {bid} came back as {got}, of slot {slot} under tag {gen}, not {conn.Slot} and {conn.TagGen}");
                     }
                     else
                     {
@@ -354,7 +354,7 @@ internal static class ConnectionMoveTests
     private static Reactor NeverRunning(int id) => new(id, new ServerConfig { ReactorCount = 2, Tcp = new TcpOptions(), Udp = null });
 
     private static unsafe void Deliver(TcpConnection conn, ushort bid)
-        => Assert.True(RecvOf(conn).TryEnqueue(new SpscRecvRing.Item { Ptr = null, Bid = bid, Len = 0, HasBuffer = true, Gen = conn.Generation }), "the queue is full");
+        => Assert.True(RecvOf(conn).TryEnqueue(new SpscRecvRing.Item { Ptr = null, Bid = bid, Len = 0, HasBuffer = true, Gen = (ushort)conn.Generation }), "the queue is full");
 
     private static RecvSnapshot Snapshot(TcpConnection conn)
     {
@@ -385,10 +385,10 @@ internal static class ConnectionMoveTests
     private static extern ref Mpsc<ushort> ReturnQOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_returnQInc")]
-    private static extern ref Mpsc<Reactor.IncrementalReturn>? ReturnQIncOf(Reactor reactor);
+    private static extern ref Mpsc<ulong>? ReturnQIncOf(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_tcpGeneration")]
-    private static extern ref int TcpGenerationOf(Reactor reactor);
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "UnpackReturn")]
+    private static extern void UnpackReturn(Reactor? type, ulong packed, out int slot, out ushort gen, out ushort bid);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Untrack")]
     private static extern void Untrack(Reactor reactor, TcpConnection conn);

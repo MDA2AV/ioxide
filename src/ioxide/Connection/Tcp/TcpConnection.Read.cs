@@ -240,6 +240,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     }
 
     /// <summary>Return every buffer obtained from <see cref="GetSnapshotMemories"/> to its ring.</summary>
+    /// <remarks>Before the handler ends, as <see cref="ReturnBuffer"/> says.</remarks>
     public void ReturnBuffers(UnmanagedMemoryManager[] memories)
     {
         if (Movable)

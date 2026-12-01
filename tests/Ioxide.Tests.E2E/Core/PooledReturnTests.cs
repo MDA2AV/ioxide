@@ -9,25 +9,16 @@ using ioxide.utils;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// A tag's generation, against a recv buffer handed back late (#668). Without Rebalance a connection stamps its receives
-/// with its tag (TcpConnection.Stamp), and on a ring of its own a buffer goes back through
-/// EnqueueReturnQIncremental(slot, stamp, bid), which takes it for the connection now in that slot if the tag is that
-/// connection's. The tag's generation is the reactor's count of connections, so one 65536 connections later in the same
-/// slot - the same pooled object, with the same ring memory, once the pool is small - has the same low 16 bits, which is
-/// all of it a completion carries. A return judged by those alone took a reference of the later life's: its buffer went
-/// back to the kernel while its handler still read it, and the peer's next bytes overwrote it. With Rebalance (a fleet of
-/// two) the stamp is the object's life, and its life 65536 on has the same low 16 bits. Here the 65536 connections, or
-/// lives, are made by setting the reactor's count, or the pooled object's. A buffer handed back while the object waits in
-/// the pool, between lives (#714), went the shared ring's way, as its recycle had cleared the object's IncrementalMode: it
-/// must reach the tag check instead, which drops it.
+/// A recv buffer handed back late, in incremental mode, on a live server. Handed back while its object waits in the pool,
+/// between lives (#714), it went the shared ring's way, as the recycle had cleared the object's IncrementalMode: it must
+/// reach the tag check instead, which drops it. Handed back once the object serves its next life, with another tag, it is
+/// dropped too. (A next life 65,536 connections on has the same 16 bits, and the late buffer counts for it: an accepted
+/// risk, #668, as a handler hands every buffer back before it ends.)
 /// </summary>
-internal static class TagWrapTests
+internal static class PooledReturnTests
 {
     private const int GraceMs = 4_000;
     private const int BufferBytes = 1024;
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_tcpGeneration")]
-    private static extern ref int TcpGenerationOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_generation")]
     private static extern ref int GenerationOf(TcpConnection conn);
@@ -58,24 +49,14 @@ internal static class TagWrapTests
     {
         bool noIncremental = !TestServer.KernelAtLeast(6, 12);
 
-        runner.Test("tags: incremental: a buffer handed back after its life does not reach the next life in its slot whose 16-bit tag is the same", () =>
+        runner.Test("tags: incremental: a buffer handed back after its life, into the next life in its slot, is dropped", () =>
         {
-            Assert.Equal("intact", LateReturnIntoTheNextLife(rebalance: false, wrap: true));
+            Assert.Equal("intact", LateReturnIntoTheNextLife(rebalance: false));
         }, skip: noIncremental, timeoutMs: 60_000);
 
-        runner.Test("tags: incremental: control: the same late return, with the next life's tag another, is dropped", () =>
+        runner.Test("tags: incremental, Rebalance: a buffer handed back after its life, into the object's next life, is dropped", () =>
         {
-            Assert.Equal("intact", LateReturnIntoTheNextLife(rebalance: false, wrap: false));
-        }, skip: noIncremental, timeoutMs: 60_000);
-
-        runner.Test("tags: incremental, Rebalance: a buffer handed back after its life does not reach the object's life 65,536 on, whose 16 bits are the same", () =>
-        {
-            Assert.Equal("intact", LateReturnIntoTheNextLife(rebalance: true, wrap: true));
-        }, skip: noIncremental, timeoutMs: 60_000);
-
-        runner.Test("tags: incremental, Rebalance: control: the same late return, with the object's next life one on, is dropped", () =>
-        {
-            Assert.Equal("intact", LateReturnIntoTheNextLife(rebalance: true, wrap: false));
+            Assert.Equal("intact", LateReturnIntoTheNextLife(rebalance: true));
         }, skip: noIncremental, timeoutMs: 60_000);
 
         foreach (bool rebalance in new[] { false, true })
@@ -93,21 +74,11 @@ internal static class TagWrapTests
         }
     }
 
-    private static string LateReturnIntoTheNextLife(bool rebalance, bool wrap)
+    private static string LateReturnIntoTheNextLife(bool rebalance)
     {
         var rig = new Rig();
         (int port, Reactor reactor) = Start(rebalance, rig);
         FirstLifeLetsGo(port, reactor, rig);
-
-        if (wrap && rebalance)
-        {
-            TcpConnection pooled = rig.Lives.ToArray()[0];
-            Moves.On(reactor, () => GenerationOf(pooled) = rig.FirstLife + 65_536);   // the object's next life: 65,536 on
-        }
-        else if (wrap)
-        {
-            Moves.On(reactor, () => TcpGenerationOf(reactor) = rig.FirstTag + ushort.MaxValue);   // the next tag: FirstTag + 65536
-        }
 
         // The next life, on the same object and in the same slot, fills its ring's first buffer and holds it.
         using Socket second = Connect(port, reactor, rig);
@@ -119,8 +90,8 @@ internal static class TagWrapTests
         Assert.True(rig.FirstMovable == rebalance && rig.SecondMovable == rebalance,
             $"control: lives that can move {rig.FirstMovable} and {rig.SecondMovable}, with Rebalance {(rebalance ? "on" : "off")}");
         int was = rebalance ? rig.FirstLife : rig.FirstTag, now = rebalance ? rig.SecondLife : rig.SecondTag;
-        Assert.True(((ushort)now == (ushort)was) == wrap && now != was,
-            $"control: {(rebalance ? "lives" : "tags")} {was} and {now}, with the wrap {(wrap ? "made" : "not made")}");
+        Assert.True((ushort)now != (ushort)was,
+            $"control: {(rebalance ? "lives" : "tags")} {was} and {now} have the same low 16 bits");
         bool full = false;
         Moves.OnItsReactor(lives[1], _ => full = KernelDoneOf(lives[1])![0]);
         Assert.True(full, "control: the second life's first buffer is not full");

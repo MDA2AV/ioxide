@@ -203,7 +203,7 @@ public sealed unsafe partial class Reactor
             conn.PrepareMove();   // first: a connection that can move has its side object
         }
         conn.Movable = movable;
-        conn.Stamp = conn.Movable ? conn.Generation : conn.TagGen;
+        conn.Stamp = (ushort)(conn.Movable ? conn.Generation : conn.TagGen);
         _slots[slot] = conn;
     }
 
