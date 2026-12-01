@@ -107,7 +107,6 @@ for (int i = 0; i < threads.Length; i++)
         finally
         {
             ssl?.Dispose();
-            conn.DecRef();
         }
     };
 

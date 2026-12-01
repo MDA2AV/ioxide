@@ -91,29 +91,22 @@ for (int i = 0; i < threads.Length; i++)
     // handler written against the shared ring runs unmodified here.
     reactor.TcpHandle = async (r, conn) =>
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        conn.ReturnBuffer(in item);
-                    }
+                    conn.ReturnBuffer(in item);
                 }
-
-                conn.Write(response);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            conn.Write(response);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 

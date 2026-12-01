@@ -73,38 +73,31 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =>
     {
-        try
+        // Taking the body reader is the whole point: the handler runs at the headers and the body
+        // follows through it. A handler without one would find the body whole in request.Body.
+        await new Http2Connection(conn, http2).RunAsync(async (_, body) =>
         {
-            // Taking the body reader is the whole point: the handler runs at the headers and the body
-            // follows through it. A handler without one would find the body whole in request.Body.
-            await new Http2Connection(conn, http2).RunAsync(async (_, body) =>
+            long total = 0;
+            while (true)
             {
-                long total = 0;
-                while (true)
+                // Empty means end of body. What the reads return is handed back to the peer
+                // as credit, a quarter of the window at a time, which is what lets more
+                // arrive - and the memory a chunk points at is recycled by the NEXT read,
+                // so anything worth keeping has to be copied out here.
+                ReadOnlyMemory<byte> chunk = await body.ReadAsync();
+                if (chunk.IsEmpty)
                 {
-                    // Empty means end of body. What the reads return is handed back to the peer
-                    // as credit, a quarter of the window at a time, which is what lets more
-                    // arrive - and the memory a chunk points at is recycled by the NEXT read,
-                    // so anything worth keeping has to be copied out here.
-                    ReadOnlyMemory<byte> chunk = await body.ReadAsync();
-                    if (chunk.IsEmpty)
-                    {
-                        break;
-                    }
-                    total += chunk.Length;
+                    break;
                 }
+                total += chunk.Length;
+            }
 
-                return new Http2Response
-                {
-                    Status = 200,
-                    Body = Encoding.ASCII.GetBytes($"{total} bytes\n"),
-                };
-            });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+            return new Http2Response
+            {
+                Status = 200,
+                Body = Encoding.ASCII.GetBytes($"{total} bytes\n"),
+            };
+        });
     };
 
     threads[i] = new Thread(reactor.Run) { Name = $"reactor-{i}" };

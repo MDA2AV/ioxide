@@ -67,36 +67,29 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =>
     {
-        try
+        await new Nghttp2Connection(conn).RunAsync(async (request, writer) =>
         {
-            await new Nghttp2Connection(conn).RunAsync(async (request, writer) =>
+            bool endless = request.Path.Span.SequenceEqual("/feed"u8);
+
+            // Headers first and once. No content-length: the length is not known yet, and for
+            // /feed never will be - END_STREAM is what marks the end instead.
+            var response = new Nghttp2Response { Status = 200 };
+            response.Headers.Add("content-type"u8.ToArray(),
+                endless ? "text/event-stream"u8.ToArray() : "text/plain"u8.ToArray());
+            writer.WriteHeaders(response);
+
+            for (int n = 0; endless || n < chunkCount; n++)
             {
-                bool endless = request.Path.Span.SequenceEqual("/feed"u8);
-
-                // Headers first and once. No content-length: the length is not known yet, and for
-                // /feed never will be - END_STREAM is what marks the end instead.
-                var response = new Nghttp2Response { Status = 200 };
-                response.Headers.Add("content-type"u8.ToArray(),
-                    endless ? "text/event-stream"u8.ToArray() : "text/plain"u8.ToArray());
-                writer.WriteHeaders(response);
-
-                for (int n = 0; endless || n < chunkCount; n++)
+                chunk.CopyTo(writer.GetSpan(chunk.Length));
+                writer.Advance(chunk.Length);
+                // IsCompleted: the peer is gone. Nothing written from here reaches anyone, and every flush
+                // returns at once - a loop that ignored it would never give this reactor back.
+                if ((await writer.FlushAsync()).IsCompleted)
                 {
-                    chunk.CopyTo(writer.GetSpan(chunk.Length));
-                    writer.Advance(chunk.Length);
-                    // IsCompleted: the peer is gone. Nothing written from here reaches anyone, and every flush
-                    // returns at once - a loop that ignored it would never give this reactor back.
-                    if ((await writer.FlushAsync()).IsCompleted)
-                    {
-                        return;
-                    }
+                    return;
                 }
-            });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+            }
+        });
     };
 
     threads[i] = new Thread(reactor.Run) { Name = $"reactor-{i}" };

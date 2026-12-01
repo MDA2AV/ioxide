@@ -85,62 +85,55 @@ for (int id = 0; id < threads.Length; id++)
     {
         Gateway gateway = r.GetService<Gateway>();
 
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            // Drain the recv, pulling the request target out on the way past. The buffers must
+            // go back to the ring, so read what you need before returning them.
+            string? target = null;
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                // Drain the recv, pulling the request target out on the way past. The buffers must
-                // go back to the ring, so read what you need before returning them.
-                string? target = null;
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        target ??= RequestTarget(item.AsSpan());
-                        conn.ReturnBuffer(in item);
-                    }
+                    target ??= RequestTarget(item.AsSpan());
+                    conn.ReturnBuffer(in item);
                 }
-
-                if (target is null)
-                {
-                    conn.Write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"u8);
-                }
-                else if (gateway.Match(target) is not Route route)
-                {
-                    conn.Write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"u8);
-                }
-                else
-                {
-                    try
-                    {
-                        // The same call as with one origin - only the pool it goes to changes.
-                        using HttpClientResponse response = await route.Pool.GetAsync(target);
-
-                        conn.Write(Encoding.ASCII.GetBytes(
-                            $"HTTP/1.1 {response.Status} OK\r\nx-origin: {route.Origin.Name}\r\n"
-                          + $"Content-Length: {response.Body.Length}\r\n\r\n"));
-                        conn.Write(response.Body.Span);   // bytes straight through, no decode
-                    }
-                    catch (Exception e)
-                    {
-                        // An origin that is down fails only its own routes; the other pools carry on.
-                        byte[] message = Encoding.ASCII.GetBytes($"{route.Origin.Name}: {e.Message}");
-                        conn.Write(Encoding.ASCII.GetBytes(
-                            $"HTTP/1.1 502 Bad Gateway\r\nContent-Length: {message.Length}\r\n\r\n"));
-                        conn.Write(message);
-                    }
-                }
-
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            if (target is null)
+            {
+                conn.Write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"u8);
+            }
+            else if (gateway.Match(target) is not Route route)
+            {
+                conn.Write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"u8);
+            }
+            else
+            {
+                try
+                {
+                    // The same call as with one origin - only the pool it goes to changes.
+                    using HttpClientResponse response = await route.Pool.GetAsync(target);
+
+                    conn.Write(Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 {response.Status} OK\r\nx-origin: {route.Origin.Name}\r\n"
+                      + $"Content-Length: {response.Body.Length}\r\n\r\n"));
+                    conn.Write(response.Body.Span);   // bytes straight through, no decode
+                }
+                catch (Exception e)
+                {
+                    // An origin that is down fails only its own routes; the other pools carry on.
+                    byte[] message = Encoding.ASCII.GetBytes($"{route.Origin.Name}: {e.Message}");
+                    conn.Write(Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 502 Bad Gateway\r\nContent-Length: {message.Length}\r\n\r\n"));
+                    conn.Write(message);
+                }
+            }
+
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 

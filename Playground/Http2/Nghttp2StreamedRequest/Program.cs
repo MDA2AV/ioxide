@@ -65,38 +65,31 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =>
     {
-        try
+        // Taking the body reader is the whole point: the handler runs at the headers and the body
+        // follows through it. A handler without one would find the body whole in request.Body.
+        await new Nghttp2Connection(conn).RunAsync(async (_, body) =>
         {
-            // Taking the body reader is the whole point: the handler runs at the headers and the body
-            // follows through it. A handler without one would find the body whole in request.Body.
-            await new Nghttp2Connection(conn).RunAsync(async (_, body) =>
+            long total = 0;
+            while (true)
             {
-                long total = 0;
-                while (true)
+                // Empty means end of body. Each read hands back the peer's credit for the
+                // chunk it returns, which is what lets the next one arrive - and the
+                // memory it points at is recycled by the NEXT read, so anything worth
+                // keeping has to be copied out here.
+                ReadOnlyMemory<byte> chunk = await body.ReadAsync();
+                if (chunk.IsEmpty)
                 {
-                    // Empty means end of body. Each read hands back the peer's credit for the
-                    // chunk it returns, which is what lets the next one arrive - and the
-                    // memory it points at is recycled by the NEXT read, so anything worth
-                    // keeping has to be copied out here.
-                    ReadOnlyMemory<byte> chunk = await body.ReadAsync();
-                    if (chunk.IsEmpty)
-                    {
-                        break;
-                    }
-                    total += chunk.Length;
+                    break;
                 }
+                total += chunk.Length;
+            }
 
-                return new Nghttp2Response
-                {
-                    Status = 200,
-                    Body = Encoding.ASCII.GetBytes($"{total} bytes\n"),
-                };
-            });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+            return new Nghttp2Response
+            {
+                Status = 200,
+                Body = Encoding.ASCII.GetBytes($"{total} bytes\n"),
+            };
+        });
     };
 
     threads[i] = new Thread(reactor.Run) { Name = $"reactor-{i}" };

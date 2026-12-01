@@ -150,9 +150,10 @@
 
     <h2>Connection lifetime</h2>
     <p>A connection has exactly two owners: the reactor (recv side) and the handler. The refcount
-    starts at 2 on accept; each owner releases once - the reactor on EOF/error, the handler via
-    <code>conn.DecRef()</code> on exit (exactly once, in a <code>finally</code>). Whoever reaches
-    zero hands the connection to the reactor for recycling: cancel the multishot recv, return
+    starts at 2 on accept; each owner releases once - the reactor on EOF/error, and the handler's ref
+    when the handler's task ends, returned or thrown, released by the reactor on its own thread (a
+    handler that ended on another thread has it posted there). A handler never releases it itself.
+    Whoever reaches zero hands the connection to the reactor for recycling: cancel the multishot recv, return
     leftover buffers, close the fd, give back the slot, bump the generation (invalidating stale
     awaiters and queued work), reset state, and push to the pool (capped by <code>PoolMax</code>; beyond it, native
     memory is freed). Pooled connections keep their slab and buffer-ring allocations across

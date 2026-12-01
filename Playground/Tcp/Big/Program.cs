@@ -80,31 +80,24 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =>
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        conn.ReturnBuffer(in item);
-                    }
+                    conn.ReturnBuffer(in item);
                 }
-
-                // With ZC on, this await is the buffer-release notification, not just the
-                // submit - which is exactly why the next Write may safely reuse the slab.
-                conn.Write(response);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            // With ZC on, this await is the buffer-release notification, not just the
+            // submit - which is exactly why the next Write may safely reuse the slab.
+            conn.Write(response);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
