@@ -4316,8 +4316,8 @@ var tlsOptions = new TlsOptions
 
     // NOT the default - TLS is BoringSSL both ways unless you ask for this. It is what lets the
     // handler below write PLAINTEXT to the connection: the kernel turns it into records on send.
-    // Remove this line and every connection is BoringSSL&#x27;s, where conn.Write is refused rather than
-    // put cleartext on the wire - which is why the handler asks the session first.
+    // Remove this line and every connection is BoringSSL&#x27;s, where conn.Write would put cleartext on
+    // the wire - which is why the handler asks the session first.
     KernelTx        = true,
 
     // Full kTLS: the kernel decrypts inbound too. Experimental - about one first connection in
@@ -4480,7 +4480,7 @@ sealed class Carry
         _len -= count;
     }
 }</code></pre>
-    <p class="ex-foot"><b>Opt-in - and FULL kTLS</b>: both directions in the kernel, set right on the options. Kernel RX is experimental, so <code>Tls/KtlsTx</code> in the repo is this server minus the <code>KernelRx</code> line - the half you would deploy today. The KernelTx line is what makes the <code>conn.Write</code> below legal: it puts PLAINTEXT into the slab and the kernel turns it into records. Without it the same call would be <b>cleartext on the wire</b>, so the connection refuses it, and so it does on a connection the kernel was not granted - a client whose FIN came in with its Finished keeps BoringSSL - which is why the call asks the session first, and every other sample goes through <code>TlsSession.Write</code> - correct in either mode. Compare <label for="tab-tlsossl" class="ex-jump">openssl &middot; raw</label>.</p>
+    <p class="ex-foot"><b>Opt-in - and FULL kTLS</b>: both directions in the kernel, set right on the options. Kernel RX is experimental, so <code>Tls/KtlsTx</code> in the repo is this server minus the <code>KernelRx</code> line - the half you would deploy today. The KernelTx line is what makes the <code>conn.Write</code> below legal: it puts PLAINTEXT into the slab and the kernel turns it into records. Without it the same call would be <b>cleartext on the wire</b>, and so it would on a connection the kernel was not granted - a client whose FIN came in with its Finished keeps BoringSSL - which is why the call asks the session first, and every other sample goes through <code>TlsSession.Write</code> - correct in either mode. Compare <label for="tab-tlsossl" class="ex-jump">openssl &middot; raw</label>.</p>
   </div>
 
   <div class="pane pane-tlspipe">
@@ -4703,8 +4703,8 @@ var tlsOptions = new TlsOptions
 
     // NOT the default - TLS is BoringSSL both ways unless you ask for this. It is what lets the
     // handler below write PLAINTEXT to the connection: the kernel turns it into records on send.
-    // Remove this line and every connection is BoringSSL&#x27;s, where conn.Write is refused rather than
-    // put cleartext on the wire - which is why the handler asks the session first.
+    // Remove this line and every connection is BoringSSL&#x27;s, where conn.Write would put cleartext on
+    // the wire - which is why the handler asks the session first.
     KernelTx        = true,
 
     KernelRx        = false,                               // kTLS receive (experimental; requires KernelTx)
@@ -8127,7 +8127,7 @@ for (int i = 0; i &lt; threads.Length; i++)
                 // The whole point: with transmit in the kernel the slab carries PLAINTEXT and the
                 // kernel makes the records, so ReadFileAsync may still read the file straight into
                 // it. With this false, BoringSSL encrypts and the slab must hold ciphertext - which
-                // is why the slab path is refused above. Receive is BoringSSL either way. True asks
+                // is why the slab path goes by the session. Receive is BoringSSL either way. True asks
                 // for the kernel; each session&#x27;s KernelTx says whether that connection got it.
                 KernelTx = ktls,
             });
@@ -8324,7 +8324,7 @@ static unsafe void WriteNative(TcpConnection conn, TlsSession? tls, nint data, i
 // Every response byte goes through here. TlsSession.Write is correct under BOTH backends - it
 // writes plaintext to the slab when the kernel encrypts, and encrypts into the slab when BoringSSL
 // does - so no call site has to know which one is in play. A bare conn.Write would be right only
-// for cleartext and kTLS, and is refused where BoringSSL encrypts, as it would be cleartext there.
+// for cleartext and kTLS, and would be cleartext where BoringSSL encrypts.
 static void Emit(TcpConnection conn, TlsSession? tls, ReadOnlySpan&lt;byte&gt; bytes)
 {
     if (tls is null) conn.Write(bytes);

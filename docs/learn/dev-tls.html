@@ -135,9 +135,9 @@ private static void KeylogCallback(nint ssl, nint line)
     flushed, <code>Ktls.Attach</code> puts the TLS ULP on the socket - unless the socket has left
     ESTABLISHED, which the kernel refuses: a client whose FIN came in with its Finished keeps
     BoringSSL both ways, and a handler that answers in the turn that brought the request is ahead of
-    the FIN's completion. That connection's own writes are refused from there, as on any connection
-    BoringSSL encrypts (<code>TcpConnection.RefuseHandlerWrites</code>), and zero-copy sends are off,
-    since the refused attach took them from the socket. Then
+    the FIN's completion. Zero-copy sends are off on that connection, since the refused attach took
+    them from the socket, and a handler that writes to the connection itself has to go by
+    <code>TlsSession.KernelTx</code>, not the option. Then
     <code>Ktls.EnableTx</code> programs the TX keys into the socket and
     <code>conn.SendOpFlags = 0</code> clears <code>MSG_WAITALL</code> (kTLS rejects it; the
     reactor's partial-send loop preserves correctness). From the next write on the kernel produces
@@ -160,10 +160,6 @@ if (kernel)
     Ktls.EnableTx(conn.ClientFd, secret);
     conn.SendOpFlags = 0;                // clear MSG_WAITALL - kTLS rejects it (EOPNOTSUPP)
     session.MarkTxEnabled();
-}
-else
-{
-    conn.RefuseHandlerWrites();          // BoringSSL makes the records: plaintext to the connection would go out as it is
 }</code></pre>
 
     <h2>TlsSession &middot; <span class="dim">TlsSession.cs</span></h2>

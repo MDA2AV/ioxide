@@ -224,7 +224,7 @@ public sealed class TlsOptions
     /// <see cref="TlsSession.Write"/> is correct either way and is what samples use. A handler that
     /// writes to the connection itself (<c>connection.Write</c>, <c>GetSpan</c>, <c>ReadFileAsync</c>)
     /// has to go by the session, not by this option: on a connection BoringSSL encrypts, those calls
-    /// throw rather than put CLEARTEXT on the wire.
+    /// put CLEARTEXT on the wire. A <see cref="TlsConnectionDualPipe"/> goes by the session itself.
     /// </summary>
     public bool KernelTx { get; init; }
 }

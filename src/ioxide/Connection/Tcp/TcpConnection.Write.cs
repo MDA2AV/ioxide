@@ -39,7 +39,7 @@ public sealed unsafe partial class TcpConnection : IBufferWriter<byte>
     {
         if (Volatile.Read(ref _flushInProgress) != 0)
         {
-            ThrowWriteRefused();
+            throw new InvalidOperationException("Cannot write while flush is in progress.");
         }
 
         int need = sizeHint < 1 ? 1 : sizeHint;
@@ -64,7 +64,7 @@ public sealed unsafe partial class TcpConnection : IBufferWriter<byte>
     {
         if (Volatile.Read(ref _flushInProgress) != 0)
         {
-            ThrowWriteRefused();
+            throw new InvalidOperationException("Cannot write while flush is in progress.");
         }
 
         return EnsureWritable(sizeHint < 1 ? 1 : sizeHint);
@@ -74,7 +74,7 @@ public sealed unsafe partial class TcpConnection : IBufferWriter<byte>
     {
         if (Volatile.Read(ref _flushInProgress) != 0)
         {
-            ThrowWriteRefused();
+            throw new InvalidOperationException("Cannot write while flush is in progress.");
         }
 
         // Never past what GetSpan or GetMemory handed out - the rest of the segment or slab - or the next flush
@@ -100,65 +100,11 @@ public sealed unsafe partial class TcpConnection : IBufferWriter<byte>
 
 #endregion
 
-    /// <summary>
-    /// <see cref="GetSpan"/> for a TLS session's records. Refused while a flush is in progress, as every write is, but
-    /// not by <see cref="RefuseHandlerWrites"/>: that stands against plaintext, and these records are what keeps the
-    /// wire encrypted.
-    /// </summary>
-    internal Span<byte> GetSpanForRecords(int sizeHint)
-    {
-        if (Volatile.Read(ref _flushInProgress) == FlushBusy)
-        {
-            ThrowWriteRefused();
-        }
-
-        return EnsureWritable(sizeHint < 1 ? 1 : sizeHint);
-    }
-
-    /// <summary>
-    /// <see cref="Advance"/> for a TLS session's records, on <see cref="GetSpanForRecords"/>'s terms. Advance's commit
-    /// written out again rather than shared, so the public entry compiles as it did.
-    /// </summary>
-    internal void AdvanceRecords(int count)
-    {
-        if (Volatile.Read(ref _flushInProgress) == FlushBusy)
-        {
-            ThrowWriteRefused();
-        }
-
-        if (_inOverflow)
-        {
-            ref OvSeg seg = ref _ov![_ovCount - 1];
-            if ((uint)count > (uint)(seg.Cap - seg.Used))
-            {
-                throw new ArgumentOutOfRangeException(nameof(count), count, $"Only {seg.Cap - seg.Used} bytes were handed out.");
-            }
-            seg.Used += count;
-        }
-        else
-        {
-            if ((uint)count > (uint)(_writeSlabSize - WriteTail))
-            {
-                throw new ArgumentOutOfRangeException(nameof(count), count, $"Only {_writeSlabSize - WriteTail} bytes were handed out.");
-            }
-            WriteTail += count;
-        }
-    }
-
-    // Which of the two the one check refused. Not marked NoInlining: the JIT then sees that it never returns, and
-    // keeps its call off the write path, as it did the throw this replaced.
-    private void ThrowWriteRefused() => throw new InvalidOperationException(
-        Volatile.Read(ref _flushInProgress) == HandlerWritesRefused
-            ? "A TLS session that BoringSSL encrypts owns this connection, so a write to the connection itself would go "
-              + "out as cleartext: write through the session (TlsSession.Write, or a TlsConnectionDualPipe). Plaintext "
-              + "goes to the connection only where TlsSession.KernelTx is true."
-            : "Cannot write while flush is in progress.");
-
     public void Write(ReadOnlySpan<byte> source)
     {
         if (Volatile.Read(ref _flushInProgress) != 0)
         {
-            ThrowWriteRefused();
+            throw new InvalidOperationException("Cannot write while flush is in progress.");
         }
 
         // Grow mode: one contiguous copy into the (possibly grown) slab.

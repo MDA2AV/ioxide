@@ -143,7 +143,7 @@ for (int i = 0; i < threads.Length; i++)
                 // The whole point: with transmit in the kernel the slab carries PLAINTEXT and the
                 // kernel makes the records, so ReadFileAsync may still read the file straight into
                 // it. With this false, BoringSSL encrypts and the slab must hold ciphertext - which
-                // is why the slab path is refused above. Receive is BoringSSL either way. True asks
+                // is why the slab path goes by the session. Receive is BoringSSL either way. True asks
                 // for the kernel; each session's KernelTx says whether that connection got it.
                 KernelTx = ktls,
             });
@@ -340,7 +340,7 @@ static unsafe void WriteNative(TcpConnection conn, TlsSession? tls, nint data, i
 // Every response byte goes through here. TlsSession.Write is correct under BOTH backends - it
 // writes plaintext to the slab when the kernel encrypts, and encrypts into the slab when BoringSSL
 // does - so no call site has to know which one is in play. A bare conn.Write would be right only
-// for cleartext and kTLS, and is refused where BoringSSL encrypts, as it would be cleartext there.
+// for cleartext and kTLS, and would be cleartext where BoringSSL encrypts.
 static void Emit(TcpConnection conn, TlsSession? tls, ReadOnlySpan<byte> bytes)
 {
     if (tls is null) conn.Write(bytes);

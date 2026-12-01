@@ -19,15 +19,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     // 0 idle, 1 armed (whole, and queued for the reactor), 2 with the kernel - which may read the slab until
     // the send's final completion, so only that completion may end a flush in state 2 (#221, #244).
     private int _flushArmed;
-
-    // FlushBusy while a flush is in progress, and otherwise what _flushIdle holds: 0, or HandlerWritesRefused once a
-    // TLS session that BoringSSL encrypts owns this connection's bytes (RefuseHandlerWrites). Every handler-facing write
-    // refuses anything but 0 with the one check it makes anyway, so the refusal costs the write path nothing.
     private int _flushInProgress;
-    private int _flushIdle;
-
-    private const int FlushBusy = 1;
-    private const int HandlerWritesRefused = 2;
 
     // Who the armed flush signals: the adapter parked on it, or this connection for FlushAsync's awaiter.
     // Written past the in-progress guard and before the arm, taken by whoever disarms before it lets go
@@ -59,27 +51,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     /// and the send one does once it has armed (<see cref="FlushArmed"/>). Read rather than
     /// <see cref="FlushArmedMs"/> being non-zero, so the stamp never has to double as a flag.
     /// </summary>
-    internal bool FlushOutstanding => Volatile.Read(ref _flushInProgress) == FlushBusy;
-
-    /// <summary>
-    /// From now until the connection is recycled, refuse the handler's own writes: <see cref="Write"/>,
-    /// <see cref="GetSpan"/>, <see cref="GetMemory"/>, <see cref="Advance"/>, <see cref="ReadFileAsync"/>, and so
-    /// <see cref="TcpConnectionPipeWriter"/> and <see cref="TcpConnectionStream"/> too. A TLS session that BoringSSL
-    /// encrypts owns this connection's bytes, and plaintext written past it would go on the wire as cleartext. The
-    /// session's records go in through <see cref="GetSpanForRecords"/> and <see cref="AdvanceRecords"/>.
-    /// </summary>
-    /// <remarks>
-    /// Called with no flush in progress, as the handshake awaited its last one. A flush still in progress would hand
-    /// back the refusal when it ends; until then it refuses writes itself.
-    /// </remarks>
-    internal void RefuseHandlerWrites()
-    {
-        Volatile.Write(ref _flushIdle, HandlerWritesRefused);
-        Interlocked.CompareExchange(ref _flushInProgress, HandlerWritesRefused, 0);
-    }
-
-    // The guard back to what this life rests at, once a flush is over: 0, or the refusal. Still one store.
-    private void EndFlushGuard() => Volatile.Write(ref _flushInProgress, Volatile.Read(ref _flushIdle));
+    internal bool FlushOutstanding => Volatile.Read(ref _flushInProgress) != 0;
 
     public ValueTask FlushAsync()
     {
@@ -99,7 +71,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         // OnCompleted instead - deeper, and on the reactor thread. An application that flushes
         // twice concurrently has a bug in its own write serialization, and hearing about it here
         // is the point.
-        if (Interlocked.Exchange(ref _flushInProgress, FlushBusy) == FlushBusy)
+        if (Interlocked.Exchange(ref _flushInProgress, 1) == 1)
         {
             throw new InvalidOperationException("FlushAsync already in progress.");
         }
@@ -138,7 +110,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
             return default;
         }
 
-        if (Interlocked.Exchange(ref _flushInProgress, FlushBusy) == FlushBusy)
+        if (Interlocked.Exchange(ref _flushInProgress, 1) == 1)
         {
             return default;
         }
@@ -164,7 +136,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
             return true;
         }
 
-        if (Interlocked.Exchange(ref _flushInProgress, FlushBusy) == FlushBusy)
+        if (Interlocked.Exchange(ref _flushInProgress, 1) == 1)
         {
             throw new InvalidOperationException("FlushAsync already in progress.");
         }
@@ -208,7 +180,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         }
         if (target == 0)
         {
-            EndFlushGuard();
+            Volatile.Write(ref _flushInProgress, 0);
             gen = 0;
 
             return false;
@@ -276,7 +248,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         catch
         {
             _flushListener = null;
-            EndFlushGuard();
+            Volatile.Write(ref _flushInProgress, 0);
             throw;
         }
     }
@@ -301,7 +273,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     {
         IFlushListener listener = _flushListener!;   // set before every arm
         _flushListener = null;
-        EndFlushGuard();
+        Volatile.Write(ref _flushInProgress, 0);
         listener.OnFlushDone();
     }
 
@@ -333,7 +305,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         }
         else
         {
-            EndFlushGuard();
+            Volatile.Write(ref _flushInProgress, 0);
         }
     }
 

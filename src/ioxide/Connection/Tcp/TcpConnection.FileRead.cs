@@ -37,9 +37,9 @@ public sealed unsafe partial class TcpConnection
     /// header + body in one flush. Like every write, refused while a flush is in flight.
     ///
     /// <b>Cleartext only.</b> The bytes go on the wire as read, so this is for a plain connection, or a TLS
-    /// connection whose records the kernel makes (<c>TlsSession.KernelTx</c>). Where BoringSSL encrypts, the
-    /// wire carries ciphertext, so this is refused: read into a buffer and write through the session
-    /// (<c>TlsSession.Write</c>).
+    /// connection whose records the kernel makes (<c>TlsSession.KernelTx</c>, not the option). Where BoringSSL
+    /// encrypts, the file would go out in the clear: read into a buffer and write through the session
+    /// (<c>TlsSession.Write</c>, or a <c>TlsConnectionDualPipe</c>).
     /// </summary>
     /// <returns>
     /// The bytes read; 0 at end of file; or a negative errno - the read's own, or -EPIPE (-32) once the
@@ -47,9 +47,7 @@ public sealed unsafe partial class TcpConnection
     /// of 0 or less stops for both; one that has to tell a client that left from a file that ended early
     /// looks for -EPIPE.
     /// </returns>
-    /// <exception cref="InvalidOperationException">
-    /// A flush is in flight, or another file read is, or a TLS session that BoringSSL encrypts owns the connection.
-    /// </exception>
+    /// <exception cref="InvalidOperationException">A flush is in flight, or another file read is.</exception>
     /// <exception cref="ObjectDisposedException">The reactor is stopping.</exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// <paramref name="len"/> is negative, or so large that the write position plus <paramref name="len"/>
@@ -68,11 +66,10 @@ public sealed unsafe partial class TcpConnection
         }
 
         // A send may still be reading the slab and the segments: growing the slab frees the one it reads,
-        // and its completion clears both, taking anything committed meanwhile with it. The same check refuses
-        // a connection whose TLS BoringSSL encrypts, where the file would go out in the clear.
+        // and its completion clears both, taking anything committed meanwhile with it.
         if (Volatile.Read(ref _flushInProgress) != 0)
         {
-            ThrowWriteRefused();
+            throw new InvalidOperationException("Cannot write while flush is in progress.");
         }
 
         // Before anything is sized: making room for this read can grow the slab, which frees the buffer the
@@ -127,7 +124,7 @@ public sealed unsafe partial class TcpConnection
         {
             Advance(n);
         }
-        else if (Volatile.Read(ref _flushInProgress) != FlushBusy)
+        else if (Volatile.Read(ref _flushInProgress) == 0)
         {
             ReturnEmptySpill();   // a flush in flight may be sending the chain, so that is left as it is
         }

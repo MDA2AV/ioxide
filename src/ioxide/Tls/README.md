@@ -37,8 +37,8 @@ the first.
   encrypts into the connection's write slab; inbound records decrypt through
   `TlsSession.Decrypt`. No kernel module, TLS 1.2 and 1.3, any ciphersuite, session resumption
   available (each reactor issues its own ticket keys, so a ticket resumes on the reactor that
-  minted it). The connection's own writes (`Write`, `GetSpan`, `ReadFileAsync`) throw on such a
-  connection rather than put plaintext on the wire.
+  minted it). The connection's own writes (`Write`, `GetSpan`, `ReadFileAsync`) would put
+  plaintext on the wire there: write through the session or a `TlsConnectionDualPipe`.
 - **`KernelTx = true`** hands transmit to the kernel (kTLS TX): the negotiated keys are
   programmed into the socket and the reactor's ordinary io_uring sends carry plaintext the
   kernel turns into records. `TlsSession.Write` stays correct - it writes plaintext straight to

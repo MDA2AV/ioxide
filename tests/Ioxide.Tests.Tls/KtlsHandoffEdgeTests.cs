@@ -144,49 +144,8 @@ internal static class KtlsHandoffEdgeTests
             }, skip: tx && !ktls);
         }
 
-        // Fail closed. On a connection BoringSSL encrypts - the default, and a kTLS connection the kernel was not
-        // granted - every write a handler can make to the connection itself is refused, so a handler written for kernel
-        // TX that took the option for the outcome throws instead of putting plaintext on the wire. The session's own
-        // writes still go out. Checked on the bytes the client received, not on what its SslStream makes of them.
-        (string Name, bool Tx, bool Rx, bool Fin)[] refusing =
-        [
-            ("BoringSSL", false, false, false),
-            ("kTLS TX, peer's FIN in at the handshake's end", true, false, true),
-            ("kTLS TX and RX, peer's FIN in at the handshake's end", true, true, true),
-        ];
-        foreach ((string mode, bool tx, bool rx, bool fin) in refusing)
-        {
-            runner.Test($"tls write ({mode}): the handler's own writes to the connection are refused, and none of them reaches the wire", () =>
-            {
-                var log = new ServerLog();
-                string file = WriteFileBody();
-                try
-                {
-                    int port = StartRawWrites(log, tx, rx, file);
-
-                    (List<string> lines, byte[] raw) = ExchangeRecorded(port, "plain?", fin);
-
-                    string? attempts = log.WaitFor("attempts");
-                    Assert.True(attempts is not null, $"the handler never made its attempts: {string.Join(" | ", log.Real)}");
-                    Assert.True(attempts == $"attempts refused: {Attempts}",
-                        $"a write to the connection itself was taken on a connection BoringSSL encrypts: {attempts}");
-                    string? afterFlush = log.WaitFor("after a flush");
-                    Assert.True(afterFlush == "after a flush refused: Write GetSpan",
-                        $"after a flush, a write to the connection itself was taken: {afterFlush ?? log.ToString()}");
-                    Assert.True(!Contains(raw, MarkerText) && !Contains(raw, FileBodyText),
-                        $"plaintext the handler wrote is on the wire, in the {raw.Length} bytes the client received");
-                    Assert.True(lines.SequenceEqual(["ack:plain?"]),
-                        $"the session's own answer is not all that arrived: [{string.Join(" | ", lines)}] ({log})");
-                }
-                finally
-                {
-                    File.Delete(file);
-                }
-            }, skip: tx && !ktls);
-        }
-
-        // The control: where the kernel encrypts, the same writes are the fast path. They are taken, and reach the client
-        // encrypted and in order, ahead of the session's answer.
+        // Where the kernel encrypts, the handler's own writes to the connection are the fast path. They are taken, and
+        // reach the client encrypted and in order, ahead of the session's answer.
         runner.Test("tls write (kTLS TX): where the kernel encrypts, the handler's own writes are taken and go out encrypted", () =>
         {
             var log = new ServerLog();

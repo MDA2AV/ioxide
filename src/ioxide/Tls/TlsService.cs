@@ -1557,12 +1557,6 @@ public sealed class TlsService
                 {
                     conn.UseZc = false;
                 }
-
-                // Every record on this connection is BoringSSL's to make, so plaintext the handler writes
-                // to the connection itself would go out as it is. Refused from here: a handler that took
-                // TlsOptions.KernelTx for the outcome fails instead of leaking, and the session's own
-                // records go in past the refusal.
-                conn.RefuseHandlerWrites();
             }
 
             // RX is opt-in and per connection, and goes to the kernel only at the boundary found above.
