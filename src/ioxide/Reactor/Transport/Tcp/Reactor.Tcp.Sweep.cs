@@ -28,7 +28,8 @@ public sealed unsafe partial class Reactor
     internal long NowMs = Native.MonotonicMs;
 
     // Connections whose write shutdown waits for a flush (TcpConnection.ShutdownWrite), (gen << 32) | slot.
-    // Added by any thread; nearly always empty, as a handler that awaits its last flush never defers one.
+    // Added on the reactor thread by ShutdownWrite and by Adopt; nearly always empty, as a handler that awaits its
+    // last flush never defers one.
     private readonly ConcurrentQueue<ulong> _deferredWriteShutdowns = new();
 
     internal void DeferWriteShutdown(int slot, int gen)

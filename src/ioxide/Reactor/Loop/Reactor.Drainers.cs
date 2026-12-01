@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using ioxide.utils;
 using static ioxide.Native;
@@ -9,10 +8,6 @@ public sealed unsafe partial class Reactor
 {
     private readonly Mpsc<ushort> _returnQ = new(1 << 14);
     private readonly Mpsc<ulong>  _flushQ  = new(1 << 12);   // (gen << 32) | slot
-
-    // Recycle must run on the reactor (buf_ring + pool are reactor-owned). TcpConnection is a
-    // ref type, so this queue is a ConcurrentQueue rather than the unmanaged Mpsc<T>.
-    private readonly ConcurrentQueue<TcpConnection> _recycleQ = new();
 
 #region Wake
 
@@ -134,7 +129,9 @@ public sealed unsafe partial class Reactor
 
 #region Recycle
 
-    // Called by TcpConnection.ReleaseRef at refcount 0.
+    // Called by TcpConnection.ReleaseRef at refcount 0. Recycle must run on the reactor (buf_ring + pool are
+    // reactor-owned), and both releases are made there: the reactor's by its completions, the sweep and the
+    // moves, the handler's by the handler's runner. One made on another thread anyway is posted.
     internal void EnqueueRecycle(TcpConnection conn)
     {
         if (Environment.CurrentManagedThreadId == _reactorThreadId)
@@ -142,16 +139,7 @@ public sealed unsafe partial class Reactor
             Recycle(conn);
             return;
         }
-        _recycleQ.Enqueue(conn);
-        Wake();
-    }
-
-    private void DrainRecycleQ()
-    {
-        while (_recycleQ.TryDequeue(out TcpConnection? conn))
-        {
-            Recycle(conn);
-        }
+        ScheduleOnReactor(c => Recycle((TcpConnection)c!), conn);
     }
 
     private void Recycle(TcpConnection conn)

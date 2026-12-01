@@ -100,6 +100,62 @@ internal static class HandlerRefTests
                 $"what the handler posted before it ended ran after its release (refs {refs}, not 2)");
         });
 
+        // As ioxide.Kestrel's listener does when it disposes a context it could not hand over: the pipe posts its teardown
+        // (MarkClosed, and ShutdownWrite over TLS) to the reactor, and the listener returns on the reactor thread. With the
+        // peer's close in the same batch, a release made inline recycled the connection before the posts ran, and the
+        // MarkClosed closed the pooled object, which the next client accepted into it then started with.
+        runner.Test("handler ref: what a handler posts to its reactor just before it ends there runs on its own connection, not the next one", () =>
+        {
+            using var aEnded = new SemaphoreSlim(0);
+            (int port, Reactor reactor) = Start(async conn =>
+            {
+                RecvSnapshot snapshot = await conn.ReadAsync();
+                int first = FirstByte(conn, snapshot);
+                if (first == 'A')
+                {
+                    conn.Reactor.ScheduleOnReactor(static c => ((TcpConnection)c!).MarkClosed(), conn);
+                    aEnded.Release();
+                    return;   // on the reactor thread, the MarkClosed still queued
+                }
+
+                while (true)
+                {
+                    if (first == 'B')
+                    {
+                        conn.Write("ok"u8);
+                        await conn.FlushAsync();
+                    }
+                    if (snapshot.IsClosed)
+                    {
+                        return;
+                    }
+                    snapshot = await conn.ReadAsync();
+                    first = FirstByte(conn, snapshot);
+                }
+            });
+
+            for (int round = 0; round < 10; round++)
+            {
+                using (Socket a = Connect(port))
+                {
+                    Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(reactor) == 1, GraceMs), $"round {round}: A was never accepted");
+                    using (Moves.Hold(reactor))
+                    {
+                        // Into one batch: A's last bytes, then its close.
+                        a.Send("A"u8);
+                        a.Shutdown(SocketShutdown.Send);
+                        Thread.Sleep(20);
+                    }
+                    Assert.True(aEnded.Wait(GraceMs), $"round {round}: A's handler never ended");
+                    Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(reactor) == 0, GraceMs), $"round {round}: A was never recycled");
+                }
+
+                using Socket b = Connect(port);   // into A's pooled object, past the pass that ran A's post
+                b.Send("B"u8);
+                Answered(b, $"round {round}: B, accepted into A's object,");
+            }
+        });
+
         runner.Test("handler ref: DecRef does nothing: a handler that calls it twice, then answers, is let go of when it returns", () =>
         {
             var refsAfter = new ConcurrentQueue<int>();

@@ -315,7 +315,7 @@ internal static class AffinityTests
 
         runner.Test("affinity: handoffs from another thread share one eventfd write until the loop's next pass", () =>
         {
-            // Only posts shared a wake: a buffer return, a flush, a recycle or a client op handed over
+            // Only posts shared a wake: a buffer return, a flush, a recycle (a post now) or a client op handed over
             // from another thread wrote the eventfd each, a syscall apiece for a handler that hops
             // threads. On a reactor that never runs, whose wake is an eventfd of the test's own, so the
             // counter it reads back is the number of writes.

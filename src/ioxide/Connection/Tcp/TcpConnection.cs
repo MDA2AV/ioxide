@@ -33,8 +33,8 @@ public sealed unsafe partial class TcpConnection
     /// <remarks>
     /// The slot is claimed rather than read so the reclaim runs at most once. That alone does not
     /// make a double return impossible - the holder still walks its own chain on <c>Complete</c> -
-    /// what rules it out is the refcount protocol: recycle runs at refcount zero, so a conforming
-    /// handler has finished with the connection before this is reached.
+    /// what rules it out is the refcount protocol: recycle runs at refcount zero, which is only once
+    /// the handler's task has ended, so a conforming handler has finished with the connection.
     /// </remarks>
     internal void ReleaseHeldRecvBuffers()
         => Interlocked.Exchange(ref BufferHolder, null)?.ReleaseHeldBuffers();
@@ -163,7 +163,8 @@ public sealed unsafe partial class TcpConnection
     internal void ReleaseReactorRef() => ReleaseRef();
 
     // The reactor tore the connection down, so the handler's release shuts nothing down. Called before
-    // MarkClosed: the handler it wakes lets go inline, while the reactor's ref is still held.
+    // MarkClosed: the handler it wakes may end inline and be released there, while the reactor's ref is
+    // still held.
     internal void SuppressWriteShutdown() => Volatile.Write(ref _writeShutdown, 1);
 
     private void ReleaseRef()

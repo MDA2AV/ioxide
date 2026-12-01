@@ -157,7 +157,8 @@ internal sealed class IoxideConnectionListener : IConnectionListener
 
         if (!_accepted.Writer.TryWrite(ctx))
         {
-            // Listener is shutting down: nobody will dequeue this. Released when this returns (see below).
+            // Listener is shutting down: nobody will dequeue this. Released when this returns, behind the
+            // MarkClosed and ShutdownWrite the dispose posts.
             await ctx.DisposeAsync().ConfigureAwait(false);
             return;
         }

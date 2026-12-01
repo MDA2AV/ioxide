@@ -24,15 +24,25 @@ public sealed partial class Reactor
         }
     }
 
-    // On the connection's reactor thread. A handler that ended on another thread had its last await resume
-    // there: the release is posted to the reactor serving the connection, behind what the handler posted to
-    // it before it ended (a pipe's MarkClosed, say). Made from this thread instead, it could recycle the
-    // connection first, and what was posted would reach the connection's next life.
+    // On the connection's reactor thread, behind whatever waits in its post queue. A handler that ended
+    // there with nothing waiting is released at once. Otherwise - its last await resumed on another thread,
+    // or it left posts for its connection, as a pipe's MarkClosed or ShutdownWrite - the release is posted
+    // to the reactor serving the connection, behind them. Made first, it could recycle the connection, and
+    // what was posted would reach its next life, or shut down a descriptor number a new socket has taken.
     private static void ReleaseHandlerRef(TcpConnection conn)
     {
-        if (conn.Reactor.OnReactorThread)
+        Reactor reactor = conn.Reactor;
+        if (reactor.OnReactorThread && reactor._postQ.IsEmpty)
         {
-            conn.ReleaseHandlerRef();
+            // As a posted release's throw would be (DrainPostQ): a half-done recycle is the reactor's to report.
+            try
+            {
+                conn.ReleaseHandlerRef();
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine($"[r{reactor._id}] releasing a connection threw: {e}");
+            }
         }
         else
         {
