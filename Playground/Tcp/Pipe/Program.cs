@@ -75,7 +75,7 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         var reader = new TcpConnectionPipeReader(conn);
         var writer = new TcpConnectionPipeWriter(conn);

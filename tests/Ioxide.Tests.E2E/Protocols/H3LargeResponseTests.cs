@@ -25,11 +25,11 @@ internal static class H3LargeResponseTests
 
     private static readonly string[] Stacks = ["ioxide.http3", "ioxide.http3 async", "nghttp3"];
 
-    private static Func<Reactor, QuicConnection, Task> ServeBuffered(string stack, byte[] body) => stack switch
+    private static Func<QuicConnection, Task> ServeBuffered(string stack, byte[] body) => stack switch
     {
-        "ioxide.http3" => (_, conn) => new Http3Connection(conn).RunAsync(_ => new Http3Response { Body = body }),
-        "ioxide.http3 async" => (_, conn) => new Http3Connection(conn).RunAsync((_, _) => ValueTask.FromResult(new Http3Response { Body = body })),
-        _ => (_, conn) => new Nghttp3Connection(conn).RunAsync(_ => new Nghttp3Response { Body = body }),
+        "ioxide.http3" => conn => new Http3Connection(conn).RunAsync(_ => new Http3Response { Body = body }),
+        "ioxide.http3 async" => conn => new Http3Connection(conn).RunAsync((_, _) => ValueTask.FromResult(new Http3Response { Body = body })),
+        _ => conn => new Nghttp3Connection(conn).RunAsync(_ => new Nghttp3Response { Body = body }),
     };
 
     public static void Register(Runner runner)
@@ -72,7 +72,7 @@ internal static class H3LargeResponseTests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Http3Connection(conn).RunAsync(
+                quicHandle: static conn => new Http3Connection(conn).RunAsync(
                     static async (_, writer) =>
                     {
                         writer.WriteHeaders(new Http3Response { Status = 200 });

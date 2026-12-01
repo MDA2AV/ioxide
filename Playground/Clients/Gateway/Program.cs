@@ -81,9 +81,9 @@ for (int id = 0; id < threads.Length; id++)
     reactor.OnStart = r => r.AddService(new Gateway(
         [.. origins.Select(origin => new Route(origin, HttpClientPool.Start(r, origin.Options)))]));
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
-        Gateway gateway = r.GetService<Gateway>();
+        Gateway gateway = conn.Reactor.GetService<Gateway>();
 
         try
         {

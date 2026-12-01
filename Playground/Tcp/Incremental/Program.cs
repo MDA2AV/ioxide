@@ -89,7 +89,7 @@ for (int i = 0; i < threads.Length; i++)
 
     // Identical to Tcp.Raw on purpose: the read surface doesn't change with the mode, so a
     // handler written against the shared ring runs unmodified here.
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         try
         {

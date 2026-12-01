@@ -389,7 +389,7 @@ internal static class QuicTimerTests
 
             Exception? connectFailure = null;
             TestServer.StartQuicClientHost(
-                tcpHandle: (_, _) => Task.CompletedTask,
+                tcpHandle: _ => Task.CompletedTask,
                 onStart: reactor =>
                 {
                     try
@@ -524,7 +524,7 @@ internal static class QuicTimerTests
 
     // --- handler -----------------------------------------------------------------------------
 
-    private static async Task EchoHandler(Reactor reactor, QuicConnection conn)
+    private static async Task EchoHandler(QuicConnection conn)
     {
         try
         {
@@ -553,9 +553,10 @@ internal static class QuicTimerTests
 
     // Echoes each finished request after a ring wait - answering from a RingTimer completion, not
     // from the handling of a datagram.
-    private static Func<Reactor, QuicConnection, Task> RingDelayedEchoHandler(int delayMs, TaskCompletionSource answered)
-        => async (reactor, conn) =>
+    private static Func<QuicConnection, Task> RingDelayedEchoHandler(int delayMs, TaskCompletionSource answered)
+        => async conn =>
         {
+            Reactor reactor = conn.Reactor;
             var timer = new RingTimer(reactor);
             var requests = new Dictionary<long, List<byte>>();
             try

@@ -12,7 +12,7 @@ namespace Ioxide.Tests;
 /// </summary>
 internal static class H3ChaosTests
 {
-    private static int Start(QuicEngine engine, Func<Reactor, QuicConnection, Task> handle)
+    private static int Start(QuicEngine engine, Func<QuicConnection, Task> handle)
         => TestServer.StartDatagram(onDatagram: null, quicFactory: engine.CreateFactory(), quicHandle: handle).UdpPort;
 
     public static void Register(Runner runner)
@@ -21,7 +21,7 @@ internal static class H3ChaosTests
         {
             (string certPath, string keyPath) = TestCert.Ensure();
             var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8, alpn: ["h3"]));
-            int udpPort = Start(engine, static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+            int udpPort = Start(engine, static conn => new Nghttp3Connection(conn).RunAsync(
                 static req => Nghttp3Response.Text($"len {req.Path.Length}")));
 
             using var client = new H3TestClient("127.0.0.1", udpPort);
@@ -38,7 +38,7 @@ internal static class H3ChaosTests
         {
             (string certPath, string keyPath) = TestCert.Ensure();
             var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8, alpn: ["h3"]));
-            int udpPort = Start(engine, static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+            int udpPort = Start(engine, static conn => new Nghttp3Connection(conn).RunAsync(
                 static _ => Nghttp3Response.Text("ok")));
 
             using var client = new H3TestClient("127.0.0.1", udpPort);
@@ -64,7 +64,7 @@ internal static class H3ChaosTests
 
             // Streaming handler: drains the body, crediting the window mid-flight, so a body larger
             // than the 256 KB stream window completes rather than deadlocking.
-            int udpPort = Start(engine, static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+            int udpPort = Start(engine, static conn => new Nghttp3Connection(conn).RunAsync(
                 static async (_, body) =>
                 {
                     long total = 0;
@@ -96,7 +96,7 @@ internal static class H3ChaosTests
         {
             (string certPath, string keyPath) = TestCert.Ensure();
             var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8, alpn: ["h3"]));
-            int udpPort = Start(engine, static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+            int udpPort = Start(engine, static conn => new Nghttp3Connection(conn).RunAsync(
                 static req => Nghttp3Response.Text($"got {req.Body.Length}")));
 
             using var client = new H3TestClient("127.0.0.1", udpPort);

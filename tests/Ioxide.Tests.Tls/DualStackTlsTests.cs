@@ -45,7 +45,7 @@ internal static class DualStackTlsTests
         var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = kernelTx, KernelRx = kernelRx };
         var backends = new ConcurrentQueue<string>();
 
-        int port = TestServer.StartConfigured((r, conn) => Pipes(r, conn, backends), new ServerConfig
+        int port = TestServer.StartConfigured(conn => Pipes(conn.Reactor, conn, backends), new ServerConfig
         {
             Tcp = new TcpOptions { Address = IPAddress.IPv6Any },
         }, r => TlsService.Start(r, options)).Port;

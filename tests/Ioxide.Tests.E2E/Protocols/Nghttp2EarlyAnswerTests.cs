@@ -112,7 +112,7 @@ internal static class Nghttp2EarlyAnswerTests
     }
 
     private static int Start(Func<Nghttp2Connection, Task> serve)
-        => TestServer.Start(async (_, conn) =>
+        => TestServer.Start(async conn =>
         {
             try
             {

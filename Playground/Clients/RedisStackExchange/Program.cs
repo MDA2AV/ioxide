@@ -108,9 +108,9 @@ for (int i = 0; i < threads.Length; i++)
         }
     };
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
-        IDatabase db = (await r.GetService<Task<ConnectionMultiplexer>>()).GetDatabase();
+        IDatabase db = (await conn.Reactor.GetService<Task<ConnectionMultiplexer>>()).GetDatabase();
 
         try
         {

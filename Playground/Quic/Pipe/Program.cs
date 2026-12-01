@@ -89,7 +89,7 @@ for (int id = 0; id < threads.Length; id++)
 {
     var reactor = new Reactor(id, config);
 
-    reactor.QuicHandle = async (r, conn) =>
+    reactor.QuicHandle = async conn =>
     {
         var pipe = new QuicConnectionDualPipe(conn);
 

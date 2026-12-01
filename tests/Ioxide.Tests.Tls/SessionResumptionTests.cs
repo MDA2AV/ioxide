@@ -109,7 +109,7 @@ internal static class SessionResumptionTests
             var options = new TlsOptions { CertificatePath = cert, KeyPath = key };
 
             int port = TestServer.StartSharded(reactors,
-                (_, r, conn) => Handlers.TlsIdentity(r, conn),
+                (_, r, conn) => Handlers.TlsIdentity(conn),
                 (_, r) => TlsService.Start(r, options));
 
             Handshake first = Connect(port, "resume-fleet.test", null, null);

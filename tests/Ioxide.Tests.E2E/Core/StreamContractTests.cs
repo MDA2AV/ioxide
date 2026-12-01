@@ -48,8 +48,9 @@ internal static class StreamContractTests
     {
         var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        int port = TestServer.StartConfigured(async (reactor, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
+            Reactor reactor = conn.Reactor;
             var stream = new TcpConnectionStream(conn);
             try
             {

@@ -11,7 +11,7 @@ public sealed partial class Reactor
         int gen = conn.Generation;
         try
         {
-            await TcpHandle(this, conn);
+            await TcpHandle(conn);
         }
         catch (Exception e)
         {

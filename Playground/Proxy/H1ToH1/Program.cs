@@ -131,15 +131,15 @@ for (int i = 0; i < threads.Length; i++)
         });
     };
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
-        HttpClientPool client = r.GetService<HttpClientPool>();
+        HttpClientPool client = conn.Reactor.GetService<HttpClientPool>();
         TlsSession? tls = null;
 
         try
         {
             // The handshake reads and writes through this same connection.
-            tls = await r.GetService<TlsService>().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);
 
             // A request can ride in with the handshake's final flight - answer it before parking
             // in ReadAsync, or the client waits on a response we never send.

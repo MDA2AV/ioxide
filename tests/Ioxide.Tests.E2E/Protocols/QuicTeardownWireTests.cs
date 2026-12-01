@@ -216,12 +216,13 @@ internal static class QuicTeardownWireTests
     private static QuicOptions SmallRetention(QuicOptions options)
         => options with { SendRetentionBytes = 256L << 10, SendRetentionCeilingBytes = 512L << 10 };
 
-    private static Func<Reactor, QuicConnection, Task> EchoThen(
+    private static Func<QuicConnection, Task> EchoThen(
         TaskCompletionSource<Reactor> accepted,
         TaskCompletionSource torndown,
         Action<QuicConnection, long>? afterFirstEcho)
-        => async (reactor, conn) =>
+        => async conn =>
         {
+            Reactor reactor = conn.Reactor;
             accepted.TrySetResult(reactor);
             try
             {

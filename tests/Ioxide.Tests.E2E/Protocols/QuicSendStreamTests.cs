@@ -31,7 +31,7 @@ internal static class QuicSendStreamTests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: (_, conn) => new Nghttp3Connection(conn).RunAsync(_ =>
+                quicHandle: conn => new Nghttp3Connection(conn).RunAsync(_ =>
                 {
                     // On the reactor's thread: what it allocated between these two requests.
                     int n = ++served;
@@ -75,7 +75,7 @@ internal static class QuicSendStreamTests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: (_, conn) => new Http3Connection(conn).RunAsync(async (request, writer) =>
+                quicHandle: conn => new Http3Connection(conn).RunAsync(async (request, writer) =>
                 {
                     bool after = request.Path.Span.SequenceEqual("/after"u8);
                     if (after)

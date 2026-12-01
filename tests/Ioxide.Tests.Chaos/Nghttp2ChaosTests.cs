@@ -15,7 +15,7 @@ namespace Ioxide.Tests;
 /// </summary>
 internal static class Nghttp2ChaosTests
 {
-    private static int StartH2c() => TestServer.Start(static async (_, conn) =>
+    private static int StartH2c() => TestServer.Start(static async conn =>
     {
         try
         {
@@ -29,7 +29,7 @@ internal static class Nghttp2ChaosTests
     });
 
     /// <summary>A server whose <c>/slow</c> handler parks for a second before answering.</summary>
-    private static int StartSlowH2c() => TestServer.Start(static async (_, conn) =>
+    private static int StartSlowH2c() => TestServer.Start(static async conn =>
     {
         try
         {
@@ -61,7 +61,7 @@ internal static class Nghttp2ChaosTests
 
     /// <summary>A server capped at <paramref name="cap"/> that records every request its handler sees.</summary>
     private static int StartCapped(ConcurrentQueue<(int Stream, int BodyBytes)> seen, bool streamed, int cap = Cap)
-        => TestServer.Start(async (_, conn) =>
+        => TestServer.Start(async conn =>
     {
         try
         {
@@ -334,7 +334,7 @@ internal static class Nghttp2ChaosTests
             // Counting frames catches both - a single 4096-byte DATA would pass a length check.
             const int Chunks = 4, ChunkBytes = 1024;
 
-            int port = TestServer.Start(static async (_, conn) =>
+            int port = TestServer.Start(static async conn =>
             {
                 try
                 {

@@ -49,7 +49,7 @@ internal static class HttpClientChunkedTests
         });
     }
 
-    private static async Task OriginHandler(Reactor reactor, TcpConnection connection)
+    private static async Task OriginHandler(TcpConnection connection)
     {
         try
         {

@@ -301,8 +301,9 @@ internal static class AlpnNegotiationTests
     /// park), with one difference: the response body is "alpn=&lt;negotiated&gt;", read off
     /// <see cref="TlsSession.NegotiatedAlpn"/> the way a real handler would branch on it.
     /// </summary>
-    private static async Task EchoAlpn(Reactor reactor, TcpConnection connection)
+    private static async Task EchoAlpn(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? session = null;
 
         try

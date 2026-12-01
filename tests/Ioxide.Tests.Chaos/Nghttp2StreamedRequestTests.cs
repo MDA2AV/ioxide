@@ -210,7 +210,7 @@ internal static class Nghttp2StreamedRequestTests
             // The handler takes a chunk, holds it across the teardown, then looks for its buffer in the
             // pool: a chunk is the handler's until its next read or its return, whatever the peer does.
             var verdict = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            int port = TestServer.Start(async (reactor, conn) =>
+            int port = TestServer.Start(async conn =>
             {
                 var torn = new TaskCompletionSource();
                 try
@@ -249,7 +249,7 @@ internal static class Nghttp2StreamedRequestTests
         runner.Test("nghttp2 streamed request: a handler parked on its body when the connection goes away reads that it was cut off", () =>
         {
             var verdict = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            int port = TestServer.Start(async (reactor, conn) =>
+            int port = TestServer.Start(async conn =>
             {
                 try
                 {
@@ -391,8 +391,9 @@ internal static class Nghttp2StreamedRequestTests
     /// streamed response, "/fail" sends its headers and fails once released.
     /// </summary>
     private static int Start(ConcurrentQueue<Seen> seen, bool streamedResponse, bool streamBodies = true,
-        int maxRequestBytes = 8 * 1024 * 1024) => TestServer.Start(async (reactor, conn) =>
+        int maxRequestBytes = 8 * 1024 * 1024) => TestServer.Start(async conn =>
     {
+        Reactor reactor = conn.Reactor;
         try
         {
             var connection = new Nghttp2Connection(conn, new Nghttp2Options { MaxRequestBytes = maxRequestBytes });

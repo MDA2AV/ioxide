@@ -232,8 +232,9 @@ internal static class OffReactorH2FixTests
         var calls = new Calls();
         var transport = new Transport(viaPool, fromReactorRead: startOffReactor);
 
-        int port = TestServer.Start(async (reactor, conn) =>
+        int port = TestServer.Start(async conn =>
         {
+            Reactor reactor = conn.Reactor;
             calls.Reactor = reactor;
             try
             {

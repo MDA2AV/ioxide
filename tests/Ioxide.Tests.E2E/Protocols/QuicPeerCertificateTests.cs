@@ -96,7 +96,7 @@ internal static class QuicPeerCertificateTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (_, conn) =>
+            quicHandle: conn =>
             {
                 var quic = (QuicEngineConnection)conn;
                 onAccept?.Invoke(quic);

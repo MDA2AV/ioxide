@@ -301,9 +301,10 @@ internal static class TlsPipeTests
     }
 
     // Reads to the end of the stream without consuming a byte, then reports what the reader held.
-    private static Func<Reactor, TcpConnection, Task> ExamineOnlyHandler(TaskCompletionSource<(long Bytes, int Segments)> held)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> ExamineOnlyHandler(TaskCompletionSource<(long Bytes, int Segments)> held)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -347,10 +348,11 @@ internal static class TlsPipeTests
         };
 
     // Reads one message, stops reading until the gate opens, then reads to the end and says how it ended.
-    private static Func<Reactor, TcpConnection, Task> OverflowHandler(
+    private static Func<TcpConnection, Task> OverflowHandler(
         TaskCompletionSource<TcpConnection> parked, TaskCompletionSource gate, TaskCompletionSource<string> outcome)
-        => async (reactor, connection) =>
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -401,9 +403,10 @@ internal static class TlsPipeTests
 
     // Same shape as PipeHandler, with an affinity observation on either side of the await that
     // matters: the one on the TLS pipe's reader.
-    private static Func<Reactor, TcpConnection, Task> AffinityHandler(ReactorAffinity affinity)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> AffinityHandler(ReactorAffinity affinity)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -443,10 +446,11 @@ internal static class TlsPipeTests
         };
 
     // Parks a read, cancels it 200 ms later from another thread, and reports what the read returned.
-    private static Func<Reactor, TcpConnection, Task> CancelledReadHandler(
+    private static Func<TcpConnection, Task> CancelledReadHandler(
         bool byToken, ReactorAffinity affinity, TaskCompletionSource<string> outcome)
-        => async (reactor, connection) =>
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -505,8 +509,9 @@ internal static class TlsPipeTests
     /// the pipe completes early - which is exactly how the first two versions of the split-record
     /// tests passed against a deliberately broken pump.
     /// </summary>
-    private static async Task WholeRequestHandler(Reactor reactor, TcpConnection connection)
+    private static async Task WholeRequestHandler(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? session = null;
         TlsConnectionDualPipe? pipe = null;
         try
@@ -562,9 +567,10 @@ internal static class TlsPipeTests
     /// a handler to do - and signals once <c>DisposeAsync</c> has RETURNED. A disposal that wedges
     /// never signals at all, which is what the test waits on.
     /// </summary>
-    private static Func<Reactor, TcpConnection, Task> HeadersOnlyHandler(TaskCompletionSource disposed)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> HeadersOnlyHandler(TaskCompletionSource disposed)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
 
@@ -626,10 +632,11 @@ internal static class TlsPipeTests
         };
 
     // Takes one message, then disposes the pipe with a read parked for the next, which the peer never sends.
-    private static Func<Reactor, TcpConnection, Task> DisposeUnderParkedReadHandler(
+    private static Func<TcpConnection, Task> DisposeUnderParkedReadHandler(
         TaskCompletionSource<(bool Parked, bool Ended, bool Closed)> report)
-        => async (reactor, connection) =>
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             Task<bool>? next = null;
@@ -738,10 +745,11 @@ internal static class TlsPipeTests
     /// Takes the head, answers 100 Continue, and reads nothing while the body lands. Reports how much
     /// of it had been decrypted by then, and how much it then read.
     /// </summary>
-    private static Func<Reactor, TcpConnection, Task> OnDemandHandler(
+    private static Func<TcpConnection, Task> OnDemandHandler(
         TaskCompletionSource<(long Held, long Body)> report, int bodyBytes)
-        => async (reactor, connection) =>
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -831,8 +839,9 @@ internal static class TlsPipeTests
 
     // Serves one request off the decrypted PipeReader and answers as plaintext through the pipe's
     // writer, which is where kTLS takes over.
-    private static async Task PipeHandler(Reactor reactor, TcpConnection connection)
+    private static async Task PipeHandler(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? session = null;
         TlsConnectionDualPipe? pipe = null;
         try
@@ -867,9 +876,10 @@ internal static class TlsPipeTests
     }
 
     // Reads until the pipe reports something, and publishes whether that was a fault or an EOF.
-    private static Func<Reactor, TcpConnection, Task> FaultReportingHandler(TaskCompletionSource<string> faulted)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> FaultReportingHandler(TaskCompletionSource<string> faulted)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try

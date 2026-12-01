@@ -40,7 +40,7 @@ internal static class H3BufferedFaultTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (_, conn) => streamed
+            quicHandle: conn => streamed
                 ? new Nghttp3Connection(conn).RunAsync((Nghttp3Request request, Nghttp3BodyReader _) => handler(request))
                 : new Nghttp3Connection(conn).RunAsync(handler));
 

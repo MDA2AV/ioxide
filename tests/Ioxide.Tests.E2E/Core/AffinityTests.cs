@@ -20,8 +20,9 @@ internal static class AffinityTests
     {
         runner.Test("affinity: a reactor thread knows its reactor and carries no SynchronizationContext", () =>
         {
-            int port = TestServer.Start(async (r, conn) =>
+            int port = TestServer.Start(async conn =>
             {
+                Reactor r = conn.Reactor;
                 try
                 {
                     await conn.ReadAsync();
@@ -90,8 +91,9 @@ internal static class AffinityTests
         runner.Test("affinity: ReactorSwitch on the reactor continues at once", () =>
         {
             // Completed when already there, so a call site needs no check of its own.
-            int port = TestServer.Start(async (r, conn) =>
+            int port = TestServer.Start(async conn =>
             {
+                Reactor r = conn.Reactor;
                 try
                 {
                     await conn.ReadAsync();
@@ -111,8 +113,9 @@ internal static class AffinityTests
 
         runner.Test("affinity: ReactorSwitch.Yield continues on the reactor, after the code running now", () =>
         {
-            int port = TestServer.Start(async (r, conn) =>
+            int port = TestServer.Start(async conn =>
             {
+                Reactor r = conn.Reactor;
                 try
                 {
                     await conn.ReadAsync();
@@ -137,8 +140,9 @@ internal static class AffinityTests
         {
             // DrainPostQ wraps each callback: an unguarded throw would unwind Run() and take the
             // whole reactor with it - the #92 failure class.
-            int port = TestServer.Start(async (r, conn) =>
+            int port = TestServer.Start(async conn =>
             {
+                Reactor r = conn.Reactor;
                 try
                 {
                     RecvSnapshot snapshot = await conn.ReadAsync();
@@ -528,8 +532,9 @@ internal static class AffinityTests
     // captured, so it stays true regardless of how the harness starts reactors.
     private static void AssertOnReactorAfter(Func<Reactor, Task> work)
     {
-        int port = TestServer.Start(async (r, conn) =>
+        int port = TestServer.Start(async conn =>
         {
+            Reactor r = conn.Reactor;
             try
             {
                 await conn.ReadAsync();

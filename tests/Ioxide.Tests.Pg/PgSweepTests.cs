@@ -24,8 +24,9 @@ internal static class PgSweepTests
         }, skip: !pgUp);
     }
 
-    private static async Task RequeryOnTimeout(Reactor r, TcpConnection conn)
+    private static async Task RequeryOnTimeout(TcpConnection conn)
     {
+        Reactor r = conn.Reactor;
         PgPool pool = r.GetService<PgPool>();
 
         try

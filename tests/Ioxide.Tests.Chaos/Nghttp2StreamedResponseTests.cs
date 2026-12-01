@@ -94,7 +94,7 @@ internal static class Nghttp2StreamedResponseTests
     }
 
     // "/feed" writes 16 KiB chunks until a flush says the peer is gone, or Budget runs out; "/" answers 1 KiB.
-    private static int Start(Feed feed) => TestServer.Start(async (_, conn) =>
+    private static int Start(Feed feed) => TestServer.Start(async conn =>
     {
         try
         {

@@ -69,7 +69,7 @@ internal static class IncrementalDryRingTests
     {
         var descriptor = new TaskCompletionSource<(int Fd, string? Link)>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        int port = TestServer.StartConfigured(async (_, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
             try
             {
@@ -111,8 +111,9 @@ internal static class IncrementalDryRingTests
         const int BufferBytes = 1024;
         var descriptor = new TaskCompletionSource<(int Fd, string? Link, int Held)>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        int port = TestServer.StartConfigured(async (reactor, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
+            Reactor reactor = conn.Reactor;
             try
             {
                 // Busy for as long as the peer's bytes take to fill the ring, then gone with every one of them unread.
@@ -169,7 +170,7 @@ internal static class IncrementalDryRingTests
         byte[] refusal = Encoding.ASCII.GetBytes("HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         int handled = 0;
 
-        int port = TestServer.StartConfigured(async (_, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
             try
             {

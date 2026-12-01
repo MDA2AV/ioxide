@@ -177,7 +177,7 @@ internal static class CoreTests
             string body = new string('x', 48 * 1024);
             var refusal = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            (int port, _, _) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, _, _) = TestServer.StartConfigured(async conn =>
             {
                 try
                 {
@@ -297,7 +297,7 @@ internal static class CoreTests
             int parkerClaimed = 0;
 
             (int port, _, _) = TestServer.StartConfigured(
-                async (_, conn) =>
+                async conn =>
                 {
                     // The first connection that actually delivers data parks, so the SPSC queue
                     // fills behind it (WaitForListen's empty probe must not claim the slot); later
@@ -382,7 +382,7 @@ internal static class CoreTests
         runner.Test("core: handler DecRef-then-throw closes cleanly, pool uncorrupted", () =>
         {
             (int port, _, _) = TestServer.StartConfigured(
-                async (_, conn) =>
+                async conn =>
                 {
                     await Task.Yield();
                     conn.DecRef();
@@ -437,7 +437,7 @@ internal static class CoreTests
             // few instructions wide: each round races one off-reactor flush against one close on the reactor,
             // on a connection never accepted (slot -1, so its queued flush finds no table entry, as a closed one's).
             (_, Reactor reactor, _) = TestServer.StartConfigured(
-                static (_, conn) => { conn.DecRef(); return Task.CompletedTask; },
+                static conn => { conn.DecRef(); return Task.CompletedTask; },
                 new ServerConfig
                 {
                     RecvBufferSize = 64, RecvSlots = 16,
@@ -527,7 +527,7 @@ internal static class CoreTests
 
     // Accumulates bytes and answers once per complete request ("\r\n\r\n"-terminated), so pipelined
     // and fragmented requests both get exactly one response each.
-    private static async Task CountingHandler(Reactor r, TcpConnection conn)
+    private static async Task CountingHandler(TcpConnection conn)
     {
         var carry = new List<byte>();
         try
@@ -573,7 +573,7 @@ internal static class CoreTests
     }
 
     // Answers every request with conn.ListenerPort, for the ExtraPorts routing test.
-    private static async Task PortEchoHandler(Reactor r, TcpConnection conn)
+    private static async Task PortEchoHandler(TcpConnection conn)
     {
         try
         {
@@ -596,7 +596,7 @@ internal static class CoreTests
         }
     }
 
-    private static Func<Reactor, TcpConnection, Task> BodyHandler(string body) => async (_, conn) =>
+    private static Func<TcpConnection, Task> BodyHandler(string body) => async conn =>
     {
         try
         {
@@ -623,7 +623,7 @@ internal static class CoreTests
     private static extern int getsockopt(int fd, int level, int optname, out int optval, ref int optlen);
 
     // Answers with this connection's own TCP_NODELAY as the server sees it: "1", "0", or "error".
-    private static async Task NoDelayHandler(Reactor r, TcpConnection conn)
+    private static async Task NoDelayHandler(TcpConnection conn)
     {
         try
         {
@@ -668,7 +668,7 @@ internal static class CoreTests
 
     // Answers each 8-byte request (length, seed) with that many bytes of Pattern(seed, i), written from
     // the thread pool: the hop a handler awaiting with ConfigureAwait(false) takes.
-    private static async Task PatternedResponses(Reactor _, TcpConnection conn)
+    private static async Task PatternedResponses(TcpConnection conn)
     {
         var reader = new TcpConnectionPipeReader(conn);
         var writer = new TcpConnectionPipeWriter(conn);

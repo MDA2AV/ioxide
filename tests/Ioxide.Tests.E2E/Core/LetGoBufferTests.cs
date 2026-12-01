@@ -67,7 +67,7 @@ internal static class LetGoBufferTests
         runner.Test("shared ring: a starved recv takes back what a let-go connection's reader holds", () =>
         {
             const int Slots = 16;
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 try
                 {
@@ -205,7 +205,7 @@ internal static class LetGoBufferTests
                     config = config with { Tcp = config.Tcp! with { ZeroCopySend = zeroCopy } };
 
                     var letGo = new ConcurrentQueue<LetGo>();
-                    int port = TestServer.StartConfigured((_, conn) => Handle(conn, letGo), config).Port;
+                    int port = TestServer.StartConfigured(conn => Handle(conn, letGo), config).Port;
 
                     LetGoDriver.Check(() => Asking(port, "F"u8), () => AskedOn(port), mode, EndedBySendTimeout);
                 }, skip: skip);
@@ -214,7 +214,7 @@ internal static class LetGoBufferTests
             runner.Test($"{mode.Name}: a handler the send timeout wakes, and that returns with its input unread, gives it all back", () =>
             {
                 var letGo = new ConcurrentQueue<LetGo>();
-                int port = TestServer.StartConfigured((_, conn) => Handle(conn, letGo), LetGoDriver.Configure(mode, LetGoDriver.TheyStayNoTimeout)).Port;
+                int port = TestServer.StartConfigured(conn => Handle(conn, letGo), LetGoDriver.Configure(mode, LetGoDriver.TheyStayNoTimeout)).Port;
 
                 LetGoDriver.Check(() => Asking(port, "G"u8), () => AskedOn(port), mode, EndedBySendTimeout);
             }, skip: skip);
@@ -386,7 +386,7 @@ internal static class LetGoBufferTests
     }
 
     private static int Start(ConcurrentQueue<LetGo> letGo, ServerConfig config, int readTimeoutMs)
-        => TestServer.StartConfigured((_, conn) => Handle(conn, letGo), Config(config, readTimeoutMs)).Port;
+        => TestServer.StartConfigured(conn => Handle(conn, letGo), Config(config, readTimeoutMs)).Port;
 
     private static ServerConfig Config(ServerConfig config, int readTimeoutMs) => config with
     {

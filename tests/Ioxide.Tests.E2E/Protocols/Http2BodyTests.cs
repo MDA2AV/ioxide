@@ -101,7 +101,7 @@ internal static class Http2BodyTests
             // GetMemory. The HTTP/3 writer threw here and served empty bodies; this pins the
             // contract on the HTTP/2 one, where the two must not diverge.
             byte[] file = Pattern(64 * 1024);
-            int port = TestServer.Start(async (_, conn) =>
+            int port = TestServer.Start(async conn =>
             {
                 try
                 {
@@ -146,7 +146,7 @@ internal static class Http2BodyTests
             // response arrived as a clean 200 with the body silently discarded, which reads like a
             // body bug rather than a header one.
             byte[] file = Pattern(8 * 1024);
-            int port = TestServer.Start(async (_, conn) =>
+            int port = TestServer.Start(async conn =>
             {
                 try
                 {
@@ -220,7 +220,7 @@ internal static class Http2BodyTests
     /// <param name="chunk">Bytes to stage per flush; 0 stages the whole body and never flushes.</param>
     /// <param name="streamBodies">Take a body reader, so each request is served with its body still to come.</param>
     private static int StartFileServer(byte[] file, bool park, int chunk, bool streamBodies = false)
-        => TestServer.Start(async (_, conn) =>
+        => TestServer.Start(async conn =>
     {
         try
         {

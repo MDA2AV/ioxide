@@ -31,7 +31,7 @@ internal static class PgFramingTests
         using var fake = new FakeServer((_, socket) => AnswerStartup(socket, reply));
         var options = new PgOptions { Port = (ushort)fake.Port, User = "fake", Database = "fake" };
 
-        int port = TestServer.Start((r, conn) => Handle(r, conn, options));
+        int port = TestServer.Start(conn => Handle(conn.Reactor, conn, options));
         (int status, string body) = Client.Get(port, "/connect");
         Assert.Equal(200, status);
         return body;

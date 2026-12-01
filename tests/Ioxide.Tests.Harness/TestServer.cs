@@ -232,7 +232,7 @@ public static class TestServer
         return ((IPEndPoint)probe.LocalEndPoint!).Port;
     }
 
-    public static int Start(Func<Reactor, TcpConnection, Task> handle, Action<Reactor>? onStart = null)
+    public static int Start(Func<TcpConnection, Task> handle, Action<Reactor>? onStart = null)
         => StartConfigured(handle, DefaultConfig(), onStart).Port;
 
     /// <summary>
@@ -251,7 +251,7 @@ public static class TestServer
     /// out of all proportion to the collision that caused it.
     /// </remarks>
     public static (int Port, Reactor Reactor, Thread Thread) StartConfigured(
-        Func<Reactor, TcpConnection, Task> handle, ServerConfig config, Action<Reactor>? onStart = null)
+        Func<TcpConnection, Task> handle, ServerConfig config, Action<Reactor>? onStart = null)
     {
         for (int attempt = 0; ; attempt++)
         {
@@ -282,7 +282,7 @@ public static class TestServer
     }
 
     private static (int Port, Reactor Reactor, Thread Thread) StartConfiguredOnce(
-        Func<Reactor, TcpConnection, Task> handle, ServerConfig config, Action<Reactor>? onStart = null)
+        Func<TcpConnection, Task> handle, ServerConfig config, Action<Reactor>? onStart = null)
     {
         int port = ReserveFreePort();
         config = config with { Tcp = (config.Tcp ?? new TcpOptions()) with { Port = (ushort)port }, ReactorCount = 1 };
@@ -351,14 +351,14 @@ public static class TestServer
     /// </param>
     public static int StartSharded(int reactorCount, Func<int, Reactor, TcpConnection, Task> handle,
         Action<int, Reactor>? onStart = null)
-        => StartFleet(reactorCount, (reactor, conn) => handle(reactor.ShardIndex, reactor, conn), onStart: onStart).Port;
+        => StartFleet(reactorCount, conn => handle(conn.Reactor.ShardIndex, conn.Reactor, conn), onStart: onStart).Port;
 
     /// <summary>
     /// <see cref="StartSharded"/> with the reactors and their threads at hand, for what goes on between reactors, and with a
     /// config of the caller's (Port and ReactorCount are stamped here).
     /// </summary>
     public static (int Port, Reactor[] Reactors, Thread[] Threads) StartFleet(int reactorCount,
-        Func<Reactor, TcpConnection, Task> handle, ServerConfig? config = null, Action<int, Reactor>? onStart = null)
+        Func<TcpConnection, Task> handle, ServerConfig? config = null, Action<int, Reactor>? onStart = null)
     {
         int port = ReserveFreePort();
         config ??= DefaultConfig();
@@ -421,7 +421,7 @@ public static class TestServer
     /// </returns>
     public static (int Port, Reactor[] Reactors) StartQuicSharded(int reactorCount,
         QuicConnectionFactory quicFactory,
-        Func<Reactor, QuicConnection, Task>? quicHandle = null, int quicReadMs = 60_000,
+        Func<QuicConnection, Task>? quicHandle = null, int quicReadMs = 60_000,
         QuicRouting routing = QuicRouting.Forward,
         ManualResetEventSlim? holdLast = null, ManualResetEventSlim? lastStarted = null, IPAddress? quicAddress = null)
     {
@@ -463,7 +463,7 @@ public static class TestServer
             bool held = holdLast is not null && shard == reactorCount - 1;
             var reactor = new Reactor(shard, config)
             {
-                TcpHandle = static (_, conn) => { conn.DecRef(); return Task.CompletedTask; },
+                TcpHandle = static conn => { conn.DecRef(); return Task.CompletedTask; },
                 QuicHandle = quicHandle,
                 OnStart = held ? _ => lastStarted?.Set() : _ => ready.Signal(),
             };
@@ -507,7 +507,7 @@ public static class TestServer
         UdpDatagramHandler? onDatagram,
         QuicConnectionFactory? quicFactory = null,
         int quicReadMs = 60_000,
-        Func<Reactor, QuicConnection, Task>? quicHandle = null,
+        Func<QuicConnection, Task>? quicHandle = null,
         Func<QuicOptions, QuicOptions>? quicOptions = null)
         => StartDatagramConfigured(onDatagram, quicFactory, quicReadMs, udpRecvSlots: 16, quicHandle, quicOptions);
 
@@ -517,7 +517,7 @@ public static class TestServer
         QuicConnectionFactory? quicFactory = null,
         int quicReadMs = 60_000,
         int udpRecvSlots = 16,
-        Func<Reactor, QuicConnection, Task>? quicHandle = null,
+        Func<QuicConnection, Task>? quicHandle = null,
         Func<QuicOptions, QuicOptions>? quicOptions = null,
         bool dualStack = false)
     {
@@ -554,7 +554,7 @@ public static class TestServer
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reactor = new Reactor(0, config)
         {
-            TcpHandle = static (_, conn) => { conn.DecRef(); return Task.CompletedTask; },
+            TcpHandle = static conn => { conn.DecRef(); return Task.CompletedTask; },
             QuicHandle = quicHandle,
             OnDatagram = onDatagram,
             OnStart = _ => started.TrySetResult(),
@@ -578,7 +578,7 @@ public static class TestServer
     /// shape. Outbound HTTP/3 connections make the reactor open its own ephemeral-port socket on
     /// first use, so being an h3 client needs no listener, no fixed port and no accept factory.
     /// </summary>
-    public static int StartQuicClientHost(Func<Reactor, TcpConnection, Task> tcpHandle, Action<Reactor> onStart, int udpRecvSlots = 16)
+    public static int StartQuicClientHost(Func<TcpConnection, Task> tcpHandle, Action<Reactor> onStart, int udpRecvSlots = 16)
     {
         int tcpPort = ReserveFreePort();
 
@@ -622,7 +622,7 @@ public static class TestServer
     /// rather than opening one.
     /// </summary>
     public static int StartQuicServingH3Driver(
-        Func<Reactor, TcpConnection, Task> tcpHandle, QuicConnectionFactory quicFactory, Action<Reactor> onStart)
+        Func<TcpConnection, Task> tcpHandle, QuicConnectionFactory quicFactory, Action<Reactor> onStart)
     {
         int tcpPort = ReserveFreePort();
         int udpPort = ReserveFreePort();

@@ -66,7 +66,7 @@ internal static class PgStopTests
             PgPool idle = null!;
             Task<string> waiting = null!;
             (_, Reactor reactor, Thread thread) = TestServer.StartConfigured(
-                (_, connection) => { connection.DecRef(); return Task.CompletedTask; },
+                connection => { connection.DecRef(); return Task.CompletedTask; },
                 new ServerConfig { Tcp = new TcpOptions() },
                 r =>
                 {
@@ -87,7 +87,7 @@ internal static class PgStopTests
         {
             string outcome = "the stopper never ran";
             (_, Reactor reactor, Thread thread) = TestServer.StartConfigured(
-                (_, connection) => { connection.DecRef(); return Task.CompletedTask; },
+                connection => { connection.DecRef(); return Task.CompletedTask; },
                 new ServerConfig { Tcp = new TcpOptions() },
                 r => r.AddStopper(() =>
                 {

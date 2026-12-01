@@ -9,7 +9,7 @@ namespace ioxide.http2;
 /// HPACK and flow control are all here, with no native library involved.
 ///
 /// <code>
-/// reactor.TcpHandle = (r, conn) =>
+/// reactor.TcpHandle = conn =>
 ///     new Http2Connection(conn).RunAsync(request => Http2Response.Text("hello"));
 /// </code>
 ///

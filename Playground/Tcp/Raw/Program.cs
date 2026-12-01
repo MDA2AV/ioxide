@@ -78,7 +78,7 @@ for (int i = 0; i < threads.Length; i++)
     var reactor = new Reactor(i, config);
 
     // The handler. It runs on the reactor thread and every await resumes right back on it.
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         try
         {

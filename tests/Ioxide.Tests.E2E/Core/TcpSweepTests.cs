@@ -95,7 +95,7 @@ internal static class TcpSweepTests
                 byte[] body = Pattern(StallingBody);
                 var letGo = new TaskCompletionSource<Func<bool>>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-                int port = Start(config, async (_, conn) =>
+                int port = Start(config, async conn =>
                 {
                     if (await FirstByte(conn) == 0)
                     {
@@ -131,7 +131,7 @@ internal static class TcpSweepTests
             using var allLetGo = new CountdownEvent(Clients);
             int overBeforeLetGo = 0;
 
-            int port = Start(Config(NoClocks), async (_, conn) =>
+            int port = Start(Config(NoClocks), async conn =>
             {
                 if (await FirstByte(conn) == 0)
                 {
@@ -211,7 +211,7 @@ internal static class TcpSweepTests
             var shut = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var heard = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = Start(Config(NoClocks), async (_, conn) =>
+            int port = Start(Config(NoClocks), async conn =>
             {
                 try
                 {
@@ -263,8 +263,9 @@ internal static class TcpSweepTests
             byte[] all = [.. "head"u8, .. body];
             var letGo = new TaskCompletionSource<(bool OnReactor, bool Outstanding)>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = Start(Config(NoClocks), async (reactor, conn) =>
+            int port = Start(Config(NoClocks), async conn =>
             {
+                Reactor reactor = conn.Reactor;
                 if (await FirstByte(conn) == 0)
                 {
                     conn.DecRef();
@@ -301,8 +302,9 @@ internal static class TcpSweepTests
             var deferred = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = Start(Config(NoClocks), async (reactor, conn) =>
+            int port = Start(Config(NoClocks), async conn =>
             {
+                Reactor reactor = conn.Reactor;
                 try
                 {
                     if (await FirstByte(conn) == 0)
@@ -360,7 +362,7 @@ internal static class TcpSweepTests
             var letGo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var open = new TaskCompletionSource<(int Slot, int TagGen)>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async conn =>
             {
                 byte first = await FirstByte(conn);
                 if (first == (byte)'L')
@@ -421,7 +423,7 @@ internal static class TcpSweepTests
             byte[] body = Pattern(StallingBody);
             var letGo = new TaskCompletionSource<(int Fd, string? Socket)>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = Start(Config(NoClocks with { ReadTimeoutMs = 500, SendTimeoutMs = 10_000 }), async (_, conn) =>
+            int port = Start(Config(NoClocks with { ReadTimeoutMs = 500, SendTimeoutMs = 10_000 }), async conn =>
             {
                 if (await FirstByte(conn) == 0)
                 {
@@ -457,7 +459,7 @@ internal static class TcpSweepTests
         {
             var flushed = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = Start(Config(NoClocks with { SendTimeoutMs = 700 }), async (_, conn) =>
+            int port = Start(Config(NoClocks with { SendTimeoutMs = 700 }), async conn =>
             {
                 try
                 {
@@ -504,7 +506,7 @@ internal static class TcpSweepTests
     {
         runner.Test("tcp: with no clock set, the tick still re-arms a paused accept", () =>
         {
-            (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async conn =>
             {
                 try
                 {
@@ -553,7 +555,7 @@ internal static class TcpSweepTests
                 var marked = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-                (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async (_, conn) =>
+                (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async conn =>
                 {
                     try
                     {
@@ -606,7 +608,7 @@ internal static class TcpSweepTests
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             ServerConfig config = Config(NoClocks) with { Incremental = new IncrementalOptions { MaxConnections = 8, RecvSlots = Slots, RecvBufferSize = BufferSize } };
 
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
                 try
                 {
@@ -676,7 +678,7 @@ internal static class TcpSweepTests
         Tcp = tcp,
     };
 
-    private static int Start(ServerConfig config, Func<Reactor, TcpConnection, Task> handle)
+    private static int Start(ServerConfig config, Func<TcpConnection, Task> handle)
         => TestServer.StartConfigured(handle, config).Port;
 
     // What a descriptor of this process is open on, to tell a closed or reused number from the socket it was.

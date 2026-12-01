@@ -87,9 +87,9 @@ for (int id = 0; id < threads.Length; id++)
     // one thread.
     reactor.OnStart = r => HttpClientPool.Start(r, upstream);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
-        HttpClientPool http = r.GetService<HttpClientPool>();
+        HttpClientPool http = conn.Reactor.GetService<HttpClientPool>();
 
         try
         {

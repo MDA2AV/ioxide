@@ -11,7 +11,7 @@ public sealed partial class Reactor
         int gen = conn.Generation;
         try
         {
-            await QuicHandle!(this, conn);
+            await QuicHandle!(conn);
         }
         catch (Exception e)
         {

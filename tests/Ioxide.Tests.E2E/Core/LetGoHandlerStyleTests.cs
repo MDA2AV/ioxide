@@ -13,7 +13,7 @@ internal static class LetGoHandlerStyleTests
 {
     private static readonly byte[] Pong = "pong"u8.ToArray();
 
-    private static readonly (string Name, Func<Reactor, TcpConnection, Task> Handler)[] Styles =
+    private static readonly (string Name, Func<TcpConnection, Task> Handler)[] Styles =
     [
         ("returning from raw reads", Raw),
         ("throwing from raw reads", Throwing),
@@ -29,7 +29,7 @@ internal static class LetGoHandlerStyleTests
     {
         bool noIncremental = !TestServer.KernelAtLeast(6, 12);
 
-        foreach ((string style, Func<Reactor, TcpConnection, Task> handler) in Styles)
+        foreach ((string style, Func<TcpConnection, Task> handler) in Styles)
         {
             foreach ((LetGoDriver.Mode mode, LetGoDriver.Ending ending, string name) in LetGoDriver.Cases())
             {
@@ -44,7 +44,7 @@ internal static class LetGoHandlerStyleTests
         }
     }
 
-    private static async Task Raw(Reactor _, TcpConnection conn)
+    private static async Task Raw(TcpConnection conn)
     {
         try
         {
@@ -59,7 +59,7 @@ internal static class LetGoHandlerStyleTests
         }
     }
 
-    private static async Task Throwing(Reactor _, TcpConnection conn)
+    private static async Task Throwing(TcpConnection conn)
     {
         int marker;
         while ((marker = await NextMarker(conn)) == 'P')
@@ -76,7 +76,7 @@ internal static class LetGoHandlerStyleTests
         throw new InvalidOperationException("the handler failed, for the test");   // the reactor lets go for it
     }
 
-    private static async Task ReaderHolding(Reactor _, TcpConnection conn)
+    private static async Task ReaderHolding(TcpConnection conn)
     {
         try
         {
@@ -88,7 +88,7 @@ internal static class LetGoHandlerStyleTests
         }
     }
 
-    private static async Task ReaderCompleted(Reactor _, TcpConnection conn)
+    private static async Task ReaderCompleted(TcpConnection conn)
     {
         var reader = new TcpConnectionPipeReader(conn);
         try
@@ -102,7 +102,7 @@ internal static class LetGoHandlerStyleTests
         }
     }
 
-    private static async Task ReaderParked(Reactor reactor, TcpConnection conn)
+    private static async Task ReaderParked(TcpConnection conn)
     {
         var reader = new TcpConnectionPipeReader(conn);
         try
@@ -132,7 +132,7 @@ internal static class LetGoHandlerStyleTests
         }
     }
 
-    private static async Task DualPipe(Reactor _, TcpConnection conn)
+    private static async Task DualPipe(TcpConnection conn)
     {
         try
         {
@@ -144,7 +144,7 @@ internal static class LetGoHandlerStyleTests
         }
     }
 
-    private static async Task StreamHolding(Reactor _, TcpConnection conn)
+    private static async Task StreamHolding(TcpConnection conn)
     {
         try
         {
@@ -156,7 +156,7 @@ internal static class LetGoHandlerStyleTests
         }
     }
 
-    private static async Task StreamDisposed(Reactor _, TcpConnection conn)
+    private static async Task StreamDisposed(TcpConnection conn)
     {
         try
         {

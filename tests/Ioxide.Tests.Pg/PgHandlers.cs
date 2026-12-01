@@ -7,8 +7,9 @@ namespace Ioxide.Tests;
 /// <summary>Handlers that drive a PgPool, kept beside the suite that exercises them.</summary>
 internal static class PgHandlers
 {
-    public static async Task Pg(Reactor r, TcpConnection conn)
+    public static async Task Pg(TcpConnection conn)
     {
+        Reactor r = conn.Reactor;
         PgPool pool = r.GetService<PgPool>();
 
         try
@@ -65,8 +66,9 @@ internal static class PgHandlers
         }
     }
 
-    public static async Task PgSlow(Reactor r, TcpConnection conn)
+    public static async Task PgSlow(TcpConnection conn)
     {
+        Reactor r = conn.Reactor;
         PgPool pool = r.GetService<PgPool>();
 
         try

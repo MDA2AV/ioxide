@@ -137,12 +137,12 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (r, quicConn) =>
+    reactor.QuicHandle = quicConn =>
     {
         var h3 = new Nghttp3Connection(quicConn, h3Options);
         lock (live)
         {
-            live.Add((r, h3));
+            live.Add((quicConn.Reactor, h3));
         }
 
         // No body reader in the handler, unlike Nghttp3Request - that one parameter is the whole difference.
@@ -161,7 +161,7 @@ for (int i = 0; i < threads.Length; i++)
         });
     };
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         try
         {

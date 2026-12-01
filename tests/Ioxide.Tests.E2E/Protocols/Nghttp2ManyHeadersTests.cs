@@ -26,7 +26,7 @@ internal static class Nghttp2ManyHeadersTests
                         response.Headers.Add(Encoding.ASCII.GetBytes($"x-{i}"), "v"u8.ToArray());
                     }
 
-                    int port = TestServer.Start(async (_, conn) =>
+                    int port = TestServer.Start(async conn =>
                     {
                         try
                         {

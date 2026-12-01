@@ -124,14 +124,14 @@ reactor.OnStart = r =&gt; TlsService.Start(r, options);</code></pre>
     session, can change reactors at a read; the session is only used on the connection's reactor, so
     what the handler awaits beside it is taken from <code>Reactor.Current</code> after that
     (<a href="architecture.html#rebalance">connections that change reactors</a>).</p>
-<pre><code class="language-csharp">reactor.TcpHandle = async (r, conn) =&gt;
+<pre><code class="language-csharp">reactor.TcpHandle = async conn =&gt;
 {
     TlsSession? tls = null;
     try
     {
         if (conn.ListenerPort == 8443)
         {
-            tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // The client's first request can arrive bundled with its Finished -
             // anything already decrypted during the handshake is here.
@@ -197,7 +197,7 @@ reactor.OnStart = r =&gt; TlsService.Start(r, options);</code></pre>
 </code></pre>
     <p>What was chosen comes back on <code>TlsSession.NegotiatedAlpn</code>, and that pair is all it
     takes to run two protocol loops from one handler on one port:</p>
-<pre><code class="language-csharp">TlsSession tls = await r.GetService&lt;TlsService&gt;()!.AcceptAsync(conn);
+<pre><code class="language-csharp">TlsSession tls = await conn.Reactor.GetService&lt;TlsService&gt;()!.AcceptAsync(conn);
 
 if (tls.NegotiatedAlpn == "h2")
 {
@@ -310,7 +310,7 @@ if (tls.NegotiatedAlpn == "h2")
     <code>TcpConnectionStream</code>. <code>TcpConnectionStream</code> is a general-purpose
     <code>Stream</code> over a connection (in the core engine), so this path needs nothing from
     <code>ioxide.tls</code> at all:</p>
-<pre><code class="language-csharp">reactor.TcpHandle = async (r, conn) =&gt;
+<pre><code class="language-csharp">reactor.TcpHandle = async conn =&gt;
 {
     var ssl = new SslStream(new TcpConnectionStream(conn), leaveInnerStreamOpen: false);
     await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions

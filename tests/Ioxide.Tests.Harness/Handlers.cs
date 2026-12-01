@@ -72,7 +72,7 @@ public static class Wire
 public static class Handlers
 {
     // core: echo "ok" - exercises accept, the buffer-ring recv, send, and the keep-alive read loop.
-    public static async Task Raw(Reactor r, TcpConnection conn)
+    public static async Task Raw(TcpConnection conn)
     {
         try
         {
@@ -102,9 +102,9 @@ public static class Handlers
     // redis: /incr (RESP integer), /pipe (SET+INCR+GET in one round trip), else SET then GET.
 
     // file: read the current file off the ring by path and frame a response; 404 on miss.
-    public static async Task Files(Reactor r, TcpConnection conn)
+    public static async Task Files(TcpConnection conn)
     {
-        StaticAssets assets = r.GetService<StaticAssets>();   // one snapshot for every reactor, so taken once
+        StaticAssets assets = conn.Reactor.GetService<StaticAssets>();   // one snapshot for every reactor, so taken once
 
         try
         {
@@ -169,9 +169,9 @@ public static class Handlers
     // file (slab path): serve the same lookup, but read the file STRAIGHT INTO the write slab via the
     // core TcpConnection.ReadFileAsync (the cleartext fast path) - no reader buffer, no pool, header +
     // body in one flush. This is the end-to-end coverage for that core API.
-    public static async Task FilesSlab(Reactor r, TcpConnection conn)
+    public static async Task FilesSlab(TcpConnection conn)
     {
-        StaticAssets assets = r.GetService<StaticAssets>();
+        StaticAssets assets = conn.Reactor.GetService<StaticAssets>();
 
         try
         {
@@ -211,12 +211,12 @@ public static class Handlers
 
     // Answers with the authenticated identity, or "anonymous". Reading it is the whole point of
     // the feature: a server that can only enforce cannot authorise.
-    public static Task TlsIdentity(Reactor reactor, TcpConnection connection)
-        => Identity(reactor, connection, static s => s.PeerSubject);
+    public static Task TlsIdentity(TcpConnection connection)
+        => Identity(connection.Reactor, connection, static s => s.PeerSubject);
 
     // The same, reporting the structural CN - the value an application is meant to authorize on.
-    public static Task TlsCommonName(Reactor reactor, TcpConnection connection)
-        => Identity(reactor, connection, static s => s.PeerCommonName);
+    public static Task TlsCommonName(TcpConnection connection)
+        => Identity(connection.Reactor, connection, static s => s.PeerCommonName);
 
     private static async Task Identity(Reactor reactor, TcpConnection connection,
         Func<TlsSession, string?> report)
@@ -251,8 +251,9 @@ public static class Handlers
     }
 
     /// <summary>Answers with the client's verified identity, so authentication can be seen.</summary>
-    public static async Task TlsIdentitySendFirst(Reactor reactor, TcpConnection connection)
+    public static async Task TlsIdentitySendFirst(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? session = null;
 
         try
@@ -309,8 +310,9 @@ public static class Handlers
     /// Completes the handshake and answers, so a connection is not torn down before the client has
     /// read the certificate. What it serves does not matter here - the certificate does.
     /// </summary>
-    public static async Task TlsSendFirst(Reactor reactor, TcpConnection connection)
+    public static async Task TlsSendFirst(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? session = null;
 
         try
@@ -351,8 +353,9 @@ public static class Handlers
 
     private static readonly byte[] SendFirstResponse = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"u8.ToArray();
 
-    public static async Task Tls(Reactor r, TcpConnection conn)
+    public static async Task Tls(TcpConnection conn)
     {
+        Reactor r = conn.Reactor;
         TlsSession? tls = null;
         var carry = new List<byte>();
 

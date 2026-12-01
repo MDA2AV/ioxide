@@ -370,8 +370,9 @@ internal static class OffReactorStreamTests
         var calls = new Calls();
         var writes = new OffReactorWrites();
 
-        int port = TestServer.Start(async (reactor, conn) =>
+        int port = TestServer.Start(async conn =>
         {
+            Reactor reactor = conn.Reactor;
             calls.Reactor = reactor;
             try
             {
@@ -540,8 +541,9 @@ internal static class OffReactorStreamTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(_ => new CountingQuic(engine, calls)),
-            quicHandle: (reactor, conn) =>
+            quicHandle: conn =>
             {
+                Reactor reactor = conn.Reactor;
                 calls.Reactor = reactor;
                 return serve(conn, calls);
             });

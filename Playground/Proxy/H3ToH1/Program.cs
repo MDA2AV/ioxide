@@ -122,9 +122,9 @@ for (int i = 0; i < threads.Length; i++)
         });
     };
 
-    reactor.QuicHandle = (r, conn) =>
+    reactor.QuicHandle = conn =>
     {
-        HttpClientPool client = r.GetService<HttpClientPool>();
+        HttpClientPool client = conn.Reactor.GetService<HttpClientPool>();
 
         // Buffered + async: each request dispatches with its body assembled, and the handler may
         // await - the upstream round trip resumes inline on this reactor.

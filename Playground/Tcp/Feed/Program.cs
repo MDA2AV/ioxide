@@ -69,7 +69,7 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.OnStart = r => _ = Feed(r, subscribers, intervalMs);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         var reader = new TcpConnectionPipeReader(conn);
         var writer = new TcpConnectionPipeWriter(conn);

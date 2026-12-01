@@ -103,7 +103,7 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (r, conn) =>
+    reactor.QuicHandle = conn =>
         new Nghttp3Connection(conn, h3Options).RunAsync(async (request, body, writer) =>
         {
             bool upload = request.Path.Span.SequenceEqual("/upload"u8);

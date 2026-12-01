@@ -280,7 +280,7 @@ internal static class H3ErrorCodeTests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Http3Connection(conn).RunAsync(
+                quicHandle: static conn => new Http3Connection(conn).RunAsync(
                     static _ => Http3Response.Text("raw served")));
 
             using var peer = new RawH3Peer("127.0.0.1", udpPort);
@@ -311,7 +311,7 @@ internal static class H3ErrorCodeTests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Http3Connection(conn).RunAsync(
+                quicHandle: static conn => new Http3Connection(conn).RunAsync(
                     static _ => Http3Response.Text("unreached")));
 
             using var peer = new RawH3Peer("127.0.0.1", udpPort);

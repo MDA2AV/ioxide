@@ -105,7 +105,7 @@ internal static class QuicErrorCodeTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: async (_, conn) =>
+            quicHandle: async conn =>
             {
                 try
                 {

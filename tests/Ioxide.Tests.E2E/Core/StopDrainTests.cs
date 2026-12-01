@@ -39,7 +39,7 @@ internal static class StopDrainTests
                 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var letGo = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
                 {
                     if (!await IsThisTestsConnection(conn))
                     {
@@ -84,7 +84,7 @@ internal static class StopDrainTests
                 var holding = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
                 {
                     if (!await IsThisTestsConnection(conn))
                     {
@@ -160,7 +160,7 @@ internal static class StopDrainTests
                 var running = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
                 {
                     if (await IsThisTestsConnection(conn))
                     {
@@ -215,7 +215,7 @@ internal static class StopDrainTests
             var holding = new TaskCompletionSource<(TcpConnection, ReadOnlySequence<byte>)>(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
                 try
@@ -273,8 +273,9 @@ internal static class StopDrainTests
             using var stopNow = new ManualResetEventSlim();
             long stoppedAt = 0, firstEndedAt = 0;
 
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (r, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
+                Reactor r = conn.Reactor;
                 if (!await IsThisTestsConnection(conn))
                 {
                     conn.DecRef();
@@ -330,7 +331,7 @@ internal static class StopDrainTests
         {
             var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
                 if (!await IsThisTestsConnection(conn))
                 {
@@ -379,7 +380,7 @@ internal static class StopDrainTests
             var holding = new TaskCompletionSource<(TcpConnection, int)>(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
                 var held = new List<SpscRecvRing.Item>();
                 try
@@ -441,7 +442,7 @@ internal static class StopDrainTests
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             byte[] response = new byte[8 << 20];   // more than both sockets' buffers hold
 
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
                 if (!await IsThisTestsConnection(conn))
                 {
@@ -488,7 +489,7 @@ internal static class StopDrainTests
             bool closed = false;
             var ran = new List<string>();
 
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
                 if (!await IsThisTestsConnection(conn))
                 {
@@ -529,7 +530,7 @@ internal static class StopDrainTests
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             int handlers = 0;
 
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
                 if (!await IsThisTestsConnection(conn))
                 {
@@ -572,7 +573,7 @@ internal static class StopDrainTests
                 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
                 {
                     if (!await IsThisTestsConnection(conn))
                     {
@@ -640,7 +641,7 @@ internal static class StopDrainTests
             var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
                 if (!await IsThisTestsConnection(conn))
                 {
@@ -687,7 +688,7 @@ internal static class StopDrainTests
         {
             int udpPort = TestServer.NextPort();
             (_, _, Thread thread) = TestServer.StartConfigured(
-                (_, conn) => { conn.DecRef(); return Task.CompletedTask; },
+                conn => { conn.DecRef(); return Task.CompletedTask; },
                 new ServerConfig { Tcp = new TcpOptions(), Udp = new UdpOptions { Ports = [(ushort)udpPort] } },
                 r => r.OnDatagram = static (Reactor reactor, in UdpDatagram d) =>
                 {

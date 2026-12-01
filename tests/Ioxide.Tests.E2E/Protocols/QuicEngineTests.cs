@@ -228,7 +228,7 @@ internal static class QuicEngineTests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(_ => probe = new RetentionProbe(engine)),
-                quicHandle: static (_, conn) => ((RetentionProbe)conn).RunLateResend(lateBytes: 40 * 1024));
+                quicHandle: static conn => ((RetentionProbe)conn).RunLateResend(lateBytes: 40 * 1024));
 
             using var client = new QuicTestClient("127.0.0.1", udpPort);
             client.Connect();
@@ -264,7 +264,7 @@ internal static class QuicEngineTests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(_ => probe = new RetentionProbe(engine)),
-                quicHandle: static (_, conn) => ((RetentionProbe)conn).RunLateResend(lateBytes: 0));
+                quicHandle: static conn => ((RetentionProbe)conn).RunLateResend(lateBytes: 0));
 
             using var client = new QuicTestClient("127.0.0.1", udpPort);
             client.Connect();
@@ -398,8 +398,9 @@ internal static class QuicEngineTests
         public int Flushes;
         public int Waits;
 
-        public async Task Serve(Reactor reactor, QuicConnection conn)
+        public async Task Serve(QuicConnection conn)
         {
+            Reactor reactor = conn.Reactor;
             var timer = new RingTimer(reactor);
             var pipe = new QuicConnectionDualPipe(conn);
             try
@@ -469,7 +470,7 @@ internal static class QuicEngineTests
 
     // Server side, the dual-pipe model: auto-bind to the client's stream, echo until fin, then
     // Complete() half-closes with the server's own fin (which RequestEcho waits for).
-    private static async Task PipeEchoHandler(Reactor reactor, QuicConnection conn)
+    private static async Task PipeEchoHandler(QuicConnection conn)
     {
         try
         {
@@ -509,7 +510,7 @@ internal static class QuicEngineTests
     /// batch when teardown runs, so it only reaches the wire if teardown flushes that batch before
     /// the connection stops being sendable.
     /// </summary>
-    private static async Task EchoThenCloseHandler(Reactor reactor, QuicConnection conn)
+    private static async Task EchoThenCloseHandler(QuicConnection conn)
     {
         try
         {
@@ -549,8 +550,8 @@ internal static class QuicEngineTests
     /// the connection down. The handler starts at accept, so it is already running while the
     /// handshake is in flight, which is what makes it an observer of a pre-handshake teardown.
     /// </summary>
-    private static Func<Reactor, QuicConnection, Task> SignalOnExit(TaskCompletionSource torndown)
-        => async (_, conn) =>
+    private static Func<QuicConnection, Task> SignalOnExit(TaskCompletionSource torndown)
+        => async conn =>
         {
             try
             {
@@ -577,7 +578,7 @@ internal static class QuicEngineTests
         };
 
     /// <summary>Answers each request with three writes in the same cycle: head, body, then a bare FIN.</summary>
-    private static async Task ThreeWritesHandler(Reactor reactor, QuicConnection conn)
+    private static async Task ThreeWritesHandler(QuicConnection conn)
     {
         try
         {
@@ -613,7 +614,7 @@ internal static class QuicEngineTests
     /// Answers stream 0 without ending it. Stream 4 then fills the congestion window and is reset,
     /// so that stream 0's bare FIN, sent right after, is the only thing waiting for the window.
     /// </summary>
-    private static async Task FinBehindFullWindowHandler(Reactor reactor, QuicConnection conn)
+    private static async Task FinBehindFullWindowHandler(QuicConnection conn)
     {
         try
         {
@@ -649,7 +650,7 @@ internal static class QuicEngineTests
         }
     }
 
-    private static async Task EchoHandler(Reactor reactor, QuicConnection conn)
+    private static async Task EchoHandler(QuicConnection conn)
     {
         try
         {

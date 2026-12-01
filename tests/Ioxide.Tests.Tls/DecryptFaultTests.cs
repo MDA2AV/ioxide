@@ -44,9 +44,10 @@ internal static class DecryptFaultTests
 
     // Decrypts whatever arrives and publishes the first outcome that is not "more bytes needed":
     // either the fault, or a clean end of stream (which for this test is the wrong answer).
-    private static Func<Reactor, TcpConnection, Task> DecryptingHandler(TaskCompletionSource<string> reported)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> DecryptingHandler(TaskCompletionSource<string> reported)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             try
             {

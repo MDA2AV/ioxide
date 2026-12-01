@@ -105,8 +105,9 @@ internal static class StreamResetTests
             // response from another once the upstream fails. The reset ends the body reader, but a read
             // parked on it is woken by a read pass, and a peer told of the reset sends nothing to start one.
             var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            int port = TestServer.Start(async (reactor, conn) =>
+            int port = TestServer.Start(async conn =>
             {
+                Reactor reactor = conn.Reactor;
                 var timer = new RingTimer(reactor);
                 try
                 {
@@ -145,7 +146,7 @@ internal static class StreamResetTests
             // ResetStreamAsync is usually called from a catch, where a throw would replace what the caller is handling.
             var handed = new TaskCompletionSource<Http2ResponseWriter>(TaskCreationOptions.RunContinuationsAsynchronously);
             var never = new TaskCompletionSource();
-            int port = TestServer.Start(async (_, conn) =>
+            int port = TestServer.Start(async conn =>
             {
                 try
                 {
@@ -246,8 +247,9 @@ internal static class StreamResetTests
             (_, int port) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: (reactor, conn) =>
+                quicHandle: conn =>
                 {
+                    Reactor reactor = conn.Reactor;
                     var timer = new RingTimer(reactor);
                     return new Nghttp3Connection(conn).RunAsync(async (_, body, writer) =>
                     {
@@ -277,8 +279,9 @@ internal static class StreamResetTests
             (_, int port) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: (reactor, conn) =>
+                quicHandle: conn =>
                 {
+                    Reactor reactor = conn.Reactor;
                     var timer = new RingTimer(reactor);
                     return new Nghttp3Connection(conn).RunAsync(async (_, writer) =>
                     {
@@ -320,7 +323,7 @@ internal static class StreamResetTests
             (_, int port) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: (_, conn) => new Nghttp3Connection(conn).RunAsync(async (_, writer) =>
+                quicHandle: conn => new Nghttp3Connection(conn).RunAsync(async (_, writer) =>
                 {
                     writer.WriteHeaders(new Nghttp3Response { Status = 200 });
                     await writer.FlushAsync();
@@ -355,8 +358,9 @@ internal static class StreamResetTests
         var server = new H2Server();
         var options = new Http2Options { OnHandlerFault = (_, _) => Interlocked.Increment(ref server.Faults) };
 
-        server.Port = TestServer.Start(async (reactor, conn) =>
+        server.Port = TestServer.Start(async conn =>
         {
+            Reactor reactor = conn.Reactor;
             try
             {
                 await new Http2Connection(server.Frames.Wrap(new TcpConnectionDualPipe(conn)), options).RunAsync(Route(server, reactor));
@@ -686,7 +690,7 @@ internal static class StreamResetTests
         (_, server.Port) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(_ => new ResetCounting(engine, server.Resets)),
-            quicHandle: (reactor, conn) => new Nghttp3Connection(conn, options).RunAsync(Route(server, reactor)));
+            quicHandle: conn => new Nghttp3Connection(conn, options).RunAsync(Route(server, conn.Reactor)));
         return server;
     }
 

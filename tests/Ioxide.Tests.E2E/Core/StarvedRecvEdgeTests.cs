@@ -530,7 +530,7 @@ internal static class StarvedRecvEdgeTests
 
         public Rig(ServerConfig config)
         {
-            (Port, Reactor, _) = TestServer.StartConfigured(async (_, conn) =>
+            (Port, Reactor, _) = TestServer.StartConfigured(async conn =>
             {
                 if (!_byPort.TryGetValue(PeerPortOf(conn.ClientFd), out var entry))
                 {

@@ -11,7 +11,7 @@ namespace ioxide.nghttp3;
 /// and drains its egress back through SendStream. Use from a <c>Reactor.QuicHandle</c>:
 ///
 /// <code>
-/// reactor.QuicHandle = (r, conn) => new Nghttp3Connection(conn).RunAsync(
+/// reactor.QuicHandle = conn => new Nghttp3Connection(conn).RunAsync(
 ///     static request => Nghttp3Response.Text("hello"));
 /// </code>
 ///

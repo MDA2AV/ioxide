@@ -257,7 +257,7 @@ internal static class OffReactorH3FixTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(_ => new TallyQuic(engine)),
-            quicHandle: (_, conn) => serve(conn));
+            quicHandle: conn => serve(conn));
 
         var client = new H3TestClient("127.0.0.1", udpPort);
         client.Connect();

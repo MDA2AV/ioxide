@@ -87,8 +87,9 @@ internal static class Http2BufferedFaultTests
     // through the synchronous overload; otherwise through the asynchronous one, with a lambda that
     // is not async and so throws, or answers, before its task.
     private static int Start(bool native, FaultServer server, bool synchronous)
-        => TestServer.Start(async (reactor, conn) =>
+        => TestServer.Start(async conn =>
         {
+            var reactor = conn.Reactor;
             var timer = new RingTimer(reactor);
             bool counted = false;
             try

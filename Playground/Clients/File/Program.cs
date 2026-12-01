@@ -147,9 +147,9 @@ for (int i = 0; i < threads.Length; i++)
         }
     };
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
-        StaticAssets snapshot = r.GetService<StaticAssets>();   // the one snapshot every reactor shares
+        StaticAssets snapshot = conn.Reactor.GetService<StaticAssets>();   // the one snapshot every reactor shares
         TlsSession? tls = null;
 
         // Request bytes waiting to be framed. Both transports go through this, so the two differ
@@ -161,7 +161,7 @@ for (int i = 0; i < threads.Length; i++)
         {
             if (tlsOn)
             {
-                tls = await r.GetService<TlsService>().AcceptAsync(conn);
+                tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);
 
                 // A request can ride in with the handshake's final flight; serve it before parking
                 // in ReadAsync or the client waits on a response that never comes.

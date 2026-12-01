@@ -103,7 +103,7 @@ for (int i = 0; i < threads.Length; i++)
     // One TlsService per reactor: it owns the BoringSSL contexts and drives handshakes on this ring.
     reactor.OnStart = r => TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         TlsSession? tls = null;
 
@@ -115,7 +115,7 @@ for (int i = 0; i < threads.Length; i++)
 
         try
         {
-            tls = await r.GetService<TlsService>().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);
 
             // A request can ride in with the handshake's final flight - answer it before parking
             // in ReadAsync, or the client waits on a response we never send.

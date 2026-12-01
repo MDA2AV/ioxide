@@ -117,7 +117,7 @@ var threads = new Thread[config.ReactorCount];
 for (int i = 0; i &lt; threads.Length; i++){
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, tcpConnection) =&gt;{
+    reactor.TcpHandle = async tcpConnection =&gt;{
         var reader = new TcpConnectionPipeReader(tcpConnection);
         var writer = new TcpConnectionPipeWriter(tcpConnection);
 
@@ -222,10 +222,10 @@ for (int i = 0; i &lt; threads.Length; i++){
 
     reactor.OnStart = r =&gt; TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, tcpConnection) =&gt;{
+    reactor.TcpHandle = async tcpConnection =&gt;{
         TlsSession? tls = null;
         try{
-            tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(tcpConnection);
+            tls = await tcpConnection.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(tcpConnection);
 
             // TlsConnectionDualPipe hides all the TLS complexity, use it like you would do with plain text pipes
             await using var pipe = new TlsConnectionDualPipe(tcpConnection, tls, ownsSession: false);

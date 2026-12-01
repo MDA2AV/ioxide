@@ -33,7 +33,7 @@ internal static class TcpTimeoutTests
         {
             var closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = StartWith(readMs: 500, sendMs: 0, async (_, conn) =>
+            int port = StartWith(readMs: 500, sendMs: 0, async conn =>
             {
                 try
                 {
@@ -103,7 +103,7 @@ internal static class TcpTimeoutTests
             int accepted = 0;
             var quietClosed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = StartWith(readMs: 500, sendMs: 0, async (reactor, conn) =>
+            int port = StartWith(readMs: 500, sendMs: 0, async conn =>
             {
                 if (!await IsThisTestsConnection(conn))
                 {
@@ -115,7 +115,7 @@ internal static class TcpTimeoutTests
                 {
                     conn.Write("ok"u8);
                     await conn.FlushAsync();
-                    await EchoHandler(reactor, conn);   // the busy one; releases its own ref
+                    await EchoHandler(conn);   // the busy one; releases its own ref
                     return;
                 }
 
@@ -176,7 +176,7 @@ internal static class TcpTimeoutTests
         runner.Test("tcp/read: a handler busy for longer than the read timeout still answers", () =>
         {
             // A slow answer with nothing on the wire meanwhile: the server is not waiting on the peer.
-            int port = StartWith(readMs: 500, sendMs: 0, async (_, conn) =>
+            int port = StartWith(readMs: 500, sendMs: 0, async conn =>
             {
                 try
                 {
@@ -211,7 +211,7 @@ internal static class TcpTimeoutTests
         {
             // A push feed: a read parked throughout and a peer that never answers. The server's own
             // sends restart the clock, so four read timeouts of pushing go through.
-            int port = StartWith(readMs: 500, sendMs: 0, async (_, conn) =>
+            int port = StartWith(readMs: 500, sendMs: 0, async conn =>
             {
                 try
                 {
@@ -249,7 +249,7 @@ internal static class TcpTimeoutTests
         runner.Test("tcp/exit: a handler that lets go sends its peer a FIN", () =>
         {
             // Both clocks off, so only the handler letting go can produce the EOF.
-            int port = StartWith(readMs: 0, sendMs: 0, async (_, conn) =>
+            int port = StartWith(readMs: 0, sendMs: 0, async conn =>
             {
                 try
                 {
@@ -279,7 +279,7 @@ internal static class TcpTimeoutTests
 
         runner.Test("tcp/exit: a peer that ignores the FIN is shut down at the read timeout", () =>
         {
-            int port = StartWith(readMs: 500, sendMs: 0, async (_, conn) =>
+            int port = StartWith(readMs: 500, sendMs: 0, async conn =>
             {
                 try
                 {
@@ -322,7 +322,7 @@ internal static class TcpTimeoutTests
             // shorter than the send takes may not cut the send short.
             byte[] body = new byte[6 * 1024 * 1024];
 
-            int port = StartWith(readMs: 500, sendMs: 10_000, async (_, conn) =>
+            int port = StartWith(readMs: 500, sendMs: 10_000, async conn =>
             {
                 try
                 {
@@ -365,7 +365,7 @@ internal static class TcpTimeoutTests
             // the FIN the client reads to has to come from ShutdownWrite, not from a DecRef.
             var heard = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = StartWith(readMs: 0, sendMs: 0, async (_, conn) =>
+            int port = StartWith(readMs: 0, sendMs: 0, async conn =>
             {
                 try
                 {
@@ -424,7 +424,7 @@ internal static class TcpTimeoutTests
             byte[] body = new byte[6 * 1024 * 1024];
             var inFlight = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = StartWith(readMs: 0, sendMs: 10_000, async (_, conn) =>
+            int port = StartWith(readMs: 0, sendMs: 10_000, async conn =>
             {
                 try
                 {
@@ -498,7 +498,7 @@ internal static class TcpTimeoutTests
             const int SendMs = 500;
             var faulted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = StartWith(readMs: 0, sendMs: SendMs, async (_, conn) =>
+            int port = StartWith(readMs: 0, sendMs: SendMs, async conn =>
             {
                 try
                 {
@@ -609,8 +609,9 @@ internal static class TcpTimeoutTests
         var accepted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var ended = new TaskCompletionSource<(bool Closed, long ElapsedMs, long Flushed)>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        int port = TestServer.StartConfigured(async (reactor, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
+            Reactor reactor = conn.Reactor;
             var clock = new Stopwatch();
             long flushed = 0;
             try
@@ -706,7 +707,7 @@ internal static class TcpTimeoutTests
         var accepted = new TaskCompletionSource<(int Fd, int UserTimeout)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var flushed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        int port = TestServer.StartConfigured(async (_, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
             try
             {
@@ -831,7 +832,7 @@ internal static class TcpTimeoutTests
     }
 
     /// <summary>Answers every read with two bytes, so a test can keep a connection demonstrably alive.</summary>
-    private static async Task EchoHandler(Reactor reactor, TcpConnection conn)
+    private static async Task EchoHandler(TcpConnection conn)
     {
         try
         {
@@ -867,8 +868,8 @@ internal static class TcpTimeoutTests
     /// released, or whatever went wrong instead - and never reports at all while it stays parked,
     /// which is what the control test asserts.
     /// </summary>
-    private static Func<Reactor, TcpConnection, Task> StalledFlushHandler(TaskCompletionSource<string> report)
-        => async (_, conn) =>
+    private static Func<TcpConnection, Task> StalledFlushHandler(TaskCompletionSource<string> report)
+        => async conn =>
         {
             try
             {
@@ -923,7 +924,7 @@ internal static class TcpTimeoutTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_flushInProgress")]
     private static extern ref int FlushInProgressOf(TcpConnection connection);
 
-    private static int StartWith(int readMs, int sendMs, Func<Reactor, TcpConnection, Task> handle)
+    private static int StartWith(int readMs, int sendMs, Func<TcpConnection, Task> handle)
         => TestServer.StartConfigured(handle, new ServerConfig
         {
             RecvBufferSize = 4096,

@@ -80,9 +80,10 @@ internal static class QuicStreamingCreditTests
 
     // A server that paces the upload stream and credits each chunk it consumes. offCycle awaits a
     // RingTimer first, so the ConsumeStreamData call lands outside the datagram's engine cycle.
-    private static Func<Reactor, QuicConnection, Task> PacedSink(UploadObserver obs, bool offCycle)
-        => async (reactor, conn) =>
+    private static Func<QuicConnection, Task> PacedSink(UploadObserver obs, bool offCycle)
+        => async conn =>
         {
+            Reactor reactor = conn.Reactor;
             var timer = new RingTimer(reactor);
             bool paced = false;
             try

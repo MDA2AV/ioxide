@@ -43,7 +43,7 @@ internal static class ReactorSetupTeardownTests
             };
             var reactor = new Reactor(0, config)
             {
-                TcpHandle = (_, connection) =>
+                TcpHandle = connection =>
                 {
                     connection.DecRef();
                     return Task.CompletedTask;
@@ -174,7 +174,7 @@ internal static class ReactorSetupTeardownTests
                     Tcp = new TcpOptions { Port = port },
                 })
                 {
-                    TcpHandle = (_, connection) =>
+                    TcpHandle = connection =>
                     {
                         connection.DecRef();
                         return Task.CompletedTask;
@@ -229,7 +229,7 @@ internal static class ReactorSetupTeardownTests
             Exception? reported = null;
             var reactor = new Reactor(0, new ServerConfig { ReactorCount = 1, RingEntries = 65_536 })
             {
-                TcpHandle = (_, connection) =>
+                TcpHandle = connection =>
                 {
                     connection.DecRef();
                     return Task.CompletedTask;
@@ -276,7 +276,7 @@ internal static class ReactorSetupTeardownTests
                 Tcp = new TcpOptions { Port = (ushort)port },
             })
             {
-                TcpHandle = (_, connection) =>
+                TcpHandle = connection =>
                 {
                     connection.DecRef();
                     return Task.CompletedTask;
@@ -373,7 +373,7 @@ internal static class ReactorSetupTeardownTests
                 bool hadRing = false;
                 using var released = new ManualResetEventSlim();
 
-                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
                 {
                     try
                     {
@@ -447,8 +447,9 @@ internal static class ReactorSetupTeardownTests
             using var released = new CountdownEvent(2);
             using var bothIn = new CountdownEvent(2);
 
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (r, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
+                Reactor r = conn.Reactor;
                 RecvSnapshot snapshot = await conn.ReadAsync();
                 Wire.ReadPath(conn, snapshot);
                 if (snapshot.IsClosed)
@@ -595,7 +596,7 @@ internal static class ReactorSetupTeardownTests
 
         var reactor = new Reactor(0, config)
         {
-            TcpHandle = (_, connection) =>
+            TcpHandle = connection =>
             {
                 connection.DecRef();
                 return Task.CompletedTask;

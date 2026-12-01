@@ -109,8 +109,9 @@ internal static class KeyAndPostureReportingTests
     }
 
     /// <summary>Answers with what the SESSION says the handshake settled on.</summary>
-    private static async Task EchoPosture(Reactor reactor, TcpConnection connection)
+    private static async Task EchoPosture(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? tls = null;
         try
         {

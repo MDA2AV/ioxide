@@ -77,8 +77,9 @@ internal static class PostureTests
             int started = 0;
             Reactor? reactor = null;
 
-            int port = TestServer.Start(async (r, connection) =>
+            int port = TestServer.Start(async connection =>
             {
+                Reactor r = connection.Reactor;
                 Interlocked.Increment(ref started);
                 try
                 {
@@ -368,8 +369,9 @@ internal static class PostureTests
             (string certPath, string keyPath) = TestCert.Ensure();
 
             var finished = new ConcurrentQueue<WeakReference>();
-            (int port, _, _) = TestServer.StartConfigured(async (r, connection) =>
+            (int port, _, _) = TestServer.StartConfigured(async connection =>
             {
+                Reactor r = connection.Reactor;
                 TlsSession? session = null;
                 try
                 {

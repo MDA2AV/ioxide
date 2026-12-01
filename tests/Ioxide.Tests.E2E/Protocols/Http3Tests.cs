@@ -30,7 +30,7 @@ internal static class Http3Tests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Http3Connection(conn).RunAsync(
+                quicHandle: static conn => new Http3Connection(conn).RunAsync(
                     static req => Http3Response.Text("served")));
 
             using var client = new H3TestClient("127.0.0.1", udpPort) { Alpn = "echo" };
@@ -50,7 +50,7 @@ internal static class Http3Tests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Http3Connection(conn).RunAsync(
+                quicHandle: static conn => new Http3Connection(conn).RunAsync(
                     static req => Http3Response.Text(
                         $"pure {Encoding.ASCII.GetString(req.Path.Span)} via {Encoding.ASCII.GetString(req.Method.Span)}")));
 
@@ -71,7 +71,7 @@ internal static class Http3Tests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Http3Connection(conn).RunAsync(
+                quicHandle: static conn => new Http3Connection(conn).RunAsync(
                     static async (_, reader) =>
                     {
                         long total = 0;
@@ -132,8 +132,9 @@ internal static class Http3Tests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (reactor, conn) =>
+            quicHandle: conn =>
             {
+                Reactor reactor = conn.Reactor;
                 var timer = new RingTimer(reactor);
                 return serve(conn, async (path, readBody) =>
                 {

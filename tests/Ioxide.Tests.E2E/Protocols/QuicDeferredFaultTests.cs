@@ -208,8 +208,8 @@ internal static class QuicDeferredFaultTests
     }
 
     /// <summary>Never reads, so the recv queue fills instead of draining.</summary>
-    private static Func<Reactor, QuicConnection, Task> ParkedHandler(TaskCompletionSource park)
-        => async (_, conn) =>
+    private static Func<QuicConnection, Task> ParkedHandler(TaskCompletionSource park)
+        => async conn =>
         {
             try
             {
@@ -221,7 +221,7 @@ internal static class QuicDeferredFaultTests
             }
         };
 
-    private static async Task EchoHandler(Reactor reactor, QuicConnection conn)
+    private static async Task EchoHandler(QuicConnection conn)
     {
         try
         {

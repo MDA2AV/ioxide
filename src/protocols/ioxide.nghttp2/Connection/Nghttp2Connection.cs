@@ -10,7 +10,7 @@ namespace ioxide.nghttp2;
 /// flow control; this owns the socket, the read loop and the handler dispatch.
 ///
 /// <code>
-/// reactor.TcpHandle = (r, conn) =>
+/// reactor.TcpHandle = conn =>
 ///     new Nghttp2Connection(conn).RunAsync(request => Nghttp2Response.Text("hello"));
 /// </code>
 ///

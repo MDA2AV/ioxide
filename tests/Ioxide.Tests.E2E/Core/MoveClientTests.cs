@@ -76,7 +76,7 @@ internal static class MoveClientTests
         {
             var assets = new StaticAssets(AssetsDir());
             var readers = new RingPool<AssetReader>[2];
-            using var fleet = new MoveFleet(2, conn => Handlers.Files(conn.Reactor, conn), onStart: (i, r) =>
+            using var fleet = new MoveFleet(2, conn => Handlers.Files(conn), onStart: (i, r) =>
             {
                 r.AddService(assets);
                 readers[i] = AssetReader.CreatePool(r, readers: 1, bufferBytes: 64 * 1024);

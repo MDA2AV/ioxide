@@ -10,7 +10,7 @@ namespace ioxide.httpclient;
 /// <code>
 /// reactor.OnStart = r => HttpClientPool.Start(r, new HttpClientOptions { Host = "10.0.0.7", Port = 8080 });
 /// ...
-/// var upstream = reactor.GetService&lt;HttpClientPool&gt;();
+/// var upstream = conn.Reactor.GetService&lt;HttpClientPool&gt;();   // in a handler
 /// using HttpClientResponse response = await upstream.GetAsync("/api/things"u8);
 /// </code>
 /// </summary>

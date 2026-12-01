@@ -192,8 +192,10 @@
     <p>So a handler may find itself on another reactor after a read, or after a flush or a file read that a
     read waits beside (one asked for while the connection is between two reactors resumes on the one it is
     leaving), and an HTTP/2 request handler after any wait on its request or response: take what belongs
-    to a reactor from <code>Reactor.Current</code> then, or set <code>conn.Pinned</code> while it can't
-    follow. What runs elsewhere and has to get to the connection's reactor keeps <code>conn.RingHost</code>
+    to a reactor from <code>Reactor.Current</code> then (a pool with its own <code>Current</code>:
+    <code>RingPool&lt;T&gt;.Current</code>, <code>PgPool.Current</code>; a <code>RingPool</code> kept from
+    before refuses a rent on another reactor), or set <code>conn.Pinned</code> while it can't
+    follow. The handler is given the connection alone, so it has no reactor of its own to keep. What runs elsewhere and has to get to the connection's reactor keeps <code>conn.RingHost</code>
     instead of a reactor, and switches to it: <code>await new ReactorSwitch(conn.RingHost)</code> lands on the
     reactor serving the connection when it gets there, and what is posted through it follows the connection
     too. Without the option it is the reactor itself. ioxide's HTTP/2 stacks (given the connection or one of
@@ -206,8 +208,8 @@
     that reactor reads fills the connection's recv queue, which resets it.</p>
 
     <h2>Wiring and services</h2>
-    <p>Three seams connect an application: <code>TcpHandle</code> (the per-connection loop, with
-    <code>QuicHandle</code> its QUIC twin), <code>OnStart</code> (runs on the reactor thread before
+    <p>Three seams connect an application: <code>TcpHandle</code> (the per-connection loop, given the
+    connection alone, with <code>QuicHandle</code> its QUIC twin), <code>OnStart</code> (runs on the reactor thread before
     serving - open ring-native clients
     here so they bind to this reactor's ring), and typed services
     (<code>AddService&lt;T&gt;</code> / <code>GetService&lt;T&gt;</code>) so one reactor can carry

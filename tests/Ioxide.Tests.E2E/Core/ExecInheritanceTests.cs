@@ -34,7 +34,7 @@ internal static class ExecInheritanceTests
             RingSocket? ringSocket = null;
 
             (int port, _, _) = TestServer.StartConfigured(
-                (_, conn) => HoldConnection(conn, accepted),
+                conn => HoldConnection(conn, accepted),
                 new ServerConfig
                 {
                     RecvBufferSize = 4096, RecvSlots = 64,

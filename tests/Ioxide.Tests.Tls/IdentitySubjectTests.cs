@@ -148,7 +148,7 @@ internal static class IdentitySubjectTests
         (string ca, string serverCert, string serverKey, _, _, _, _) = TestCert.EnsureMutualTls();
         (string certPath, string keyPath) = MintClient(tag, subjectDer);
 
-        int port = TestServer.Start((r, c) => Report(r, c, withDotNetName), r => TlsService.Start(r, new TlsOptions
+        int port = TestServer.Start(c => Report(c.Reactor, c, withDotNetName), r => TlsService.Start(r, new TlsOptions
         {
             CertificatePath = serverCert,
             KeyPath = serverKey,

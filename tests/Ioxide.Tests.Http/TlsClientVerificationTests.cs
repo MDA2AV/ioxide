@@ -304,8 +304,9 @@ internal static class TlsClientVerificationTests
         return TestServer.Start(ProxyHandler, onStart: reactor => HttpClientPool.Start(reactor, options));
     }
 
-    private static async Task ProxyHandler(Reactor reactor, TcpConnection connection)
+    private static async Task ProxyHandler(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         try
         {
             HttpClientPool upstream = reactor.GetService<HttpClientPool>()!;

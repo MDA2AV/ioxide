@@ -81,7 +81,7 @@ internal static class RecvBufferReclaimTests
             // The leaky shape, on purpose: read (which pulls a buffer into the reader's chain),
             // answer, and return without Complete() and without advancing. Every connection walks
             // off with at least one buffer.
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
 
@@ -109,7 +109,7 @@ internal static class RecvBufferReclaimTests
             // holds nothing, completed after a second one registered, evicted the LIVE holder and
             // put the original leak straight back - silently, because the common path has one
             // reader and never notices.
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var first = new TcpConnectionPipeReader(conn);
                 var second = new TcpConnectionPipeReader(conn);   // now the registered holder
@@ -137,7 +137,7 @@ internal static class RecvBufferReclaimTests
             // leak reintroduced by the fix for it. TlsConnectionDualPipe.DisposeAsync produces this
             // shape on the kTLS RX column, and so does any read-timeout handler, since
             // CancelPendingRead only sets a flag and never wakes a parked read.
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
 
@@ -166,7 +166,7 @@ internal static class RecvBufferReclaimTests
             // returns it only once drained, and it has no disposal of its own. Reading one byte of
             // several leaves that buffer held - the shape an aborted SslStream handshake or a
             // truncated record produces, which is what Playground/Tls/SslStream runs on.
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var stream = new TcpConnectionStream(conn);
 
@@ -195,7 +195,7 @@ internal static class RecvBufferReclaimTests
             // A fresh stream per round, each reading one byte of eight and leaving the rest held.
             var report = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 int served = 0;
                 try
@@ -262,7 +262,7 @@ internal static class RecvBufferReclaimTests
             // The control. Same shape, same tiny group, but the handler completes its reader - the
             // path that already worked. If this ever fails, the group is being drained by something
             // other than the defect under test and the assertion above proves nothing.
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
                 try

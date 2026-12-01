@@ -70,11 +70,16 @@ public sealed unsafe partial class Reactor : IRingHost
     public Action<Reactor>? OnStart;
 
     /// <summary>
-    /// The per-connection TCP handler, invoked once per accepted connection (CQE accept path), with the reactor that
-    /// accepted it. Under <see cref="TcpOptions.Rebalance"/> that need not be the one it is on later
-    /// (<see cref="TcpConnection.Reactor"/>).
+    /// The per-connection TCP handler, invoked once per accepted connection (CQE accept path), on the reactor that
+    /// accepted it.
     /// </summary>
-    public Func<Reactor, TcpConnection, Task> TcpHandle = null!;
+    /// <remarks>
+    /// It is given the connection alone. Under <see cref="TcpOptions.Rebalance"/> the connection can change reactors at
+    /// a read, so the reactor a handler started on is not kept: what belongs to a reactor is taken where it is used,
+    /// from the connection (<see cref="TcpConnection.Reactor"/>, <see cref="TcpConnection.RingHost"/>) or from the
+    /// thread's reactor (<see cref="Current"/>, <c>RingPool&lt;T&gt;.Current</c>, <c>PgPool.Current</c>).
+    /// </remarks>
+    public Func<TcpConnection, Task> TcpHandle = null!;
 
     /// <summary>
     /// Raised on the reactor's own thread when it is ending because of a fault rather than a
@@ -95,9 +100,10 @@ public sealed unsafe partial class Reactor : IRingHost
     /// <summary>
     /// The per-connection QUIC handler, invoked once per adopted connection (CID demux path).
     /// Null: no handler is launched (raw engine mode, e.g. a custom <see cref="QuicConnection"/>
-    /// subclass consuming its own events).
+    /// subclass consuming its own events). It is given the connection alone, which stays on its reactor for its
+    /// life (<see cref="QuicConnection.Reactor"/>).
     /// </summary>
-    public Func<Reactor, QuicConnection, Task>? QuicHandle;
+    public Func<QuicConnection, Task>? QuicHandle;
 
     public void SubmitConnect(int fd, nint sockaddr, int sockaddrLen, IRingCompletion completion)
     {

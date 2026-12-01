@@ -43,7 +43,7 @@ internal static class LetGoChaosTests
         }
     }
 
-    private static async Task Http2(Reactor _, TcpConnection conn)
+    private static async Task Http2(TcpConnection conn)
     {
         try
         {
@@ -55,7 +55,7 @@ internal static class LetGoChaosTests
         }
     }
 
-    private static async Task Nghttp2(Reactor _, TcpConnection conn)
+    private static async Task Nghttp2(TcpConnection conn)
     {
         try
         {

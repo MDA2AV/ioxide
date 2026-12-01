@@ -397,7 +397,7 @@ internal static class StarvedRecvTests
                 RecvSlots = 4,
                 Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 64, RecvQueueEntries = 64 },
             };
-            (int port, _, _) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, _, _) = TestServer.StartConfigured(async conn =>
             {
                 try
                 {
@@ -563,7 +563,7 @@ internal static class StarvedRecvTests
         public Server(ServerConfig config, params Role[] roles)
         {
             Peers = roles.Select((role, i) => new Peer(i, role)).ToArray();
-            (Port, Reactor, _) = TestServer.StartConfigured(async (_, conn) =>
+            (Port, Reactor, _) = TestServer.StartConfigured(async conn =>
             {
                 if (!_byPort.TryGetValue(PeerPortOf(conn.ClientFd), out Peer? peer))
                 {

@@ -315,7 +315,7 @@ for (int i = 0; i &lt; threads.Length; i++)
     // handshakes on this ring.
     reactor.OnStart = r =&gt; TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
 
@@ -323,7 +323,7 @@ for (int i = 0; i &lt; threads.Length; i++)
         {
             // The certificate is chosen inside this handshake, from the name the client sent.
             // Nothing after it changes: the session reads and writes the same either way.
-            tls = await r.GetService&lt;TlsService&gt;()!.AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;()!.AcceptAsync(conn);
 
             while (true)
             {
@@ -464,12 +464,12 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.OnStart = r =&gt; TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
         try
         {
-            tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // Who connected. Null means the peer offered no certificate, which only happens when
             // RequireClientCertificate is off - a certificate that failed to verify never reaches
@@ -663,12 +663,12 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.OnStart = r =&gt; TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
         try
         {
-            tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // Who connected. Null means the peer offered no certificate, which only happens when
             // RequireClientCertificate is off - a certificate that failed to verify never reaches
@@ -840,7 +840,7 @@ for (int i = 0; i &lt; threads.Length; i++)
     // ten names costs what serving one does.
     reactor.OnStart = r =&gt; TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
 
@@ -848,7 +848,7 @@ for (int i = 0; i &lt; threads.Length; i++)
         {
             // The certificate is chosen inside this call, from the name the client sent. Nothing
             // after it changes: the HTTP/2 code below is what the h2c sample runs.
-            tls = await r.GetService&lt;TlsService&gt;()!.AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;()!.AcceptAsync(conn);
 
             await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
 
@@ -1036,7 +1036,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.OnStart = r =&gt; Volatile.Write(ref services[id], TlsService.Start(r, tlsOptions));
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
 
@@ -1044,7 +1044,7 @@ for (int i = 0; i &lt; threads.Length; i++)
         {
             // Whichever generation is published at this instant. A connection that is already up
             // keeps what it handshook with.
-            tls = await r.GetService&lt;TlsService&gt;()!.AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;()!.AcceptAsync(conn);
 
             await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
 
@@ -1172,7 +1172,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (_, connection) =&gt;
+    reactor.QuicHandle = connection =&gt;
         new Http3Connection(connection).RunAsync(_ =&gt;
         {
             // The certificate was chosen during the handshake, before this ever runs. Routing a
@@ -1323,7 +1323,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (_, connection) =&gt;
+    reactor.QuicHandle = connection =&gt;
         new Http3Connection(connection).RunAsync(_ =&gt;
         {
             // What the SERVER believes it published. The client&#x27;s view is the certificate it just
@@ -1545,7 +1545,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.OnStart = r =&gt; TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
         try
@@ -1553,7 +1553,7 @@ for (int i = 0; i &lt; threads.Length; i++)
             // Which door? This branch is the entire difference between the two.
             if (conn.ListenerPort == tlsPort)
             {
-                tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+                tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
                 await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
                 await ServeAsync(pipe, response);
             }
@@ -1710,7 +1710,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         SslStream? ssl = null;
         try
@@ -1831,7 +1831,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -1924,7 +1924,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -1934,7 +1934,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 
                 // Off to the thread pool and back: everything after the switch runs on the reactor.
                 await Task.Yield();
-                await new ReactorSwitch(r);
+                await new ReactorSwitch(conn.RingHost);
 
                 while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                 {
@@ -2017,7 +2017,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -2032,10 +2032,10 @@ for (int i = 0; i &lt; threads.Length; i++)
 
                 // Ordinary thread-pool work, awaited from a reactor handler, then home again.
                 string json = await Task.Run(static () =&gt; JsonSerializer.Serialize(&quot;hello world&quot;));
-                await new ReactorSwitch(r);
+                await new ReactorSwitch(conn.RingHost);
 
                 // We should be back on the reactor here. If not, say so once.
-                if (!r.OnReactorThread &amp;&amp; Interlocked.Exchange(ref offReactorSeen, 1) == 0)
+                if (!conn.RingHost.OnReactorThread &amp;&amp; Interlocked.Exchange(ref offReactorSeen, 1) == 0)
                 {
                     Console.WriteLine(&quot;[taskrun] continuation resumed OFF the reactor&quot;);
                 }
@@ -2157,12 +2157,12 @@ for (int i = 0; i &lt; threads.Length; i++)
         KernelRx        = kernelRx,                        // kTLS decrypt: needs KernelTx; experimental (see the knob above)
     });
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
         try
         {
-            tls = await r.GetService&lt;TlsService&gt;()!.AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;()!.AcceptAsync(conn);
 
             if (tls.NegotiatedAlpn == &quot;h2&quot;)
             {
@@ -2340,9 +2340,13 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         SslStream? ssl = null;
+
+        // The stack over an SslStream can&#x27;t see the connection, so it stays on this reactor: with TcpOptions.Rebalance
+        // the connection has to stay too, or its reads would cross to here from wherever it went.
+        conn.Pinned = true;
         try
         {
             ssl = new SslStream(new TcpConnectionStream(conn), leaveInnerStreamOpen: false);
@@ -2466,7 +2470,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (r, conn) =&gt; new Http3Connection(conn).RunAsync(_ =&gt; response);
+    reactor.QuicHandle = conn =&gt; new Http3Connection(conn).RunAsync(_ =&gt; response);
 
     threads[i] = new Thread(reactor.Run) { Name = $&quot;reactor-{i}&quot; };
     threads[i].Start();
@@ -2553,7 +2557,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (r, conn) =&gt;
+    reactor.QuicHandle = conn =&gt;
         new Nghttp3Connection(conn).RunAsync(async (request, writer) =&gt;
         {
             bool endless = request.Path.Span.SequenceEqual(&quot;/feed&quot;u8);
@@ -2673,7 +2677,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (r, conn) =&gt;
+    reactor.QuicHandle = conn =&gt;
         new Nghttp3Connection(conn, h3Options).RunAsync(async (request, body, writer) =&gt;
         {
             bool upload = request.Path.Span.SequenceEqual(&quot;/upload&quot;u8);
@@ -2841,7 +2845,7 @@ for (int i = 0; i &lt; threads.Length; i++)
     var reactor = new Reactor(i, config);
 
     // The handler takes both halves: the body reader to read the request, the writer to answer it.
-    reactor.QuicHandle = (r, conn) =&gt;
+    reactor.QuicHandle = conn =&gt;
         new Http3Connection(conn).RunAsync(async (request, body, writer) =&gt;
         {
             bool endless = request.Path.Span.SequenceEqual(&quot;/feed&quot;u8);
@@ -3017,7 +3021,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (_, connection) =&gt;
+    reactor.QuicHandle = connection =&gt;
         new Http3Connection(connection).RunAsync(_ =&gt;
         {
             // Read HERE, per request - not where the connection is accepted. That callback runs
@@ -3169,12 +3173,12 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (r, quicConn) =&gt;
+    reactor.QuicHandle = quicConn =&gt;
     {
         var h3 = new Nghttp3Connection(quicConn, h3Options);
         lock (live)
         {
-            live.Add((r, h3));
+            live.Add((quicConn.Reactor, h3));
         }
 
         // No body reader in the handler, unlike Nghttp3Request - that one parameter is the whole difference.
@@ -3193,7 +3197,7 @@ for (int i = 0; i &lt; threads.Length; i++)
         });
     };
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -3323,7 +3327,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = async (r, conn) =&gt;
+    reactor.QuicHandle = async conn =&gt;
     {
         // Peek only - the items stay queued for whichever branch takes over.
         await conn.ReadAsync();
@@ -3593,13 +3597,13 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         // One timer for the connection&#x27;s whole life, re-armed per request. A timer carries ONE
         // wait at a time - one request&#x27;s worth on HTTP/1.1; waiting on several deadlines at
         // once wants a timer each. The reactor is what it submits to, so the deadline rides the
         // ring this connection already lives on.
-        var timer = new RingTimer(r);
+        var timer = new RingTimer(conn.Reactor);
 
         // The body names the wait, so the response cannot be pre-encoded the way Tcp/Raw&#x27;s is.
         // Per connection rather than per request, so it still allocates nothing per answer.
@@ -3800,11 +3804,11 @@ for (int i = 0; i &lt; threads.Length; i++)
         });
     };
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
-            HttpClientPool upstream = r.GetService&lt;HttpClientPool&gt;()!;
+            HttpClientPool upstream = conn.Reactor.GetService&lt;HttpClientPool&gt;()!;
 
             while (true)
             {
@@ -3953,7 +3957,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         var reader = new TcpConnectionPipeReader(conn);
         var writer = new TcpConnectionPipeWriter(conn);
@@ -4065,7 +4069,7 @@ for (int i = 0; i &lt; threads.Length; i++)
     var reactor = new Reactor(i, config);
 
     // The handler. It runs on the reactor thread and every await resumes right back on it.
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -4186,7 +4190,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     // Identical to Tcp.Raw on purpose: the read surface doesn&#x27;t change with the mode, so a
     // handler written against the shared ring runs unmodified here.
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -4346,7 +4350,7 @@ for (int i = 0; i &lt; threads.Length; i++)
     // One TlsService per reactor: it owns the BoringSSL contexts and drives handshakes on this ring.
     reactor.OnStart = r =&gt; TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
 
@@ -4360,7 +4364,7 @@ for (int i = 0; i &lt; threads.Length; i++)
         {
             // The handshake reads and writes through this same connection; after it, the socket
             // carries kTLS records the kernel en/decrypts.
-            tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // A request can ride in with the handshake&#x27;s final flight - answer it before parking
             // in ReadAsync, or the client waits on a response we never send.
@@ -4561,12 +4565,12 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.OnStart = r =&gt; TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
         try
         {
-            tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // From here down, nothing knows or cares which backend is in use.
             await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
@@ -4720,7 +4724,7 @@ for (int i = 0; i &lt; threads.Length; i++)
     // One TlsService per reactor: it owns the BoringSSL contexts and drives handshakes on this ring.
     reactor.OnStart = r =&gt; TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
 
@@ -4732,7 +4736,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 
         try
         {
-            tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // A request can ride in with the handshake&#x27;s final flight - answer it before parking
             // in ReadAsync, or the client waits on a response we never send.
@@ -4931,7 +4935,7 @@ for (int i = 0; i &lt; threads.Length; i++)
     // One TlsService per reactor: it owns the BoringSSL contexts and drives handshakes on this ring.
     reactor.OnStart = r =&gt; TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
 
@@ -4946,7 +4950,7 @@ for (int i = 0; i &lt; threads.Length; i++)
             // The handshake reads and writes through this same connection. Unlike Tls/Ktls, no
             // ULP is attached afterwards - the socket stays an ordinary TCP socket and every
             // record is made and opened by BoringSSL.
-            tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // A request can ride in with the handshake&#x27;s final flight - answer it before parking
             // in ReadAsync, or the client waits on a response we never send.
@@ -5147,12 +5151,12 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.OnStart = r =&gt; TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
         try
         {
-            tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // From here down, nothing knows or cares which backend is in use.
             await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
@@ -5278,7 +5282,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -5377,7 +5381,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -5485,7 +5489,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -5586,7 +5590,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -5719,7 +5723,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -5802,7 +5806,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -5898,7 +5902,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -6024,7 +6028,7 @@ for (int id = 0; id &lt; threads.Length; id++)
 {
     var reactor = new Reactor(id, config);
 
-    reactor.QuicHandle = async (r, conn) =&gt;
+    reactor.QuicHandle = async conn =&gt;
     {
         var pipe = new QuicConnectionDualPipe(conn);
 
@@ -6140,7 +6144,7 @@ for (int id = 0; id &lt; threads.Length; id++)
 {
     var reactor = new Reactor(id, config);
 
-    reactor.QuicHandle = async (r, conn) =&gt;
+    reactor.QuicHandle = async conn =&gt;
     {
         try
         {
@@ -6302,12 +6306,12 @@ for (int i = 0; i &lt; threads.Length; i++)
     // Nghttp3Connection owns the connection&#x27;s read loop: it feeds stream data into nghttp3,
     // assembles each request - headers, body and all - and calls your function once per request.
     // QPACK, control streams, fin and stream teardown are its problem, not yours.
-    reactor.QuicHandle = (r, quicConn) =&gt;
+    reactor.QuicHandle = quicConn =&gt;
     {
         var h3 = new Nghttp3Connection(quicConn, h3Options);
         lock (live)
         {
-            live.Add((r, h3));
+            live.Add((quicConn.Reactor, h3));
         }
 
         return h3.RunAsync(async (request, body) =&gt;
@@ -6332,7 +6336,7 @@ for (int i = 0; i &lt; threads.Length; i++)
     };
 
     // ---- plain HTTP/1.1 on tcp :8080 ---------------------------------------------------------
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -6547,15 +6551,15 @@ for (int i = 0; i &lt; threads.Length; i++)
         });
     };
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
-        HttpClientPool client = r.GetService&lt;HttpClientPool&gt;();
+        HttpClientPool client = conn.Reactor.GetService&lt;HttpClientPool&gt;();
         TlsSession? tls = null;
 
         try
         {
             // The handshake reads and writes through this same connection.
-            tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // A request can ride in with the handshake&#x27;s final flight - answer it before parking
             // in ReadAsync, or the client waits on a response we never send.
@@ -6782,14 +6786,14 @@ for (int i = 0; i &lt; threads.Length; i++)
         });
     };
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
-        HttpClientPool client = r.GetService&lt;HttpClientPool&gt;();
+        HttpClientPool client = conn.Reactor.GetService&lt;HttpClientPool&gt;();
         TlsSession? tls = null;
 
         try
         {
-            tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // The pipe decrypts as it is read, so everything below is the cleartext sample -
             // and the pipe resumes inline on this reactor, so the upstream call below does too.
@@ -6979,9 +6983,9 @@ for (int i = 0; i &lt; threads.Length; i++)
         });
     };
 
-    reactor.QuicHandle = (r, conn) =&gt;
+    reactor.QuicHandle = conn =&gt;
     {
-        HttpClientPool client = r.GetService&lt;HttpClientPool&gt;();
+        HttpClientPool client = conn.Reactor.GetService&lt;HttpClientPool&gt;();
 
         // Buffered + async: each request dispatches with its body assembled, and the handler may
         // await - the upstream round trip resumes inline on this reactor.
@@ -7121,9 +7125,9 @@ for (int id = 0; id &lt; threads.Length; id++)
     // one thread.
     reactor.OnStart = r =&gt; HttpClientPool.Start(r, upstream);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
-        HttpClientPool http = r.GetService&lt;HttpClientPool&gt;();
+        HttpClientPool http = conn.Reactor.GetService&lt;HttpClientPool&gt;();
 
         try
         {
@@ -7250,9 +7254,9 @@ for (int id = 0; id &lt; threads.Length; id++)
     reactor.OnStart = r =&gt; r.AddService(new Gateway(
         [.. origins.Select(origin =&gt; new Route(origin, HttpClientPool.Start(r, origin.Options)))]));
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
-        Gateway gateway = r.GetService&lt;Gateway&gt;();
+        Gateway gateway = conn.Reactor.GetService&lt;Gateway&gt;();
 
         try
         {
@@ -7454,14 +7458,14 @@ for (int id = 0; id &lt; threads.Length; id++)
             origin.Options with { Tls = origin.Tls is null ? null : TlsClientContext.Create(origin.Tls) })))]));
     };
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
-        Gateway gateway = r.GetService&lt;Gateway&gt;();
+        Gateway gateway = conn.Reactor.GetService&lt;Gateway&gt;();
         TlsSession? tls = null;
 
         try
         {
-            tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // From here down the connection is a pipe: plaintext in, plaintext out.
             await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
@@ -7677,7 +7681,7 @@ for (int i = 0; i &lt; threads.Length; i++)
     // PgPool.Current, this thread&#x27;s reactor&#x27;s pool. One pool per reactor, no sharing, no lock.
     reactor.OnStart = r =&gt; PgPool.Start(r, pgOptions);
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
         try
         {
@@ -7893,9 +7897,9 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
     };
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
-        IDatabase db = (await r.GetService&lt;Task&lt;ConnectionMultiplexer&gt;&gt;()).GetDatabase();
+        IDatabase db = (await conn.Reactor.GetService&lt;Task&lt;ConnectionMultiplexer&gt;&gt;()).GetDatabase();
 
         try
         {
@@ -8113,9 +8117,9 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
     };
 
-    reactor.TcpHandle = async (r, conn) =&gt;
+    reactor.TcpHandle = async conn =&gt;
     {
-        StaticAssets snapshot = r.GetService&lt;StaticAssets&gt;();   // the one snapshot every reactor shares
+        StaticAssets snapshot = conn.Reactor.GetService&lt;StaticAssets&gt;();   // the one snapshot every reactor shares
         TlsSession? tls = null;
 
         // Request bytes waiting to be framed. Both transports go through this, so the two differ
@@ -8127,7 +8131,7 @@ for (int i = 0; i &lt; threads.Length; i++)
         {
             if (tlsOn)
             {
-                tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);
+                tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
                 // A request can ride in with the handshake&#x27;s final flight; serve it before parking
                 // in ReadAsync or the client waits on a response that never comes.
@@ -8258,12 +8262,12 @@ static async Task SendSlabAsync(TcpConnection conn, TlsSession? tls, AssetCache.
 // encrypts into the slab. Files bigger than the buffer take several reads at advancing offsets,
 // one flush each.
 //
-// The readers are the pool of the reactor this request runs on, Reactor.Current, not of the one that
-// accepted the connection: with TcpOptions.Rebalance a connection can change reactors at a read, and
-// a pool kept from the accepting reactor would send every file read back there.
+// The readers are the pool of the reactor this request runs on, taken where they are rented: with
+// TcpOptions.Rebalance a connection can change reactors at a read, and a pool kept from before
+// refuses a rent on another reactor.
 static async Task SendBufferedAsync(TcpConnection conn, TlsSession? tls, AssetCache.Asset asset)
 {
-    RingPool&lt;AssetReader&gt; readers = Reactor.Current!.GetService&lt;RingPool&lt;AssetReader&gt;&gt;();
+    RingPool&lt;AssetReader&gt; readers = RingPool&lt;AssetReader&gt;.Current;
     AssetReader reader = await readers.RentAsync();
     try
     {

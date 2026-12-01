@@ -76,7 +76,7 @@ internal static class TlsLetGoBufferTests
         };
     }
 
-    private static void Run(Func<Reactor, TcpConnection, Task> handler, TlsOptions options, LetGoDriver.Mode mode, LetGoDriver.Ending ending, Func<int, Socket> letGoClient)
+    private static void Run(Func<TcpConnection, Task> handler, TlsOptions options, LetGoDriver.Mode mode, LetGoDriver.Ending ending, Func<int, Socket> letGoClient)
     {
         int port = TestServer.StartConfigured(handler, LetGoDriver.Configure(mode, ending), r => TlsService.Start(r, options)).Port;
 
@@ -84,8 +84,9 @@ internal static class TlsLetGoBufferTests
             Client.GetTls(port, "/", LetGoDriver.GraceMs).Status == 200), mode, ending);
     }
 
-    private static async Task Pipes(Reactor reactor, TcpConnection conn)
+    private static async Task Pipes(TcpConnection conn)
     {
+        Reactor reactor = conn.Reactor;
         TlsSession? tls = null;
         try
         {
@@ -108,8 +109,9 @@ internal static class TlsLetGoBufferTests
         }
     }
 
-    private static async Task RawSession(Reactor reactor, TcpConnection conn)
+    private static async Task RawSession(TcpConnection conn)
     {
+        Reactor reactor = conn.Reactor;
         TlsSession? tls = null;
         try
         {

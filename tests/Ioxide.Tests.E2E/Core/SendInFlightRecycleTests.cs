@@ -148,7 +148,7 @@ internal static class SendInFlightRecycleTests
             // The teardown waits for the send, and the handler is away on an unrelated await when that
             // send completes - so the completion alone has to let the connection go. One that is never
             // let go never closes its fd, so descriptors climb once per round.
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 try
                 {
@@ -199,7 +199,7 @@ internal static class SendInFlightRecycleTests
 
     /// <summary>A server answering every '\n' with one response, each written and flushed alone.</summary>
     private static int StartPipelined(TcpOptions tcp, NextResponse next) =>
-        TestServer.StartConfigured(async (_, conn) =>
+        TestServer.StartConfigured(async conn =>
         {
             byte[]? cached = null;
 

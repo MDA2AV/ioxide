@@ -139,12 +139,12 @@ for (int i = 0; i < threads.Length; i++)
     // Nghttp3Connection owns the connection's read loop: it feeds stream data into nghttp3,
     // assembles each request - headers, body and all - and calls your function once per request.
     // QPACK, control streams, fin and stream teardown are its problem, not yours.
-    reactor.QuicHandle = (r, quicConn) =>
+    reactor.QuicHandle = quicConn =>
     {
         var h3 = new Nghttp3Connection(quicConn, h3Options);
         lock (live)
         {
-            live.Add((r, h3));
+            live.Add((quicConn.Reactor, h3));
         }
 
         return h3.RunAsync(async (request, body) =>
@@ -169,7 +169,7 @@ for (int i = 0; i < threads.Length; i++)
     };
 
     // ---- plain HTTP/1.1 on tcp :8080 ---------------------------------------------------------
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         try
         {

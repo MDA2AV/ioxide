@@ -64,7 +64,7 @@ internal static class H3BodyTruncationTests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: (_, conn) => new Http3Connection(conn).RunAsync(
+                quicHandle: conn => new Http3Connection(conn).RunAsync(
                     req =>
                     {
                         Volatile.Write(ref served, req.Body.Length);
@@ -96,7 +96,7 @@ internal static class H3BodyTruncationTests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: (_, conn) => new Http3Connection(conn).RunAsync(
+                quicHandle: conn => new Http3Connection(conn).RunAsync(
                     req =>
                     {
                         Volatile.Write(ref served, req.Body.Length);
@@ -200,7 +200,7 @@ internal static class H3BodyTruncationTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (_, conn) => new Http3Connection(conn).RunAsync(
+            quicHandle: conn => new Http3Connection(conn).RunAsync(
                 async (_, reader, writer) =>
                 {
                     writer.WriteHeaders(new Http3Response { Status = 200 });
@@ -266,7 +266,7 @@ internal static class H3BodyTruncationTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (_, conn) => native
+            quicHandle: conn => native
                 ? new Nghttp3Connection(conn).RunAsync(async (_, body) =>
                     Nghttp3Response.Text(await ReadToEnd(body.ReadAsync, readTen, ended)))
                 : new Http3Connection(conn).RunAsync(async (_, body) =>
@@ -335,7 +335,7 @@ internal static class H3BodyTruncationTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (_, conn) => new Http3Connection(conn).RunAsync(
+            quicHandle: conn => new Http3Connection(conn).RunAsync(
                 async (_, body) =>
                 {
                     started.TrySetResult();
@@ -404,7 +404,7 @@ internal static class H3BodyTruncationTests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: (_, conn) => new Http3Connection(conn).RunAsync(
+                quicHandle: conn => new Http3Connection(conn).RunAsync(
                     req =>
                     {
                         Interlocked.Increment(ref served);

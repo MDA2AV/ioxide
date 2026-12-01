@@ -74,7 +74,7 @@ internal static class QuicFleetJoinTests
         });
     }
 
-    private static async Task EchoHandler(Reactor reactor, QuicConnection conn)
+    private static async Task EchoHandler(QuicConnection conn)
     {
         try
         {

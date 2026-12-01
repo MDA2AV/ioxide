@@ -40,8 +40,9 @@ internal static class TimerTests
     }).Port;
 
     // A 20ms wait, then the path's count of 1ms waits in one pass, so the 1025th grows the table.
-    private static async Task QueueThenGrow(Reactor r, TcpConnection conn)
+    private static async Task QueueThenGrow(TcpConnection conn)
     {
+        Reactor r = conn.Reactor;
         try
         {
             RecvSnapshot snapshot = await conn.ReadAsync();
@@ -97,8 +98,9 @@ internal static class TimerTests
 
     // Answers after the milliseconds named in the path, holding one timer for the connection and
     // re-arming it per request - the shape a caller is meant to use.
-    private static async Task Delay(Reactor r, TcpConnection conn)
+    private static async Task Delay(TcpConnection conn)
     {
+        Reactor r = conn.Reactor;
         var timer = new RingTimer(r);
         try
         {

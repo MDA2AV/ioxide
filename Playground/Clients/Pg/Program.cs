@@ -96,7 +96,7 @@ for (int i = 0; i < threads.Length; i++)
     // PgPool.Current, this thread's reactor's pool. One pool per reactor, no sharing, no lock.
     reactor.OnStart = r => PgPool.Start(r, pgOptions);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         try
         {

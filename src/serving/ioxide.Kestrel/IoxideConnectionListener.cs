@@ -67,7 +67,7 @@ internal sealed class IoxideConnectionListener : IConnectionListener
         {
             var reactor = new Reactor(i, cfg);
             var scheduler = new ReactorPipeScheduler(reactor);
-            reactor.TcpHandle = (_, conn) => HandleConnectionAsync(scheduler, conn);
+            reactor.TcpHandle = conn => HandleConnectionAsync(scheduler, conn);
             // Per-reactor startup, on the reactor's own thread: start the TLS service if configured, then
             // run the user's hook (PgPool.Start, AssetReader.CreatePool, ...).
             var tls = _tlsOptions;

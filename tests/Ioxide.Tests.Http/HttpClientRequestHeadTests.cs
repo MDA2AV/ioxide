@@ -31,7 +31,7 @@ internal static class HttpClientRequestHeadTests
             runner.Test($"httpclient h1: refuses {what} before writing anything", () =>
             {
                 var received = new ConcurrentQueue<string>();
-                int origin = TestServer.Start((_, connection) => RecordingOrigin(connection, received));
+                int origin = TestServer.Start(connection => RecordingOrigin(connection, received));
                 int proxy = TestServer.Start(ProxyHandler, onStart: reactor => HttpClientPool.Start(reactor,
                     new HttpClientOptions { Host = "127.0.0.1", Port = (ushort)origin, PoolSize = 1 }));
 
@@ -51,8 +51,9 @@ internal static class HttpClientRequestHeadTests
 
     // The request each case names; anything else is the clean one. The readiness probe TestServer
     // opens carries no request and is skipped, so the origin sees only what a test sent.
-    private static async Task ProxyHandler(Reactor reactor, TcpConnection connection)
+    private static async Task ProxyHandler(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         try
         {
             HttpClientPool upstream = reactor.GetService<HttpClientPool>()!;

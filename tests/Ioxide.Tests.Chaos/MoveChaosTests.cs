@@ -22,7 +22,7 @@ internal static class MoveChaosTests
             {
                 int seed = Environment.TickCount;
                 ServerConfig tight = Tight(config());
-                (int port, Reactor[] reactors, Thread[] threads) = TestServer.StartFleet(3, (_, conn) => Handle(conn), tight);
+                (int port, Reactor[] reactors, Thread[] threads) = TestServer.StartFleet(3, conn => Handle(conn), tight);
                 long deadline = Environment.TickCount64 + RunMs;
                 using (var shuffle = new Moves.Shuffle(reactors))
                 {

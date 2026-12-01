@@ -103,7 +103,7 @@ internal static class HttpClientConnectTests
             {
                 var started = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
                 (_, Reactor reactor, Thread thread) = TestServer.StartConfigured(
-                    (_, connection) => { connection.DecRef(); return Task.CompletedTask; },
+                    connection => { connection.DecRef(); return Task.CompletedTask; },
                     new ServerConfig { Tcp = new TcpOptions() },
                     r => started.SetResult(ClientTransport.ConnectAsync(r, [IPAddress.Parse("127.0.0.3"), IPAddress.Parse("127.0.0.4")],
                         (ushort)port, tls: null, serverName: null, connectTimeoutMs: 0).AsTask()));

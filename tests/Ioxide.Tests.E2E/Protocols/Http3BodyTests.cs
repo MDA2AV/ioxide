@@ -196,7 +196,7 @@ internal static class Http3BodyTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (_, conn) => new Nghttp3Connection(conn).RunAsync(
+            quicHandle: conn => new Nghttp3Connection(conn).RunAsync(
                 async (_, _, writer) =>
                 {
                     writer.WriteHeaders(new Nghttp3Response { Status = 200 });
@@ -214,7 +214,7 @@ internal static class Http3BodyTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (_, conn) => new Nghttp3Connection(conn).RunAsync(
+            quicHandle: conn => new Nghttp3Connection(conn).RunAsync(
                 async (_, _, writer) =>
                 {
                     writer.WriteHeaders(new Nghttp3Response { Status = 200 });
