@@ -139,11 +139,11 @@ public static class Handlers
     }
 
     // Read the whole (test-sized) file off the ring into one buffer, then frame a plain response. The readers are the
-    // reactor's own, taken from the one the request runs on: with TcpOptions.Rebalance the connection can change reactors
-    // at a read, and the accepting reactor's would send every file read back there (files.html).
+    // pool of the reactor the request runs on, taken where they are rented: with TcpOptions.Rebalance the connection can
+    // change reactors at a read, and a pool kept from before refuses a rent on another reactor (files.html).
     private static async Task SendAssetAsync(TcpConnection conn, int fd, int length)
     {
-        RingPool<AssetReader> readers = Reactor.Current!.GetService<RingPool<AssetReader>>();
+        RingPool<AssetReader> readers = RingPool<AssetReader>.Current;
         AssetReader reader = await readers.RentAsync();
         try
         {

@@ -292,12 +292,12 @@ static async Task SendSlabAsync(TcpConnection conn, TlsSession? tls, AssetCache.
 // encrypts into the slab. Files bigger than the buffer take several reads at advancing offsets,
 // one flush each.
 //
-// The readers are the pool of the reactor this request runs on, Reactor.Current, not of the one that
-// accepted the connection: with TcpOptions.Rebalance a connection can change reactors at a read, and
-// a pool kept from the accepting reactor would send every file read back there.
+// The readers are the pool of the reactor this request runs on, taken where they are rented: with
+// TcpOptions.Rebalance a connection can change reactors at a read, and a pool kept from before
+// refuses a rent on another reactor.
 static async Task SendBufferedAsync(TcpConnection conn, TlsSession? tls, AssetCache.Asset asset)
 {
-    RingPool<AssetReader> readers = Reactor.Current!.GetService<RingPool<AssetReader>>();
+    RingPool<AssetReader> readers = RingPool<AssetReader>.Current;
     AssetReader reader = await readers.RentAsync();
     try
     {

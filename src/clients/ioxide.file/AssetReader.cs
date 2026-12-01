@@ -39,14 +39,14 @@ public sealed unsafe class AssetReader : IDisposable
     }
 
     /// <summary>
-    /// Build a per-reactor reader pool and register it as a service
-    /// (<c>GetService&lt;RingPool&lt;AssetReader&gt;&gt;()</c>). <paramref name="readers"/> bounds
+    /// Build a per-reactor reader pool, which handlers take with <c>RingPool&lt;AssetReader&gt;.Current</c> where they
+    /// rent, and register it as a service. <paramref name="readers"/> bounds
     /// concurrent reads; size <paramref name="bufferBytes"/> for the largest asset. The reactor's stop
     /// disposes the pool, and with it each reader once it is back.
     /// </summary>
     public static RingPool<AssetReader> CreatePool(Reactor reactor, int readers, int bufferBytes)
     {
-        var pool = new RingPool<AssetReader>();
+        var pool = new RingPool<AssetReader>(reactor);
         for (int i = 0; i < readers; i++)
         {
             pool.Return(new AssetReader(reactor, bufferBytes));

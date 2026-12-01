@@ -106,6 +106,10 @@ public ValueTask&lt;int&gt; ReadAsync(int fd, nint buffer, int length, long offs
     FIFO; <code>Return</code> hands it to the oldest waiter, whose continuation runs synchronously
     - an inline return resumes the next handler inline. Seed it by <code>Return</code>ing freshly
     created resources.</p>
+    <p>A pool belongs to the reactor it is made for. Handlers take it with
+    <code>RingPool&lt;T&gt;.Current</code> where they rent; a rent on another reactor's thread throws, as a
+    pool kept from before a connection changed reactors would be another reactor's. A rented resource
+    can be used and returned on any thread.</p>
 
     <h2>Adding your own client</h2>
     <p>A ring client is three things: <b>a file descriptor</b>, <b>native buffers</b>, and <b>a
@@ -254,21 +258,20 @@ public ValueTask&lt;int&gt; ReadAsync(int fd, nint buffer, int length, long offs
     }
 }</code></pre>
 
-    <p>Wire it exactly like the Postgres pool - open N per reactor, register, rent in handlers:</p>
+    <p>Wire it like the Postgres pool - open N per reactor, rent in handlers with <code>Current</code>:</p>
 <pre><code class="language-csharp">reactor.OnStart = r =&gt;
 {
-    var pool = new RingPool&lt;RedisConnection&gt;();
+    var pool = new RingPool&lt;RedisConnection&gt;(r);   // Current on r's thread
     for (int i = 0; i &lt; 4; i++)
     {
         _ = RedisConnection.ConnectAsync(r, "127.0.0.1", 6379)
                            .ContinueWith(t =&gt; pool.Return(t.Result),
                                          TaskContinuationOptions.OnlyOnRanToCompletion);
     }
-    r.AddService(pool);
 };
 
 // in the handler:
-var pool  = reactor.GetService&lt;RingPool&lt;RedisConnection&gt;&gt;();
+var pool  = RingPool&lt;RedisConnection&gt;.Current;
 var redis = await pool.RentAsync();
 try
 {

@@ -261,7 +261,7 @@ internal static class AffinityTests
             // The returner runs the renter's continuation, so without a way back it carried on there.
             AssertOnReactorAfter(static async r =>
             {
-                var pool = new RingPool<object>();
+                var pool = new RingPool<object>(r);
                 pool.Return(new object());
                 object held = await pool.RentAsync();
 
