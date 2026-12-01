@@ -112,42 +112,35 @@ internal static class TlsMoveTests
             TlsService[] services = new TlsService[3];
             using var fleet = new MoveFleet(3, async conn =>
             {
-                try
+                TlsSession session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
+                await using var pipe = new TlsConnectionDualPipe(conn, session);
+                Task writing = Task.Run(async () =>
                 {
-                    TlsSession session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
-                    await using var pipe = new TlsConnectionDualPipe(conn, session);
-                    Task writing = Task.Run(async () =>
+                    for (int at = 0; at < Total; at += 1024)
                     {
-                        for (int at = 0; at < Total; at += 1024)
+                        Span<byte> span = pipe.Output.GetSpan(1024)[..1024];
+                        for (int i = 0; i < span.Length; i++)
                         {
-                            Span<byte> span = pipe.Output.GetSpan(1024)[..1024];
-                            for (int i = 0; i < span.Length; i++)
-                            {
-                                span[i] = (byte)((at + i) % 251);
-                            }
-                            pipe.Output.Advance(1024);
-                            if ((await pipe.Output.FlushAsync()).IsCompleted)
-                            {
-                                return;
-                            }
-                            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                            span[i] = (byte)((at + i) % 251);
                         }
-                    });
-                    while (true)
-                    {
-                        ReadResult read = await pipe.Input.ReadAsync();
-                        pipe.Input.AdvanceTo(read.Buffer.End);
-                        if (read.IsCompleted)
+                        pipe.Output.Advance(1024);
+                        if ((await pipe.Output.FlushAsync()).IsCompleted)
                         {
-                            break;
+                            return;
                         }
+                        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
                     }
-                    await writing;
-                }
-                finally
+                });
+                while (true)
                 {
-                    conn.DecRef();
+                    ReadResult read = await pipe.Input.ReadAsync();
+                    pipe.Input.AdvanceTo(read.Buffer.End);
+                    if (read.IsCompleted)
+                    {
+                        break;
+                    }
                 }
+                await writing;
             }, null, (i, reactor) => services[i] = TlsService.Start(reactor, Options()));
 
             using var shuffle = new Moves.Shuffle(fleet.Reactors);
@@ -200,10 +193,6 @@ internal static class TlsMoveTests
                 catch (IOException)
                 {
                     // one that came to the other reactor, and was dropped
-                }
-                finally
-                {
-                    conn.DecRef();
                 }
             }, null, (i, reactor) => services[i] = TlsService.Start(reactor, Options()));
             (SslStream client, TcpConnection conn) = Connect(fleet);
@@ -329,10 +318,6 @@ internal static class TlsMoveTests
             {
                 // one that came to the other reactor, and was dropped
             }
-            finally
-            {
-                conn.DecRef();
-            }
         }, null, (i, reactor) => services[i] = TlsService.Start(reactor, Options()));
     }
 
@@ -381,10 +366,6 @@ internal static class TlsMoveTests
                 {
                     failed.TrySetResult(conn.Pinned);
                 }
-                finally
-                {
-                    conn.DecRef();
-                }
             }, null, (i, reactor) => services[i] = TlsService.Start(reactor, Options()));
             (Socket client, TcpConnection _) = fleet.Connect();
             client.Send("this is no ClientHello"u8);
@@ -414,7 +395,6 @@ internal static class TlsMoveTests
                 finally
                 {
                     mine?.Dispose();
-                    conn.DecRef();
                 }
             }, null, (i, reactor) => services[i] = TlsService.Start(reactor, Options()));
             (SslStream _, TcpConnection conn) = Connect(fleet);
@@ -496,28 +476,21 @@ internal static class TlsMoveTests
 
     private static async Task Pipes(TlsService service, TcpConnection conn)
     {
-        try
+        TlsSession session = await service.AcceptAsync(conn);
+        await using var pipe = new TlsConnectionDualPipe(conn, session);
+        while (true)
         {
-            TlsSession session = await service.AcceptAsync(conn);
-            await using var pipe = new TlsConnectionDualPipe(conn, session);
-            while (true)
+            ReadResult read = await pipe.Input.ReadAsync();
+            foreach (ReadOnlyMemory<byte> segment in read.Buffer)
             {
-                ReadResult read = await pipe.Input.ReadAsync();
-                foreach (ReadOnlyMemory<byte> segment in read.Buffer)
-                {
-                    pipe.Output.Write(segment.Span);
-                }
-                pipe.Input.AdvanceTo(read.Buffer.End);
-                await pipe.Output.FlushAsync();
-                if (read.IsCompleted)
-                {
-                    return;
-                }
+                pipe.Output.Write(segment.Span);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            pipe.Input.AdvanceTo(read.Buffer.End);
+            await pipe.Output.FlushAsync();
+            if (read.IsCompleted)
+            {
+                return;
+            }
         }
     }
 
@@ -557,7 +530,6 @@ internal static class TlsMoveTests
         finally
         {
             session?.Dispose();
-            conn.DecRef();
         }
     }
 
@@ -571,38 +543,31 @@ internal static class TlsMoveTests
     // MoveFleet.Tell over TLS, until it reads "bye".
     private static async Task Tell(TlsService service, TcpConnection conn)
     {
+        TlsSession session;
         try
         {
-            TlsSession session;
-            try
-            {
-                session = await service.AcceptAsync(conn);
-            }
-            catch (IOException)
-            {
-                return;   // one that came to the other reactor, and was dropped
-            }
-            await using var pipe = new TlsConnectionDualPipe(conn, session);
-            Assert.True(ReferenceEquals(pipe.Connection, conn), "a pipe's Connection is not the one it was made over");
-            while (true)
-            {
-                ReadResult read = await pipe.Input.ReadAsync();
-                string got = Encoding.ASCII.GetString(read.Buffer.ToArray());
-                pipe.Input.AdvanceTo(read.Buffer.End);
-                if (got == "bye" || read.IsCompleted)
-                {
-                    return;
-                }
-                if (got.Length > 0)
-                {
-                    pipe.Output.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
-                    await pipe.Output.FlushAsync();
-                }
-            }
+            session = await service.AcceptAsync(conn);
         }
-        finally
+        catch (IOException)
         {
-            conn.DecRef();
+            return;   // one that came to the other reactor, and was dropped
+        }
+        await using var pipe = new TlsConnectionDualPipe(conn, session);
+        Assert.True(ReferenceEquals(pipe.Connection, conn), "a pipe's Connection is not the one it was made over");
+        while (true)
+        {
+            ReadResult read = await pipe.Input.ReadAsync();
+            string got = Encoding.ASCII.GetString(read.Buffer.ToArray());
+            pipe.Input.AdvanceTo(read.Buffer.End);
+            if (got == "bye" || read.IsCompleted)
+            {
+                return;
+            }
+            if (got.Length > 0)
+            {
+                pipe.Output.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
+                await pipe.Output.FlushAsync();
+            }
         }
     }
 }

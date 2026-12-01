@@ -223,7 +223,6 @@ internal static class MoveHttp2OverPipesTests
             {
                 ending?.Invoke(conn);   // before the connection can be recycled, which clears what it knew
                 ssl?.Dispose();
-                conn.DecRef();
             }
         }, config, moves: moves);
     }
@@ -387,27 +386,20 @@ internal static class MoveHttp2OverPipesTests
         var services = new ioxide.tls.TlsService[3];
         using var fleet = new MoveFleet(3, async conn =>
         {
-            try
+            switch (ours)
             {
-                switch (ours)
-                {
-                    case Ours.Connection:
-                        await Serve(native, new TcpConnectionDualPipe(conn), shape);   // as new Http2Connection(conn) does
-                        break;
-                    case Ours.Pipe:
-                        await Serve(native, new TcpConnectionDualPipe(conn), shape);
-                        break;
-                    default:
-                        await using (var tls = new ioxide.tls.TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
-                        {
-                            await Serve(native, tls, shape);
-                        }
-                        break;
-                }
-            }
-            finally
-            {
-                conn.DecRef();
+                case Ours.Connection:
+                    await Serve(native, new TcpConnectionDualPipe(conn), shape);   // as new Http2Connection(conn) does
+                    break;
+                case Ours.Pipe:
+                    await Serve(native, new TcpConnectionDualPipe(conn), shape);
+                    break;
+                default:
+                    await using (var tls = new ioxide.tls.TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
+                    {
+                        await Serve(native, tls, shape);
+                    }
+                    break;
             }
         }, null, ours == Ours.Tls ? (i, reactor) => services[i] = ioxide.tls.TlsService.Start(reactor, TlsOptions()) : null);
         RequestsUnderShuffle(fleet, shape, moves: true, tls: ours == Ours.Tls);
@@ -534,27 +526,20 @@ internal static class MoveHttp2OverPipesTests
         var services = new ioxide.tls.TlsService[2];
         using var fleet = new MoveFleet(2, async conn =>
         {
-            try
+            switch (ours)
             {
-                switch (ours)
-                {
-                    case Ours.Connection:
-                        await ServeShard(native, null, conn);
-                        break;
-                    case Ours.Pipe:
-                        await ServeShard(native, new TcpConnectionDualPipe(conn), conn);
-                        break;
-                    default:
-                        await using (var tls = new ioxide.tls.TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
-                        {
-                            await ServeShard(native, tls, conn);
-                        }
-                        break;
-                }
-            }
-            finally
-            {
-                conn.DecRef();
+                case Ours.Connection:
+                    await ServeShard(native, null, conn);
+                    break;
+                case Ours.Pipe:
+                    await ServeShard(native, new TcpConnectionDualPipe(conn), conn);
+                    break;
+                default:
+                    await using (var tls = new ioxide.tls.TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
+                    {
+                        await ServeShard(native, tls, conn);
+                    }
+                    break;
             }
         }, null, ours == Ours.Tls ? (i, reactor) => services[i] = ioxide.tls.TlsService.Start(reactor, TlsOptions()) : null);
         using HttpClient client = H2Client(fleet.Port, tls: ours == Ours.Tls);
@@ -621,15 +606,8 @@ internal static class MoveHttp2OverPipesTests
         using var fleet = new MoveFleet(2, async conn =>
         {
             TcpConnectionDualPipe own = pipes[conn] = new TcpConnectionDualPipe(conn);
-            try
+            while (!(await own.Input.ReadAsync()).IsCompleted)
             {
-                while (!(await own.Input.ReadAsync()).IsCompleted)
-                {
-                }
-            }
-            finally
-            {
-                conn.DecRef();
             }
         });
         (System.Net.Sockets.Socket client, TcpConnection conn) = fleet.Connect();
@@ -754,7 +732,6 @@ internal static class MoveHttp2OverPipesTests
                 finally
                 {
                     overflowed |= conn.RecvOverflowed;
-                    conn.DecRef();
                 }
             })
             : ForeignFleet(2, Foreign.Around, pipe => ServeLength(native, pipe), (conn, reactor) =>
@@ -846,7 +823,6 @@ internal static class MoveHttp2OverPipesTests
                 finally
                 {
                     overflowed |= conn.RecvOverflowed;
-                    conn.DecRef();
                 }
             });
         using (fleet)

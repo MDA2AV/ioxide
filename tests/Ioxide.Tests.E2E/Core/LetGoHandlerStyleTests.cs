@@ -46,16 +46,9 @@ internal static class LetGoHandlerStyleTests
 
     private static async Task Raw(Reactor _, TcpConnection conn)
     {
-        try
+        while (await NextMarker(conn) == 'P')
         {
-            while (await NextMarker(conn) == 'P')
-            {
-                await Answer(conn);
-            }
-        }
-        finally
-        {
-            conn.DecRef();
+            await Answer(conn);
         }
     }
 
@@ -69,7 +62,6 @@ internal static class LetGoHandlerStyleTests
 
         if (marker < 0)
         {
-            conn.DecRef();   // the harness's listen probe
             return;
         }
 
@@ -78,14 +70,7 @@ internal static class LetGoHandlerStyleTests
 
     private static async Task ReaderHolding(Reactor _, TcpConnection conn)
     {
-        try
-        {
-            await ReadWith(new TcpConnectionPipeReader(conn), conn);
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+        await ReadWith(new TcpConnectionPipeReader(conn), conn);
     }
 
     private static async Task ReaderCompleted(Reactor _, TcpConnection conn)
@@ -98,75 +83,46 @@ internal static class LetGoHandlerStyleTests
         finally
         {
             reader.Complete();
-            conn.DecRef();
         }
     }
 
     private static async Task ReaderParked(Reactor reactor, TcpConnection conn)
     {
         var reader = new TcpConnectionPipeReader(conn);
-        try
+        while (true)
         {
-            while (true)
+            ReadResult read = await reader.ReadAsync();
+            if (read.Buffer.IsEmpty)
             {
-                ReadResult read = await reader.ReadAsync();
-                if (read.Buffer.IsEmpty)
-                {
-                    return;   // the harness's listen probe
-                }
-
-                bool asked = read.Buffer.FirstSpan[0] == (byte)'P';
-                reader.AdvanceTo(read.Buffer.End);
-                if (!asked)
-                {
-                    _ = reader.ReadAsync();
-                    return;
-                }
-
-                await Answer(conn);
+                return;   // the harness's listen probe
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            bool asked = read.Buffer.FirstSpan[0] == (byte)'P';
+            reader.AdvanceTo(read.Buffer.End);
+            if (!asked)
+            {
+                _ = reader.ReadAsync();
+                return;
+            }
+
+            await Answer(conn);
         }
     }
 
     private static async Task DualPipe(Reactor _, TcpConnection conn)
     {
-        try
-        {
-            await ReadWith(new TcpConnectionDualPipe(conn).Input, conn);
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+        await ReadWith(new TcpConnectionDualPipe(conn).Input, conn);
     }
 
     private static async Task StreamHolding(Reactor _, TcpConnection conn)
     {
-        try
-        {
-            await ReadWith(new TcpConnectionStream(conn), conn);
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+        await ReadWith(new TcpConnectionStream(conn), conn);
     }
 
     private static async Task StreamDisposed(Reactor _, TcpConnection conn)
     {
-        try
-        {
-            await using var stream = new TcpConnectionStream(conn);
-            await ReadWith(stream, conn);
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+        await using var stream = new TcpConnectionStream(conn);
+        await ReadWith(stream, conn);
     }
 
     // Answers while it's asked, and stops at anything else with what it read still where it read it.

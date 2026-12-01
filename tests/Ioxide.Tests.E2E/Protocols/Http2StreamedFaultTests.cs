@@ -45,50 +45,43 @@ internal static class Http2StreamedFaultTests
     private static int Start(bool native)
         => TestServer.Start(async (_, conn) =>
         {
-            try
+            if (native)
             {
-                if (native)
+                await new Nghttp2Connection(conn).RunAsync(async (request, writer) =>
                 {
-                    await new Nghttp2Connection(conn).RunAsync(async (request, writer) =>
+                    string path = System.Text.Encoding.ASCII.GetString(request.Path.Span);
+                    if (path == "/fail-early")
                     {
-                        string path = System.Text.Encoding.ASCII.GetString(request.Path.Span);
-                        if (path == "/fail-early")
-                        {
-                            throw new InvalidOperationException("failed before the headers");
-                        }
-                        writer.WriteHeaders(new Nghttp2Response { Status = 200 });
-                        writer.Write("partial"u8);
-                        await writer.FlushAsync();
-                        if (path == "/fail")
-                        {
-                            throw new InvalidOperationException("the body failed");
-                        }
-                        writer.Write(" whole"u8);
-                    });
-                }
-                else
-                {
-                    await new Http2Connection(conn).RunAsync(async (request, writer) =>
+                        throw new InvalidOperationException("failed before the headers");
+                    }
+                    writer.WriteHeaders(new Nghttp2Response { Status = 200 });
+                    writer.Write("partial"u8);
+                    await writer.FlushAsync();
+                    if (path == "/fail")
                     {
-                        string path = System.Text.Encoding.ASCII.GetString(request.Path.Span);
-                        if (path == "/fail-early")
-                        {
-                            throw new InvalidOperationException("failed before the headers");
-                        }
-                        writer.WriteHeaders(new Http2Response { Status = 200 });
-                        writer.Write("partial"u8);
-                        await writer.FlushAsync();
-                        if (path == "/fail")
-                        {
-                            throw new InvalidOperationException("the body failed");
-                        }
-                        writer.Write(" whole"u8);
-                    });
-                }
+                        throw new InvalidOperationException("the body failed");
+                    }
+                    writer.Write(" whole"u8);
+                });
             }
-            finally
+            else
             {
-                conn.DecRef();
+                await new Http2Connection(conn).RunAsync(async (request, writer) =>
+                {
+                    string path = System.Text.Encoding.ASCII.GetString(request.Path.Span);
+                    if (path == "/fail-early")
+                    {
+                        throw new InvalidOperationException("failed before the headers");
+                    }
+                    writer.WriteHeaders(new Http2Response { Status = 200 });
+                    writer.Write("partial"u8);
+                    await writer.FlushAsync();
+                    if (path == "/fail")
+                    {
+                        throw new InvalidOperationException("the body failed");
+                    }
+                    writer.Write(" whole"u8);
+                });
             }
         });
 

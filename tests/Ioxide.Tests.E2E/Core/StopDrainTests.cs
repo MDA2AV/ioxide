@@ -43,15 +43,13 @@ internal static class StopDrainTests
                 {
                     if (!await IsThisTestsConnection(conn))
                     {
-                        conn.DecRef();
                         return;
                     }
 
                     holding.TrySetResult(conn);
                     await release.Task.ConfigureAwait(false);   // on the thread pool, busy elsewhere when the stop comes
                     bool closed = (await conn.ReadAsync()).IsClosed;
-                    conn.DecRef();
-                    letGo.TrySetResult(closed);
+                    letGo.TrySetResult(closed);   // and ends, on the thread pool: its release goes to the stopping reactor
                 }, config);
 
                 try
@@ -88,13 +86,11 @@ internal static class StopDrainTests
                 {
                     if (!await IsThisTestsConnection(conn))
                     {
-                        conn.DecRef();
                         return;
                     }
 
                     holding.TrySetResult(conn);
                     await release.Task.ConfigureAwait(false);
-                    conn.DecRef();
                 }, config);
 
                 try
@@ -137,8 +133,6 @@ internal static class StopDrainTests
 
                         Assert.Throws<ObjectDisposedException>(() => _ = new RingTimer(reactor).DelayAsync(600_000), nameof(Reactor));
                         Assert.Throws<ObjectDisposedException>(() => SwitchTo(reactor).GetAwaiter().GetResult(), nameof(Reactor));
-
-                        conn.DecRef();
                     });
                     Assert.True(((IAsyncResult)calls).AsyncWaitHandle.WaitOne(ReturnsWithinMs), "a call into the stopped reactor never returned");
                     calls.GetAwaiter().GetResult();
@@ -168,7 +162,6 @@ internal static class StopDrainTests
                         await release.Task;   // waiting on something else, and not on the connection
                     }
 
-                    conn.DecRef();
                 }, config);
 
                 try
@@ -239,7 +232,6 @@ internal static class StopDrainTests
                 finally
                 {
                     reader.Complete();
-                    conn.DecRef();
                 }
             }, SmallBuffers);
 
@@ -277,25 +269,17 @@ internal static class StopDrainTests
             {
                 if (!await IsThisTestsConnection(conn))
                 {
-                    conn.DecRef();
                     return;
                 }
 
-                try
-                {
-                    var timer = new RingTimer(r);
-                    ValueTask<int> first = timer.DelayAsync(600_000);
-                    parked.TrySetResult();
-                    int a = await first;
-                    Volatile.Write(ref firstEndedAt, Stopwatch.GetTimestamp());
+                var timer = new RingTimer(r);
+                ValueTask<int> first = timer.DelayAsync(600_000);
+                parked.TrySetResult();
+                int a = await first;
+                Volatile.Write(ref firstEndedAt, Stopwatch.GetTimestamp());
 
-                    // Inline in the completion the stop gives, as a retry would.
-                    handler.TrySetResult($"{a}, then {await WaitAgain(timer)}");
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                // Inline in the completion the stop gives, as a retry would.
+                handler.TrySetResult($"{a}, then {await WaitAgain(timer)}");
             }, new ServerConfig { Tcp = new TcpOptions() }, r =>
             {
                 _ = WaitTwice(new RingTimer(r), background);   // a wait no connection holds
@@ -334,13 +318,11 @@ internal static class StopDrainTests
             {
                 if (!await IsThisTestsConnection(conn))
                 {
-                    conn.DecRef();
                     return;
                 }
 
                 holding.TrySetResult();
                 await release.Task.ConfigureAwait(false);   // held, so the stop runs on past its first pass
-                conn.DecRef();
             }, new ServerConfig { Tcp = new TcpOptions() });
 
             using var paused = new ManualResetEventSlim();
@@ -382,34 +364,27 @@ internal static class StopDrainTests
             (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
             {
                 var held = new List<SpscRecvRing.Item>();
-                try
+                while (held.Count < Held)
                 {
-                    while (held.Count < Held)
+                    RecvSnapshot snapshot = await conn.ReadAsync();
+                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                     {
-                        RecvSnapshot snapshot = await conn.ReadAsync();
-                        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                        if (item.HasBuffer)
                         {
-                            if (item.HasBuffer)
-                            {
-                                held.Add(item);
-                            }
-                        }
-                        if (snapshot.IsClosed)
-                        {
-                            return;   // the harness's listen probe
+                            held.Add(item);
                         }
                     }
-
-                    holding.TrySetResult((conn, held.Count));
-                    await release.Task.ConfigureAwait(false);   // on the thread pool, during the stop
-                    foreach (SpscRecvRing.Item item in held)
+                    if (snapshot.IsClosed)
                     {
-                        conn.ReturnBuffer(in item);
+                        return;   // the harness's listen probe
                     }
                 }
-                finally
+
+                holding.TrySetResult((conn, held.Count));
+                await release.Task.ConfigureAwait(false);   // on the thread pool, during the stop
+                foreach (SpscRecvRing.Item item in held)
                 {
-                    conn.DecRef();
+                    conn.ReturnBuffer(in item);
                 }
             }, SmallBuffers);
 
@@ -445,7 +420,6 @@ internal static class StopDrainTests
             {
                 if (!await IsThisTestsConnection(conn))
                 {
-                    conn.DecRef();
                     return;
                 }
 
@@ -459,7 +433,6 @@ internal static class StopDrainTests
                 finally
                 {
                     finished.TrySetResult();
-                    conn.DecRef();
                 }
             }, new ServerConfig { Tcp = new TcpOptions { ZeroCopySend = true } });
 
@@ -492,20 +465,12 @@ internal static class StopDrainTests
             {
                 if (!await IsThisTestsConnection(conn))
                 {
-                    conn.DecRef();
                     return;
                 }
 
-                try
-                {
-                    parked.TrySetResult();
-                    await conn.ReadAsync();
-                    closed = true;
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                parked.TrySetResult();
+                await conn.ReadAsync();
+                closed = true;
             }, new ServerConfig { Tcp = new TcpOptions() }, r =>
             {
                 r.AddStopper(() => ran.Add($"on the reactor {Reactor.Current == r}, its connection closed {closed}"));
@@ -533,14 +498,12 @@ internal static class StopDrainTests
             {
                 if (!await IsThisTestsConnection(conn))
                 {
-                    conn.DecRef();
                     return;
                 }
 
                 Interlocked.Increment(ref handlers);
                 holding.TrySetResult();
                 await release.Task.ConfigureAwait(false);
-                conn.DecRef();
             }, new ServerConfig { Tcp = new TcpOptions() });
 
             try
@@ -576,7 +539,6 @@ internal static class StopDrainTests
                 {
                     if (!await IsThisTestsConnection(conn))
                     {
-                        conn.DecRef();
                         return;
                     }
 
@@ -587,7 +549,6 @@ internal static class StopDrainTests
                     listenerClosed.Set();
                     numberTaken.Wait(5_000);
                     await release.Task;   // held, so the stop runs on
-                    conn.DecRef();
                 }, new ServerConfig { Tcp = new TcpOptions() });
 
                 using var own = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
@@ -644,13 +605,11 @@ internal static class StopDrainTests
             {
                 if (!await IsThisTestsConnection(conn))
                 {
-                    conn.DecRef();
                     return;
                 }
 
                 holding.TrySetResult();
                 await release.Task.ConfigureAwait(false);   // held, so the stop runs on
-                conn.DecRef();
             },
             new ServerConfig { Tcp = new TcpOptions(), Udp = new UdpOptions { Ports = [(ushort)udpPort] } },
             r => r.OnDatagram = (Reactor _, in UdpDatagram _) => Interlocked.Increment(ref datagrams));
@@ -687,7 +646,7 @@ internal static class StopDrainTests
         {
             int udpPort = TestServer.NextPort();
             (_, _, Thread thread) = TestServer.StartConfigured(
-                (_, conn) => { conn.DecRef(); return Task.CompletedTask; },
+                (_, conn) => Task.CompletedTask,
                 new ServerConfig { Tcp = new TcpOptions(), Udp = new UdpOptions { Ports = [(ushort)udpPort] } },
                 r => r.OnDatagram = static (Reactor reactor, in UdpDatagram d) =>
                 {

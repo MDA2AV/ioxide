@@ -53,57 +53,50 @@ public static class ChaosServer
     {
         var carry = new List<byte>();
 
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        carry.AddRange(item.AsSpan().ToArray());
-                        conn.ReturnBuffer(in item);
-                    }
-                }
-
-                // Answer per REQUEST, not per recv: fragmentation and coalescing both resolve here.
-                int responded = 0;
-                int idx;
-                while ((idx = CollectionsMarshal.AsSpan(carry).IndexOf("\r\n\r\n"u8)) >= 0)
-                {
-                    carry.RemoveRange(0, idx + 4);
-                    responded++;
-                }
-
-                // Headers that never terminate must not grow the buffer forever - bound it.
-                if (responded == 0 && carry.Count > MaxRequestBytes)
-                {
-                    conn.Write(TooLarge);
-                    await conn.FlushAsync();
-                    return;
-                }
-
-                for (int i = 0; i < responded; i++)
-                {
-                    conn.Write(response);
-                }
-
-                if (responded > 0)
-                {
-                    await conn.FlushAsync();
-                }
-
-                if (snapshot.IsClosed)
-                {
-                    return;
+                    carry.AddRange(item.AsSpan().ToArray());
+                    conn.ReturnBuffer(in item);
                 }
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            // Answer per REQUEST, not per recv: fragmentation and coalescing both resolve here.
+            int responded = 0;
+            int idx;
+            while ((idx = CollectionsMarshal.AsSpan(carry).IndexOf("\r\n\r\n"u8)) >= 0)
+            {
+                carry.RemoveRange(0, idx + 4);
+                responded++;
+            }
+
+            // Headers that never terminate must not grow the buffer forever - bound it.
+            if (responded == 0 && carry.Count > MaxRequestBytes)
+            {
+                conn.Write(TooLarge);
+                await conn.FlushAsync();
+                return;
+            }
+
+            for (int i = 0; i < responded; i++)
+            {
+                conn.Write(response);
+            }
+
+            if (responded > 0)
+            {
+                await conn.FlushAsync();
+            }
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 

@@ -82,18 +82,11 @@ internal static class HttpClientStopTests
                 r => pool = HttpClientPool.Start(r, new HttpClientOptions { Port = (ushort)origin.Port, PoolSize = 1 }),
                 async (_, connection) =>
                 {
-                    try
+                    if (await SentSomething(connection))
                     {
-                        if (await SentSomething(connection))
-                        {
-                            parked.TrySetResult();
-                            await connection.ReadAsync();   // until the stop closes it
-                            asked = FailureOf(pool);
-                        }
-                    }
-                    finally
-                    {
-                        connection.DecRef();
+                        parked.TrySetResult();
+                        await connection.ReadAsync();   // until the stop closes it
+                        asked = FailureOf(pool);
                     }
                 });
 
@@ -194,7 +187,7 @@ internal static class HttpClientStopTests
     private static (int Port, Reactor Reactor, Thread Thread) StartReactor(Action<Reactor> onStart,
         Func<Reactor, TcpConnection, Task>? handle = null)
         => TestServer.StartConfigured(
-            handle ?? ((_, connection) => { connection.DecRef(); return Task.CompletedTask; }),
+            handle ?? ((_, connection) => Task.CompletedTask),
             new ServerConfig
             {
                 RecvBufferSize = 4096,

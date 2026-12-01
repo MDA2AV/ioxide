@@ -45,7 +45,6 @@ internal static class ReactorSetupTeardownTests
             {
                 TcpHandle = (_, connection) =>
                 {
-                    connection.DecRef();
                     return Task.CompletedTask;
                 },
             };
@@ -176,7 +175,6 @@ internal static class ReactorSetupTeardownTests
                 {
                     TcpHandle = (_, connection) =>
                     {
-                        connection.DecRef();
                         return Task.CompletedTask;
                     },
                     // Raised before the teardown, so the ring this start made is still open to be seen.
@@ -231,7 +229,6 @@ internal static class ReactorSetupTeardownTests
             {
                 TcpHandle = (_, connection) =>
                 {
-                    connection.DecRef();
                     return Task.CompletedTask;
                 },
                 OnFault = (_, e) => reported = e,
@@ -278,7 +275,6 @@ internal static class ReactorSetupTeardownTests
             {
                 TcpHandle = (_, connection) =>
                 {
-                    connection.DecRef();
                     return Task.CompletedTask;
                 },
                 OnStart = _ => throw new InvalidOperationException("fault-on-purpose"),
@@ -400,7 +396,6 @@ internal static class ReactorSetupTeardownTests
                     }
                     finally
                     {
-                        conn.DecRef();
                         if (ReferenceEquals(kept, conn))
                         {
                             released.Set();
@@ -453,7 +448,6 @@ internal static class ReactorSetupTeardownTests
                 Wire.ReadPath(conn, snapshot);
                 if (snapshot.IsClosed)
                 {
-                    conn.DecRef();   // the harness's readiness probe, which sends no request
                     return;
                 }
 
@@ -465,7 +459,6 @@ internal static class ReactorSetupTeardownTests
                 }
 
                 // Woken inside the reactor's recv teardown, which recycles the connection after the handler returns: signal from the next pass.
-                conn.DecRef();
                 r.ScheduleOnReactor(static e => ((CountdownEvent)e!).Signal(), released);
             }, new ServerConfig { Tcp = new TcpOptions { PoolMax = 1 } });
 
@@ -597,7 +590,6 @@ internal static class ReactorSetupTeardownTests
         {
             TcpHandle = (_, connection) =>
             {
-                connection.DecRef();
                 return Task.CompletedTask;
             },
             OnStart = _ => started.Set(),

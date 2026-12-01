@@ -219,27 +219,20 @@ internal static class MoveHttp2Tests
 
     private static async Task Serve(TcpConnection conn, Over over, TlsService[] services, Serving serve)
     {
-        try
+        switch (over)
         {
-            switch (over)
-            {
-                case Over.Connection:
-                    await serve(conn, null);
-                    break;
-                case Over.Pipe:
-                    await serve(conn, new TcpConnectionDualPipe(conn));
-                    break;
-                case Over.Tls or Over.KtlsSend or Over.KtlsBoth:
-                    await using (var pipe = new TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
-                    {
-                        await serve(conn, pipe);
-                    }
-                    break;
-            }
-        }
-        finally
-        {
-            conn.DecRef();
+            case Over.Connection:
+                await serve(conn, null);
+                break;
+            case Over.Pipe:
+                await serve(conn, new TcpConnectionDualPipe(conn));
+                break;
+            case Over.Tls or Over.KtlsSend or Over.KtlsBoth:
+                await using (var pipe = new TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
+                {
+                    await serve(conn, pipe);
+                }
+                break;
         }
     }
 

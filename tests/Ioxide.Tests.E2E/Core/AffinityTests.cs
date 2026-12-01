@@ -22,22 +22,15 @@ internal static class AffinityTests
         {
             int port = TestServer.Start(async (r, conn) =>
             {
-                try
-                {
-                    await conn.ReadAsync();
+                await conn.ReadAsync();
 
-                    SynchronizationContext? context = SynchronizationContext.Current;
-                    string verdict = !ReferenceEquals(Reactor.Current, r) ? "Reactor.Current is not this reactor"
-                        : context is not null ? $"context installed: {context.GetType().Name}"
-                        : "bound";
+                SynchronizationContext? context = SynchronizationContext.Current;
+                string verdict = !ReferenceEquals(Reactor.Current, r) ? "Reactor.Current is not this reactor"
+                    : context is not null ? $"context installed: {context.GetType().Name}"
+                    : "bound";
 
-                    Wire.Write(conn, 200, verdict);
-                    await conn.FlushAsync();
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                Wire.Write(conn, 200, verdict);
+                await conn.FlushAsync();
             });
 
             (int status, string body) = Client.Get(port, "/");
@@ -92,17 +85,10 @@ internal static class AffinityTests
             // Completed when already there, so a call site needs no check of its own.
             int port = TestServer.Start(async (r, conn) =>
             {
-                try
-                {
-                    await conn.ReadAsync();
-                    ReactorSwitch hop = new ReactorSwitch(r).GetAwaiter();
-                    Wire.Write(conn, 200, hop.IsCompleted && new ReactorSwitch(null).IsCompleted ? "inline" : "posted");
-                    await conn.FlushAsync();
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                await conn.ReadAsync();
+                ReactorSwitch hop = new ReactorSwitch(r).GetAwaiter();
+                Wire.Write(conn, 200, hop.IsCompleted && new ReactorSwitch(null).IsCompleted ? "inline" : "posted");
+                await conn.FlushAsync();
             });
 
             (_, string body) = Client.Get(port, "/");
@@ -113,20 +99,13 @@ internal static class AffinityTests
         {
             int port = TestServer.Start(async (r, conn) =>
             {
-                try
-                {
-                    await conn.ReadAsync();
-                    var steps = new List<string>();
-                    Task later = YieldThenNote(r, steps);
-                    steps.Add("caller");
-                    await later;
-                    Wire.Write(conn, 200, string.Join(",", steps));
-                    await conn.FlushAsync();
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                await conn.ReadAsync();
+                var steps = new List<string>();
+                Task later = YieldThenNote(r, steps);
+                steps.Add("caller");
+                await later;
+                Wire.Write(conn, 200, string.Join(",", steps));
+                await conn.FlushAsync();
             });
 
             (_, string body) = Client.Get(port, "/");
@@ -139,31 +118,24 @@ internal static class AffinityTests
             // whole reactor with it - the #92 failure class.
             int port = TestServer.Start(async (r, conn) =>
             {
-                try
-                {
-                    RecvSnapshot snapshot = await conn.ReadAsync();
-                    string path = Wire.ReadPath(conn, snapshot);
+                RecvSnapshot snapshot = await conn.ReadAsync();
+                string path = Wire.ReadPath(conn, snapshot);
 
-                    if (path == "/boom")
-                    {
-                        r.ScheduleOnReactor(static _ =>
-                        {
-                            Volatile.Write(ref _explodeReached, 1);
-                            throw new InvalidOperationException("posted callback blew up on the reactor thread");
-                        }, null);
-                        Wire.Write(conn, 200, "queued");
-                    }
-                    else
-                    {
-                        Wire.Write(conn, 200, "alive");
-                    }
-
-                    await conn.FlushAsync();
-                }
-                finally
+                if (path == "/boom")
                 {
-                    conn.DecRef();
+                    r.ScheduleOnReactor(static _ =>
+                    {
+                        Volatile.Write(ref _explodeReached, 1);
+                        throw new InvalidOperationException("posted callback blew up on the reactor thread");
+                    }, null);
+                    Wire.Write(conn, 200, "queued");
                 }
+                else
+                {
+                    Wire.Write(conn, 200, "alive");
+                }
+
+                await conn.FlushAsync();
             });
 
             (_, string queued) = Client.Get(port, "/boom");
@@ -530,32 +502,25 @@ internal static class AffinityTests
     {
         int port = TestServer.Start(async (r, conn) =>
         {
+            await conn.ReadAsync();
+
+            string verdict;
             try
             {
-                await conn.ReadAsync();
-
-                string verdict;
-                try
-                {
-                    // ConfigureAwait(false): resume where the work finished, which a reactor context would hide.
-                    await work(r).ConfigureAwait(false);
-                    verdict = r.OnReactorThread
-                        ? "on-reactor"
-                        : $"MIGRATED to thread {Environment.CurrentManagedThreadId}";
-                }
-                catch (Exception e)
-                {
-                    verdict = $"work failed: {e.Message}";
-                }
-
-                await new ReactorSwitch(r);   // the response goes out from the reactor either way
-                Wire.Write(conn, 200, verdict);
-                await conn.FlushAsync();
+                // ConfigureAwait(false): resume where the work finished, which a reactor context would hide.
+                await work(r).ConfigureAwait(false);
+                verdict = r.OnReactorThread
+                    ? "on-reactor"
+                    : $"MIGRATED to thread {Environment.CurrentManagedThreadId}";
             }
-            finally
+            catch (Exception e)
             {
-                conn.DecRef();
+                verdict = $"work failed: {e.Message}";
             }
+
+            await new ReactorSwitch(r);   // the response goes out from the reactor either way
+            Wire.Write(conn, 200, verdict);
+            await conn.FlushAsync();
         });
 
         (int status, string body) = Client.Get(port, "/", timeoutMs: 20_000);

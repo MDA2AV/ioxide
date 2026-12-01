@@ -152,7 +152,6 @@ internal static class TlsIncrementalTests
             {
                 session?.Dispose();
             }
-            conn.DecRef();
         }
     };
 

@@ -179,32 +179,25 @@ internal static class CoreTests
 
             (int port, _, _) = TestServer.StartConfigured(async (_, conn) =>
             {
+                RecvSnapshot snap = await conn.ReadAsync();
+                Wire.ReadPath(conn, snap);
+                if (snap.IsClosed)
+                {
+                    return;   // the harness's listen probe
+                }
+
                 try
                 {
-                    RecvSnapshot snap = await conn.ReadAsync();
-                    Wire.ReadPath(conn, snap);
-                    if (snap.IsClosed)
-                    {
-                        return;   // the harness's listen probe
-                    }
-
-                    try
-                    {
-                        conn.GetSpan((1 << 30) + 1);
-                        refusal.TrySetResult("a span");
-                    }
-                    catch (OutOfMemoryException e)
-                    {
-                        refusal.TrySetResult("refused: " + e.Message);
-                    }
-
-                    Wire.Write(conn, 200, body);   // 48 KiB against the 4 KiB slab: it still grows for what it can hold
-                    await conn.FlushAsync();
+                    conn.GetSpan((1 << 30) + 1);
+                    refusal.TrySetResult("a span");
                 }
-                finally
+                catch (OutOfMemoryException e)
                 {
-                    conn.DecRef();
+                    refusal.TrySetResult("refused: " + e.Message);
                 }
+
+                Wire.Write(conn, 200, body);   // 48 KiB against the 4 KiB slab: it still grows for what it can hold
+                await conn.FlushAsync();
             }, new ServerConfig
             {
                 RecvBufferSize = 4096, RecvSlots = 64,
@@ -302,41 +295,34 @@ internal static class CoreTests
                     // The first connection that actually delivers data parks, so the SPSC queue
                     // fills behind it (WaitForListen's empty probe must not claim the slot); later
                     // connections behave like a normal echo server - the survival probe.
-                    try
+                    while (true)
                     {
-                        while (true)
+                        RecvSnapshot snap = await conn.ReadAsync();
+                        int drained = 0;
+                        while (conn.TryGetItem(snap, out SpscRecvRing.Item item))
                         {
-                            RecvSnapshot snap = await conn.ReadAsync();
-                            int drained = 0;
-                            while (conn.TryGetItem(snap, out SpscRecvRing.Item item))
+                            if (item.HasBuffer)
                             {
-                                if (item.HasBuffer)
-                                {
-                                    drained++;
-                                    conn.ReturnBuffer(in item);
-                                }
-                            }
-
-                            if (drained > 0 && Interlocked.Exchange(ref parkerClaimed, 1) == 0)
-                            {
-                                parked.SetResult();   // the flood may start now, not 200 ms from now
-                                await gate.Task;
-                            }
-                            else if (drained > 0 && !snap.IsClosed)
-                            {
-                                Wire.Write(conn, 200, "ok");
-                                await conn.FlushAsync();
-                            }
-
-                            if (snap.IsClosed)
-                            {
-                                return;
+                                drained++;
+                                conn.ReturnBuffer(in item);
                             }
                         }
-                    }
-                    finally
-                    {
-                        conn.DecRef();
+
+                        if (drained > 0 && Interlocked.Exchange(ref parkerClaimed, 1) == 0)
+                        {
+                            parked.SetResult();   // the flood may start now, not 200 ms from now
+                            await gate.Task;
+                        }
+                        else if (drained > 0 && !snap.IsClosed)
+                        {
+                            Wire.Write(conn, 200, "ok");
+                            await conn.FlushAsync();
+                        }
+
+                        if (snap.IsClosed)
+                        {
+                            return;
+                        }
                     }
                 },
                 new ServerConfig
@@ -379,14 +365,13 @@ internal static class CoreTests
             Assert.Equal("ok", body);
         });
 
-        runner.Test("core: handler DecRef-then-throw closes cleanly, pool uncorrupted", () =>
+        runner.Test("core: a handler that throws after an await closes cleanly, pool uncorrupted", () =>
         {
             (int port, _, _) = TestServer.StartConfigured(
                 async (_, conn) =>
                 {
                     await Task.Yield();
-                    conn.DecRef();
-                    throw new InvalidOperationException("post-release boom (test)");
+                    throw new InvalidOperationException("boom after an await (test)");
                 },
                 new ServerConfig
                 {
@@ -417,7 +402,7 @@ internal static class CoreTests
             }
 
             int leaked = FdCount.Stable() - before;
-            Assert.True(leaked <= 3, $"{leaked} fds leaked across 10 DecRef-then-throw handlers");
+            Assert.True(leaked <= 3, $"{leaked} fds leaked across 10 handlers that threw after an await");
         });
 
         runner.Test("core: accepted connections have TCP_NODELAY, over IPv4, IPv4-mapped and IPv6", () =>
@@ -437,7 +422,7 @@ internal static class CoreTests
             // few instructions wide: each round races one off-reactor flush against one close on the reactor,
             // on a connection never accepted (slot -1, so its queued flush finds no table entry, as a closed one's).
             (_, Reactor reactor, _) = TestServer.StartConfigured(
-                static (_, conn) => { conn.DecRef(); return Task.CompletedTask; },
+                static (_, conn) => Task.CompletedTask,
                 new ServerConfig
                 {
                     RecvBufferSize = 64, RecvSlots = 16,
@@ -530,92 +515,71 @@ internal static class CoreTests
     private static async Task CountingHandler(Reactor r, TcpConnection conn)
     {
         var carry = new List<byte>();
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snap = await conn.ReadAsync();
+            while (conn.TryGetItem(snap, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snap = await conn.ReadAsync();
-                while (conn.TryGetItem(snap, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        carry.AddRange(item.AsSpan().ToArray());
-                        conn.ReturnBuffer(in item);
-                    }
-                }
-
-                int responded = 0;
-                int idx;
-                while ((idx = CollectionsMarshal.AsSpan(carry).IndexOf("\r\n\r\n"u8)) >= 0)
-                {
-                    carry.RemoveRange(0, idx + 4);
-                    responded++;
-                }
-                for (int i = 0; i < responded; i++)
-                {
-                    Wire.Write(conn, 200, "ok");
-                }
-                if (responded > 0)
-                {
-                    await conn.FlushAsync();
-                }
-
-                if (snap.IsClosed)
-                {
-                    return;
+                    carry.AddRange(item.AsSpan().ToArray());
+                    conn.ReturnBuffer(in item);
                 }
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            int responded = 0;
+            int idx;
+            while ((idx = CollectionsMarshal.AsSpan(carry).IndexOf("\r\n\r\n"u8)) >= 0)
+            {
+                carry.RemoveRange(0, idx + 4);
+                responded++;
+            }
+            for (int i = 0; i < responded; i++)
+            {
+                Wire.Write(conn, 200, "ok");
+            }
+            if (responded > 0)
+            {
+                await conn.FlushAsync();
+            }
+
+            if (snap.IsClosed)
+            {
+                return;
+            }
         }
     }
 
     // Answers every request with conn.ListenerPort, for the ExtraPorts routing test.
     private static async Task PortEchoHandler(Reactor r, TcpConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
-            {
-                RecvSnapshot snap = await conn.ReadAsync();
-                Wire.ReadPath(conn, snap);
-                Wire.Write(conn, 200, conn.ListenerPort.ToString());
-                await conn.FlushAsync();
+            RecvSnapshot snap = await conn.ReadAsync();
+            Wire.ReadPath(conn, snap);
+            Wire.Write(conn, 200, conn.ListenerPort.ToString());
+            await conn.FlushAsync();
 
-                if (snap.IsClosed)
-                {
-                    return;
-                }
+            if (snap.IsClosed)
+            {
+                return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
         }
     }
 
     private static Func<Reactor, TcpConnection, Task> BodyHandler(string body) => async (_, conn) =>
     {
-        try
+        while (true)
         {
-            while (true)
-            {
-                RecvSnapshot snap = await conn.ReadAsync();
-                Wire.ReadPath(conn, snap);
-                Wire.Write(conn, 200, body);
-                await conn.FlushAsync();
+            RecvSnapshot snap = await conn.ReadAsync();
+            Wire.ReadPath(conn, snap);
+            Wire.Write(conn, 200, body);
+            await conn.FlushAsync();
 
-                if (snap.IsClosed)
-                {
-                    return;
-                }
+            if (snap.IsClosed)
+            {
+                return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
         }
     };
 
@@ -625,20 +589,13 @@ internal static class CoreTests
     // Answers with this connection's own TCP_NODELAY as the server sees it: "1", "0", or "error".
     private static async Task NoDelayHandler(Reactor r, TcpConnection conn)
     {
-        try
-        {
-            RecvSnapshot snap = await conn.ReadAsync();
-            Wire.ReadPath(conn, snap);
-            int len = sizeof(int);
-            Wire.Write(conn, 200, getsockopt(conn.ClientFd, 6 /* IPPROTO_TCP */, 1 /* TCP_NODELAY */, out int on, ref len) == 0
-                ? on.ToString()
-                : "error");
-            await conn.FlushAsync();
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+        RecvSnapshot snap = await conn.ReadAsync();
+        Wire.ReadPath(conn, snap);
+        int len = sizeof(int);
+        Wire.Write(conn, 200, getsockopt(conn.ClientFd, 6 /* IPPROTO_TCP */, 1 /* TCP_NODELAY */, out int on, ref len) == 0
+            ? on.ToString()
+            : "error");
+        await conn.FlushAsync();
     }
 
     private static ServerConfig NoDelayConfig(bool dualStack) => new()
@@ -703,7 +660,6 @@ internal static class CoreTests
         {
             reader.Complete();
             writer.Complete();
-            conn.DecRef();
         }
     }
 

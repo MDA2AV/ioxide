@@ -235,19 +235,12 @@ internal static class OffReactorH2FixTests
         int port = TestServer.Start(async (reactor, conn) =>
         {
             calls.Reactor = reactor;
-            try
+            IDuplexPipe pipe = transport.Wrap(new TcpConnectionDualPipe(conn), reactor);
+            if (startOffReactor)
             {
-                IDuplexPipe pipe = transport.Wrap(new TcpConnectionDualPipe(conn), reactor);
-                if (startOffReactor)
-                {
-                    await LeaveReactor();
-                }
-                await serve(pipe, calls);
+                await LeaveReactor();
             }
-            finally
-            {
-                conn.DecRef();
-            }
+            await serve(pipe, calls);
         });
 
         return (port, calls, transport);

@@ -526,28 +526,21 @@ internal static class QuicTimerTests
 
     private static async Task EchoHandler(Reactor reactor, QuicConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            QuicRecvSnapshot snap = await conn.ReadAsync();
+
+            while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
             {
-                QuicRecvSnapshot snap = await conn.ReadAsync();
-
-                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
-                {
-                    conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);
-                    conn.ReturnBuffer(in item);
-                }
-
-                if (snap.IsClosed)
-                {
-                    break;
-                }
-                conn.ResetRead();
+                conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);
+                conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            if (snap.IsClosed)
+            {
+                break;
+            }
+            conn.ResetRead();
         }
     }
 
@@ -558,48 +551,41 @@ internal static class QuicTimerTests
         {
             var timer = new RingTimer(reactor);
             var requests = new Dictionary<long, List<byte>>();
-            try
+            while (true)
             {
-                while (true)
+                QuicRecvSnapshot snap = await conn.ReadAsync();
+
+                var finished = new List<(long StreamId, byte[] Body)>();
+                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
                 {
-                    QuicRecvSnapshot snap = await conn.ReadAsync();
-
-                    var finished = new List<(long StreamId, byte[] Body)>();
-                    while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+                    if (item.Kind == QuicStreamEvent.Data)
                     {
-                        if (item.Kind == QuicStreamEvent.Data)
+                        if (!requests.TryGetValue(item.StreamId, out List<byte>? body))
                         {
-                            if (!requests.TryGetValue(item.StreamId, out List<byte>? body))
-                            {
-                                requests[item.StreamId] = body = [];
-                            }
-                            body.AddRange(item.AsSpan());
-                            if (item.Fin)
-                            {
-                                finished.Add((item.StreamId, [.. body]));
-                                requests.Remove(item.StreamId);
-                            }
+                            requests[item.StreamId] = body = [];
                         }
-                        conn.ReturnBuffer(in item);
+                        body.AddRange(item.AsSpan());
+                        if (item.Fin)
+                        {
+                            finished.Add((item.StreamId, [.. body]));
+                            requests.Remove(item.StreamId);
+                        }
                     }
-
-                    if (snap.IsClosed)
-                    {
-                        break;
-                    }
-                    conn.ResetRead();
-
-                    foreach ((long streamId, byte[] body) in finished)
-                    {
-                        await timer.DelayAsync(delayMs);
-                        conn.SendStream(streamId, body, fin: true);
-                        answered.TrySetResult();
-                    }
+                    conn.ReturnBuffer(in item);
                 }
-            }
-            finally
-            {
-                conn.DecRef();
+
+                if (snap.IsClosed)
+                {
+                    break;
+                }
+                conn.ResetRead();
+
+                foreach ((long streamId, byte[] body) in finished)
+                {
+                    await timer.DelayAsync(delayMs);
+                    conn.SendStream(streamId, body, fin: true);
+                    answered.TrySetResult();
+                }
             }
         };
 

@@ -23,50 +23,43 @@ internal static class TestOrigins
         int numbered = 0;
         return async (reactor, connection) =>
         {
-            try
+            int number = 0;
+            while (true)
             {
-                int number = 0;
-                while (true)
+                RecvSnapshot snapshot = await connection.ReadAsync();
+                if (snapshot.IsClosed)
                 {
-                    RecvSnapshot snapshot = await connection.ReadAsync();
-                    if (snapshot.IsClosed)
+                    return;
+                }
+
+                var raw = new StringBuilder();
+                while (connection.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                {
+                    if (item.HasBuffer)
                     {
-                        return;
-                    }
-
-                    var raw = new StringBuilder();
-                    while (connection.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                    {
-                        if (item.HasBuffer)
-                        {
-                            raw.Append(Encoding.Latin1.GetString(item.AsSpan()));
-                            connection.ReturnBuffer(in item);
-                        }
-                    }
-
-                    if (raw.Length > 0)
-                    {
-                        if (number == 0)
-                        {
-                            number = Interlocked.Increment(ref numbered);
-                        }
-
-                        OriginRequest request = Parse(raw.ToString(), number, PeerPort(connection));
-                        if (delayMs > 0)
-                        {
-                            await new RingTimer(reactor).DelayAsync(delayMs);
-                        }
-
-                        (int status, string fields, string body) = route(request);
-                        connection.Write(Encoding.Latin1.GetBytes(
-                            $"HTTP/1.1 {status} X\r\n{fields}content-length: {Encoding.Latin1.GetByteCount(body)}\r\n\r\n{body}"));
-                        await connection.FlushAsync();
+                        raw.Append(Encoding.Latin1.GetString(item.AsSpan()));
+                        connection.ReturnBuffer(in item);
                     }
                 }
-            }
-            finally
-            {
-                connection.DecRef();
+
+                if (raw.Length > 0)
+                {
+                    if (number == 0)
+                    {
+                        number = Interlocked.Increment(ref numbered);
+                    }
+
+                    OriginRequest request = Parse(raw.ToString(), number, PeerPort(connection));
+                    if (delayMs > 0)
+                    {
+                        await new RingTimer(reactor).DelayAsync(delayMs);
+                    }
+
+                    (int status, string fields, string body) = route(request);
+                    connection.Write(Encoding.Latin1.GetBytes(
+                        $"HTTP/1.1 {status} X\r\n{fields}content-length: {Encoding.Latin1.GetByteCount(body)}\r\n\r\n{body}"));
+                    await connection.FlushAsync();
+                }
             }
         };
     }

@@ -198,7 +198,6 @@ internal static class KernelRxHandoffTests
         finally
         {
             session?.Dispose();
-            connection.DecRef();
         }
     }
 
@@ -342,7 +341,6 @@ internal static class KernelRxHandoffTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 

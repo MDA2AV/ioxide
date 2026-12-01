@@ -85,43 +85,39 @@ internal static class QuicStreamingCreditTests
         {
             var timer = new RingTimer(reactor);
             bool paced = false;
-            try
+            while (true)
             {
-                while (true)
+                QuicRecvSnapshot snap = await conn.ReadAsync();
+                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
                 {
-                    QuicRecvSnapshot snap = await conn.ReadAsync();
-                    while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+                    if (item.Kind == QuicStreamEvent.Data)
                     {
-                        if (item.Kind == QuicStreamEvent.Data)
-                        {
-                            if (!paced) { conn.SetStreamPaced(item.StreamId, true); paced = true; }
-                            int len = item.Len;
-                            long sid = item.StreamId;
-                            bool fin = item.Fin;
-                            conn.ReturnBuffer(in item);
-                            obs.Add(len);
-
-                            if (offCycle)
-                            {
-                                await timer.DelayAsync(1);   // resumes off the cycle that delivered this chunk
-                            }
-                            if (len > 0)
-                            {
-                                conn.ConsumeStreamData(sid, len);
-                            }
-                            if (fin)
-                            {
-                                obs.Done.TrySetResult();
-                            }
-                            continue;
-                        }
+                        if (!paced) { conn.SetStreamPaced(item.StreamId, true); paced = true; }
+                        int len = item.Len;
+                        long sid = item.StreamId;
+                        bool fin = item.Fin;
                         conn.ReturnBuffer(in item);
+                        obs.Add(len);
+
+                        if (offCycle)
+                        {
+                            await timer.DelayAsync(1);   // resumes off the cycle that delivered this chunk
+                        }
+                        if (len > 0)
+                        {
+                            conn.ConsumeStreamData(sid, len);
+                        }
+                        if (fin)
+                        {
+                            obs.Done.TrySetResult();
+                        }
+                        continue;
                     }
-                    if (snap.IsClosed) break;
-                    conn.ResetRead();
+                    conn.ReturnBuffer(in item);
                 }
+                if (snap.IsClosed) break;
+                conn.ResetRead();
             }
-            finally { conn.DecRef(); }
         };
 }
 

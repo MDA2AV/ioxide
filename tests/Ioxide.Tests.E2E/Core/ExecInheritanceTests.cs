@@ -127,26 +127,19 @@ internal static class ExecInheritanceTests
     // does), then holds the connection until the client leaves.
     private static async Task HoldConnection(TcpConnection conn, TaskCompletionSource<string> accepted)
     {
-        try
+        RecvSnapshot snapshot = await conn.ReadAsync();
+        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
         {
-            RecvSnapshot snapshot = await conn.ReadAsync();
-            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+            if (item.HasBuffer)
             {
-                if (item.HasBuffer)
-                {
-                    conn.ReturnBuffer(in item);
-                }
-            }
-
-            if (!snapshot.IsClosed)
-            {
-                accepted.TrySetResult(ExecInheritance.Target(conn.ClientFd));
-                await conn.ReadAsync();
+                conn.ReturnBuffer(in item);
             }
         }
-        finally
+
+        if (!snapshot.IsClosed)
         {
-            conn.DecRef();
+            accepted.TrySetResult(ExecInheritance.Target(conn.ClientFd));
+            await conn.ReadAsync();
         }
     }
 }

@@ -95,20 +95,13 @@ internal static class SlotTests
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             int port = TestServer.StartConfigured(async (_, conn) =>
             {
-                try
+                if (await EchoOnce(conn) != 0)
                 {
-                    if (await EchoOnce(conn) != 0)
-                    {
-                        conn.ShutdownWrite();
-                        conn.Write(new byte[16]);
-                        await conn.FlushAsync();   // EPIPE
-                        failed.TrySetResult(conn.ClientFd);
-                        await release.Task;
-                    }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    conn.ShutdownWrite();
+                    conn.Write(new byte[16]);
+                    await conn.FlushAsync();   // EPIPE
+                    failed.TrySetResult(conn.ClientFd);
+                    await release.Task;
                 }
             }, Shared(new TcpOptions())).Port;
 
@@ -131,17 +124,10 @@ internal static class SlotTests
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             int port = TestServer.StartConfigured(async (_, conn) =>
             {
-                try
+                if (await EchoOnce(conn) != 0)
                 {
-                    if (await EchoOnce(conn) != 0)
-                    {
-                        holding.TrySetResult(conn);
-                        await release.Task;   // reads no more
-                    }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    holding.TrySetResult(conn);
+                    await release.Task;   // reads no more
                 }
             }, Shared(new TcpOptions { RecvQueueEntries = 8 })).Port;
 
@@ -180,32 +166,25 @@ internal static class SlotTests
                 (int port, Reactor _, Thread _) = TestServer.StartConfigured(async (_, conn) =>
                 {
                     InterlockedMin(ref lowest, SlotOf(conn));
-                    try
+                    while (true)
                     {
-                        while (true)
+                        RecvSnapshot snapshot = await conn.ReadAsync();
+                        await Task.Yield();
+                        int got = 0;
+                        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                         {
-                            RecvSnapshot snapshot = await conn.ReadAsync();
-                            await Task.Yield();
-                            int got = 0;
-                            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                            if (item.HasBuffer)
                             {
-                                if (item.HasBuffer)
-                                {
-                                    got += item.AsSpan().Length;
-                                    conn.ReturnBuffer(in item);
-                                }
+                                got += item.AsSpan().Length;
+                                conn.ReturnBuffer(in item);
                             }
-                            if (got == 0)
-                            {
-                                return;
-                            }
-                            conn.Write(Encoding.ASCII.GetBytes(new string('x', got)));
-                            await conn.FlushAsync();
                         }
-                    }
-                    finally
-                    {
-                        conn.DecRef();
+                        if (got == 0)
+                        {
+                            return;
+                        }
+                        conn.Write(Encoding.ASCII.GetBytes(new string('x', got)));
+                        await conn.FlushAsync();
                     }
                 }, config, onStart: reactor =>
                 {
@@ -251,27 +230,20 @@ internal static class SlotTests
                 const int Threads = 16, PerThread = 150;
                 (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async (_, conn) =>
                 {
-                    try
+                    while (true)
                     {
-                        while (true)
+                        (byte first, string text) = await ReadText(conn);
+                        if (first == 0)
                         {
-                            (byte first, string text) = await ReadText(conn);
-                            if (first == 0)
-                            {
-                                return;
-                            }
-                            await Task.Yield();                 // off the reactor
-                            if ((first & 1) == 0)
-                            {
-                                await Task.Delay(1);
-                            }
-                            conn.Write(Encoding.ASCII.GetBytes(text));
-                            await conn.FlushAsync();
+                            return;
                         }
-                    }
-                    finally
-                    {
-                        conn.DecRef();
+                        await Task.Yield();                 // off the reactor
+                        if ((first & 1) == 0)
+                        {
+                            await Task.Delay(1);
+                        }
+                        conn.Write(Encoding.ASCII.GetBytes(text));
+                        await conn.FlushAsync();
                     }
                 }, config);
 
@@ -323,15 +295,8 @@ internal static class SlotTests
 
     private static async Task Echo(Reactor reactor, TcpConnection conn)
     {
-        try
+        while (await EchoOnce(conn) != 0)
         {
-            while (await EchoOnce(conn) != 0)
-            {
-            }
-        }
-        finally
-        {
-            conn.DecRef();
         }
     }
 

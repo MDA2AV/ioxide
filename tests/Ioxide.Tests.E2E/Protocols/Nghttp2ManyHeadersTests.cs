@@ -28,21 +28,14 @@ internal static class Nghttp2ManyHeadersTests
 
                     int port = TestServer.Start(async (_, conn) =>
                     {
-                        try
-                        {
-                            var connection = new Nghttp2Connection(conn);
-                            await (streamed
-                                ? connection.RunAsync(async (_, writer) =>
-                                {
-                                    writer.WriteHeaders(response);
-                                    await writer.FlushAsync();
-                                })
-                                : connection.RunAsync(_ => response));
-                        }
-                        finally
-                        {
-                            conn.DecRef();
-                        }
+                        var connection = new Nghttp2Connection(conn);
+                        await (streamed
+                            ? connection.RunAsync(async (_, writer) =>
+                            {
+                                writer.WriteHeaders(response);
+                                await writer.FlushAsync();
+                            })
+                            : connection.RunAsync(_ => response));
                     });
 
                     using var client = new HttpClient(new SocketsHttpHandler())

@@ -293,29 +293,22 @@ internal static class QuicStreamAllowanceTests
         => async (_, conn) =>
         {
             Interlocked.Increment(ref obs.Connections);
-            try
+            while (true)
             {
-                while (true)
+                QuicRecvSnapshot snap = await conn.ReadAsync();
+                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
                 {
-                    QuicRecvSnapshot snap = await conn.ReadAsync();
-                    while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+                    if (item.Kind == QuicStreamEvent.Data)
                     {
-                        if (item.Kind == QuicStreamEvent.Data)
-                        {
-                            conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);
-                        }
-                        conn.ReturnBuffer(in item);
+                        conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);
                     }
-                    if (snap.IsClosed)
-                    {
-                        break;
-                    }
-                    conn.ResetRead();
+                    conn.ReturnBuffer(in item);
                 }
-            }
-            finally
-            {
-                conn.DecRef();
+                if (snap.IsClosed)
+                {
+                    break;
+                }
+                conn.ResetRead();
             }
         };
 
@@ -324,29 +317,22 @@ internal static class QuicStreamAllowanceTests
         => async (_, conn) =>
         {
             Interlocked.Increment(ref obs.Connections);
-            try
+            while (true)
             {
-                while (true)
+                QuicRecvSnapshot snap = await conn.ReadAsync();
+                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
                 {
-                    QuicRecvSnapshot snap = await conn.ReadAsync();
-                    while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+                    if (item.Kind == QuicStreamEvent.Data && item.Fin && (item.StreamId & 0x3) == 0x2)
                     {
-                        if (item.Kind == QuicStreamEvent.Data && item.Fin && (item.StreamId & 0x3) == 0x2)
-                        {
-                            obs.RecordUniFin(item.StreamId);
-                        }
-                        conn.ReturnBuffer(in item);
+                        obs.RecordUniFin(item.StreamId);
                     }
-                    if (snap.IsClosed)
-                    {
-                        break;
-                    }
-                    conn.ResetRead();
+                    conn.ReturnBuffer(in item);
                 }
-            }
-            finally
-            {
-                conn.DecRef();
+                if (snap.IsClosed)
+                {
+                    break;
+                }
+                conn.ResetRead();
             }
         };
 }

@@ -88,7 +88,8 @@ internal static class StarvedRecvEdgeTests
                 }
 
                 // A connection that took every buffer of the ring and whose handler then let go, its peer silent.
-                (Socket letGoClient, TcpConnection letGo) = rig.Connect(LeaveQueued);
+                var end = new TaskCompletionSource();   // inline: completed on the reactor, the handler ends there
+                (Socket letGoClient, TcpConnection letGo) = rig.Connect(c => LeaveQueued(c, end.Task));
                 letGoClient.Send(new byte[4 * 1024]);
                 Assert.True(SpinWait.SpinUntil(() => rig.On(() => Queued(letGo)) == 4, 5_000), "the ring's four buffers never got to the let-go connection's queue");
 
@@ -98,7 +99,7 @@ internal static class StarvedRecvEdgeTests
                 Assert.True(!rig.IsParked(letGo), "the let-go connection's own recv parked, which hands its buffers back by itself");
 
                 using var work = new OtherWork(rig.Reactor, everyMs: 20);
-                rig.On(() => letGo.DecRef());
+                rig.On(() => end.SetResult());
                 Assert.True(rig.On(() => HandlerReleasedOf(letGo)), "the handler never let go");
 
                 Assert.Equal("ping", Receive(waiterClient, 4, 8 * Reactor.TickMs,
@@ -136,43 +137,36 @@ internal static class StarvedRecvEdgeTests
         }
     }
 
-    // A let-go connection's handler: it reads once, takes nothing, and waits; the test lets go for it, on the reactor.
-    private static async Task LeaveQueued(TcpConnection conn)
+    // A let-go connection's handler: it reads once, takes nothing, and waits for the test to end it, on the reactor.
+    private static async Task LeaveQueued(TcpConnection conn, Task end)
     {
         await conn.ReadAsync();
-        await Task.Delay(Timeout.Infinite);
+        await end;
     }
 
     private static async Task Echo(TcpConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            var echo = new List<byte>();
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                var echo = new List<byte>();
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        echo.AddRange(item.AsSpan().ToArray());
-                        conn.ReturnBuffer(in item);
-                    }
-                }
-                if (echo.Count > 0)
-                {
-                    conn.Write(echo.ToArray());
-                    await conn.FlushAsync();
-                }
-                if (snapshot.IsClosed)
-                {
-                    return;
+                    echo.AddRange(item.AsSpan().ToArray());
+                    conn.ReturnBuffer(in item);
                 }
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            if (echo.Count > 0)
+            {
+                conn.Write(echo.ToArray());
+                await conn.FlushAsync();
+            }
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 
@@ -254,41 +248,34 @@ internal static class StarvedRecvEdgeTests
     private static async Task HoldOrTell(TcpConnection conn, ConcurrentQueue<SpscRecvRing.Item> held)
     {
         bool? holding = null;
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            var text = new StringBuilder();
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                var text = new StringBuilder();
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (!item.HasBuffer)
                 {
-                    if (!item.HasBuffer)
-                    {
-                        continue;
-                    }
-                    holding ??= item.AsSpan()[0] == (byte)'H';
-                    if (holding == true)
-                    {
-                        held.Enqueue(item);
-                        continue;
-                    }
-                    text.Append(Encoding.ASCII.GetString(item.AsSpan()));
-                    conn.ReturnBuffer(in item);
+                    continue;
                 }
-                if (text.Length > 0)
+                holding ??= item.AsSpan()[0] == (byte)'H';
+                if (holding == true)
                 {
-                    conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{text}"));
-                    await conn.FlushAsync();
+                    held.Enqueue(item);
+                    continue;
                 }
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
+                text.Append(Encoding.ASCII.GetString(item.AsSpan()));
+                conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            if (text.Length > 0)
+            {
+                conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{text}"));
+                await conn.FlushAsync();
+            }
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 
@@ -353,27 +340,20 @@ internal static class StarvedRecvEdgeTests
     // Holds every buffer it gets, in the queue given, until the connection ends.
     private static async Task Hold(TcpConnection conn, ConcurrentQueue<SpscRecvRing.Item> held)
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        held.Enqueue(item);
-                    }
-                }
-                if (snapshot.IsClosed)
-                {
-                    return;
+                    held.Enqueue(item);
                 }
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 
@@ -534,7 +514,6 @@ internal static class StarvedRecvEdgeTests
             {
                 if (!_byPort.TryGetValue(PeerPortOf(conn.ClientFd), out var entry))
                 {
-                    conn.DecRef();   // the start-up probe
                     return;
                 }
                 entry.Accepted.SetResult(conn);

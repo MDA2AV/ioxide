@@ -484,8 +484,6 @@ internal static class WriterContractTests
         {
             // Reported through the test's own channel where it matters.
         }
-
-        connection.DecRef();
     }
 
     private static byte[] Pattern(int length)

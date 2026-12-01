@@ -17,35 +17,21 @@ internal static class Nghttp2ChaosTests
 {
     private static int StartH2c() => TestServer.Start(static async (_, conn) =>
     {
-        try
-        {
-            await new Nghttp2Connection(conn).RunAsync(
-                static _ => new Nghttp2Response { Status = 200, Body = "ok"u8.ToArray() });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+        await new Nghttp2Connection(conn).RunAsync(
+            static _ => new Nghttp2Response { Status = 200, Body = "ok"u8.ToArray() });
     });
 
     /// <summary>A server whose <c>/slow</c> handler parks for a second before answering.</summary>
     private static int StartSlowH2c() => TestServer.Start(static async (_, conn) =>
     {
-        try
+        await new Nghttp2Connection(conn).RunAsync(static async request =>
         {
-            await new Nghttp2Connection(conn).RunAsync(static async request =>
+            if (request.Path.Span.SequenceEqual("/slow"u8))
             {
-                if (request.Path.Span.SequenceEqual("/slow"u8))
-                {
-                    await Task.Delay(1000);
-                }
-                return new Nghttp2Response { Status = 200, Body = "ok"u8.ToArray() };
-            });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+                await Task.Delay(1000);
+            }
+            return new Nghttp2Response { Status = 200, Body = "ok"u8.ToArray() };
+        });
     });
 
     private static void AssertServes(int port)
@@ -63,30 +49,23 @@ internal static class Nghttp2ChaosTests
     private static int StartCapped(ConcurrentQueue<(int Stream, int BodyBytes)> seen, bool streamed, int cap = Cap)
         => TestServer.Start(async (_, conn) =>
     {
-        try
+        var connection = new Nghttp2Connection(conn, new Nghttp2Options { MaxRequestBytes = cap });
+        if (streamed)
         {
-            var connection = new Nghttp2Connection(conn, new Nghttp2Options { MaxRequestBytes = cap });
-            if (streamed)
+            await connection.RunAsync((request, writer) =>
             {
-                await connection.RunAsync((request, writer) =>
-                {
-                    seen.Enqueue((request.StreamId, request.Body.Length));
-                    writer.WriteHeaders(new Nghttp2Response { Status = 200 });
-                    return ValueTask.CompletedTask;
-                });
-            }
-            else
-            {
-                await connection.RunAsync(request =>
-                {
-                    seen.Enqueue((request.StreamId, request.Body.Length));
-                    return new Nghttp2Response { Status = 200 };
-                });
-            }
+                seen.Enqueue((request.StreamId, request.Body.Length));
+                writer.WriteHeaders(new Nghttp2Response { Status = 200 });
+                return ValueTask.CompletedTask;
+            });
         }
-        finally
+        else
         {
-            conn.DecRef();
+            await connection.RunAsync(request =>
+            {
+                seen.Enqueue((request.StreamId, request.Body.Length));
+                return new Nghttp2Response { Status = 200 };
+            });
         }
     });
 
@@ -336,25 +315,18 @@ internal static class Nghttp2ChaosTests
 
             int port = TestServer.Start(static async (_, conn) =>
             {
-                try
+                await new Nghttp2Connection(conn).RunAsync(static async (_, writer) =>
                 {
-                    await new Nghttp2Connection(conn).RunAsync(static async (_, writer) =>
+                    writer.WriteHeaders(new Nghttp2Response { Status = 200 });
+                    for (int i = 0; i < Chunks; i++)
                     {
-                        writer.WriteHeaders(new Nghttp2Response { Status = 200 });
-                        for (int i = 0; i < Chunks; i++)
-                        {
-                            byte[] chunk = new byte[ChunkBytes];
-                            chunk.AsSpan().Fill((byte)'x');
-                            chunk.CopyTo(writer.GetSpan(ChunkBytes));
-                            writer.Advance(ChunkBytes);
-                            await writer.FlushAsync();
-                        }
-                    });
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                        byte[] chunk = new byte[ChunkBytes];
+                        chunk.AsSpan().Fill((byte)'x');
+                        chunk.CopyTo(writer.GetSpan(ChunkBytes));
+                        writer.Advance(ChunkBytes);
+                        await writer.FlushAsync();
+                    }
+                });
             });
 
             using var client = new H2cClient(port);

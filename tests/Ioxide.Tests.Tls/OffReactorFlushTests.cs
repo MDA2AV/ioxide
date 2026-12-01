@@ -479,7 +479,6 @@ internal static class OffReactorFlushTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -564,7 +563,6 @@ internal static class OffReactorFlushTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -626,7 +624,6 @@ internal static class OffReactorFlushTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -680,7 +677,6 @@ internal static class OffReactorFlushTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -727,7 +723,6 @@ internal static class OffReactorFlushTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -792,7 +787,6 @@ internal static class OffReactorFlushTests
             {
                 session?.Dispose();
             }
-            connection.DecRef();
         }
     }
 
@@ -881,7 +875,6 @@ internal static class OffReactorFlushTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -936,7 +929,6 @@ internal static class OffReactorFlushTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -980,7 +972,6 @@ internal static class OffReactorFlushTests
             finally
             {
                 session?.Dispose();
-                connection.DecRef();
             }
         };
 
@@ -1062,7 +1053,6 @@ internal static class OffReactorFlushTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
                 if (writerDone is not null)
                 {
                     handlerDone.TrySetResult();

@@ -114,14 +114,7 @@ internal static class Nghttp2EarlyAnswerTests
     private static int Start(Func<Nghttp2Connection, Task> serve)
         => TestServer.Start(async (_, conn) =>
         {
-            try
-            {
-                await serve(new Nghttp2Connection(conn));
-            }
-            finally
-            {
-                conn.DecRef();
-            }
+            await serve(new Nghttp2Connection(conn));
         });
 
     // Cleartext HTTP/2 with prior knowledge.

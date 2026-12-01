@@ -22,15 +22,8 @@ internal static class MoveTests
         {
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                while ((await MoveFleet.ReadText(conn)).Length > 0)
                 {
-                    while ((await MoveFleet.ReadText(conn)).Length > 0)
-                    {
-                    }
-                }
-                finally
-                {
-                    conn.DecRef();
                 }
             });
             (Socket client, TcpConnection conn) = fleet.Connect(fleet.A);
@@ -98,23 +91,16 @@ internal static class MoveTests
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
                 {
-                    for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
+                    if (got.StartsWith('!'))
                     {
-                        if (got.StartsWith('!'))
-                        {
-                            atWork.TrySetResult();
-                            await gate.Task.ConfigureAwait(false);
-                            await MoveFleet.Home(conn);
-                        }
-                        conn.Write(Encoding.ASCII.GetBytes(string.Concat(got.Select(c => $"{Reactor.Current!.ShardIndex}{c}"))));
-                        await conn.FlushAsync();
+                        atWork.TrySetResult();
+                        await gate.Task.ConfigureAwait(false);
+                        await MoveFleet.Home(conn);
                     }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    conn.Write(Encoding.ASCII.GetBytes(string.Concat(got.Select(c => $"{Reactor.Current!.ShardIndex}{c}"))));
+                    await conn.FlushAsync();
                 }
             }, config());
 
@@ -240,20 +226,13 @@ internal static class MoveTests
             using var atWork = new SemaphoreSlim(0);
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
                 {
-                    for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
-                    {
-                        atWork.Release();
-                        await Task.Delay(5).ConfigureAwait(false);
-                        await MoveFleet.Home(conn);
-                        conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
-                        await conn.FlushAsync();
-                    }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    atWork.Release();
+                    await Task.Delay(5).ConfigureAwait(false);
+                    await MoveFleet.Home(conn);
+                    conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
+                    await conn.FlushAsync();
                 }
             }, config());
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -274,20 +253,13 @@ internal static class MoveTests
             var atWork = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
                 {
-                    for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
-                    {
-                        atWork.TrySetResult();
-                        await Task.Delay(300).ConfigureAwait(false);
-                        await MoveFleet.Home(conn);
-                        conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
-                        await conn.FlushAsync();
-                    }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    atWork.TrySetResult();
+                    await Task.Delay(300).ConfigureAwait(false);
+                    await MoveFleet.Home(conn);
+                    conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
+                    await conn.FlushAsync();
                 }
             }, config());
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -306,26 +278,19 @@ internal static class MoveTests
             var flushing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                if (await MoveFleet.ReadText(conn) != "go")
                 {
-                    if (await MoveFleet.ReadText(conn) != "go")
-                    {
-                        return;
-                    }
-                    Task<string> read = MoveFleet.ReadText(conn);
-                    conn.Write(new byte[Big]);
-                    ValueTask flush = conn.FlushAsync();
-                    flushing.SetResult();
-                    await flush;
-                    for (string got = await read; got.Length > 0; got = await MoveFleet.ReadText(conn))
-                    {
-                        conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
-                        await conn.FlushAsync();
-                    }
+                    return;
                 }
-                finally
+                Task<string> read = MoveFleet.ReadText(conn);
+                conn.Write(new byte[Big]);
+                ValueTask flush = conn.FlushAsync();
+                flushing.SetResult();
+                await flush;
+                for (string got = await read; got.Length > 0; got = await MoveFleet.ReadText(conn))
                 {
-                    conn.DecRef();
+                    conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
+                    await conn.FlushAsync();
                 }
             }, config());
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -493,7 +458,6 @@ internal static class MoveTests
                     {
                         kept = (conn, item);   // somebody else's to hand back, who takes their time
                     }
-                    conn.DecRef();
                 }, config());
                 (Socket client, _) = fleet.Connect();
                 client.Send("kept"u8);
@@ -529,32 +493,25 @@ internal static class MoveTests
                 var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var fleet = new MoveFleet(2, async conn =>
                 {
-                    try
+                    while (true)
                     {
-                        while (true)
+                        RecvSnapshot snapshot = await conn.ReadAsync();
+                        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                         {
-                            RecvSnapshot snapshot = await conn.ReadAsync();
-                            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                            if (kept is null)
                             {
-                                if (kept is null)
-                                {
-                                    kept = (conn, item);
-                                    return;
-                                }
-                                await gate.Task;   // holding it
-                                conn.Write(item.AsSpan());
-                                conn.ReturnBuffer(in item);
-                                await conn.FlushAsync();
-                            }
-                            if (snapshot.IsClosed)
-                            {
+                                kept = (conn, item);
                                 return;
                             }
+                            await gate.Task;   // holding it
+                            conn.Write(item.AsSpan());
+                            conn.ReturnBuffer(in item);
+                            await conn.FlushAsync();
                         }
-                    }
-                    finally
-                    {
-                        conn.DecRef();
+                        if (snapshot.IsClosed)
+                        {
+                            return;
+                        }
                     }
                 }, MoveFleet.Shared(new TcpOptions { PoolMax = 64, Rebalance = true }) with { RecvSlots = Buffers, RecvBufferSize = 64 }, moves: rebalance);
                 (Socket client, _) = fleet.Connect();
@@ -615,37 +572,30 @@ internal static class MoveTests
                 SpscRecvRing.Item? held = null;
                 using var fleet = new MoveFleet(2, async conn =>
                 {
-                    try
+                    bool first = kept is null;
+                    while (true)
                     {
-                        bool first = kept is null;
-                        while (true)
+                        RecvSnapshot snapshot = await conn.ReadAsync();
+                        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                         {
-                            RecvSnapshot snapshot = await conn.ReadAsync();
-                            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                            if (first)
                             {
-                                if (first)
-                                {
-                                    kept = (conn, item);   // the test hands it back, once this life is over
-                                    return;
-                                }
-                                if (held is null)
-                                {
-                                    held = item;   // this life holds it to its end
-                                    continue;
-                                }
-                                conn.Write(item.AsSpan());
-                                conn.ReturnBuffer(in item);
-                            }
-                            await conn.FlushAsync();
-                            if (snapshot.IsClosed)
-                            {
+                                kept = (conn, item);   // the test hands it back, once this life is over
                                 return;
                             }
+                            if (held is null)
+                            {
+                                held = item;   // this life holds it to its end
+                                continue;
+                            }
+                            conn.Write(item.AsSpan());
+                            conn.ReturnBuffer(in item);
                         }
-                    }
-                    finally
-                    {
-                        conn.DecRef();
+                        await conn.FlushAsync();
+                        if (snapshot.IsClosed)
+                        {
+                            return;
+                        }
                     }
                 }, config, moves: false);
                 (Socket client, _) = fleet.Connect();
@@ -691,29 +641,22 @@ internal static class MoveTests
         {
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                while (true)
                 {
-                    while (true)
+                    RecvSnapshot snapshot = await conn.ReadAsync();
+                    UnmanagedMemoryManager[] memories = conn.GetSnapshotMemories(snapshot);
+                    string got = string.Concat(memories.Select(m => Encoding.ASCII.GetString(m.GetSpan())));
+                    await Task.Run(() => conn.ReturnBuffers(memories)).ConfigureAwait(false);
+                    await MoveFleet.Home(conn);
+                    if (got.Length > 0)
                     {
-                        RecvSnapshot snapshot = await conn.ReadAsync();
-                        UnmanagedMemoryManager[] memories = conn.GetSnapshotMemories(snapshot);
-                        string got = string.Concat(memories.Select(m => Encoding.ASCII.GetString(m.GetSpan())));
-                        await Task.Run(() => conn.ReturnBuffers(memories)).ConfigureAwait(false);
-                        await MoveFleet.Home(conn);
-                        if (got.Length > 0)
-                        {
-                            conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
-                            await conn.FlushAsync();
-                        }
-                        if (snapshot.IsClosed)
-                        {
-                            return;
-                        }
+                        conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
+                        await conn.FlushAsync();
                     }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    if (snapshot.IsClosed)
+                    {
+                        return;
+                    }
                 }
             });
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -745,24 +688,17 @@ internal static class MoveTests
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
                 {
-                    for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
+                    if (got == "pin")
                     {
-                        if (got == "pin")
-                        {
-                            atWork.TrySetResult();
-                            await gate.Task.ConfigureAwait(false);
-                            await MoveFleet.Home(conn);
-                            conn.Pinned = true;
-                        }
-                        conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
-                        await conn.FlushAsync();
+                        atWork.TrySetResult();
+                        await gate.Task.ConfigureAwait(false);
+                        await MoveFleet.Home(conn);
+                        conn.Pinned = true;
                     }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
+                    await conn.FlushAsync();
                 }
             });
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -782,24 +718,17 @@ internal static class MoveTests
             var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                if (await MoveFleet.ReadText(conn) != "go")
                 {
-                    if (await MoveFleet.ReadText(conn) != "go")
-                    {
-                        return;
-                    }
-                    ValueTask<RecvSnapshot> read = conn.ReadAsync();   // the connection's, waiting as the file's does
-                    ValueTask<int> file = conn.ReadFileAsync((int)pipe.ClientSafePipeHandle.DangerousGetHandle(), 16, 0);
-                    reading.SetResult();
-                    conn.AdvanceWrite(await file);
-                    conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}"));
-                    await conn.FlushAsync();
-                    await read;
+                    return;
                 }
-                finally
-                {
-                    conn.DecRef();
-                }
+                ValueTask<RecvSnapshot> read = conn.ReadAsync();   // the connection's, waiting as the file's does
+                ValueTask<int> file = conn.ReadFileAsync((int)pipe.ClientSafePipeHandle.DangerousGetHandle(), 16, 0);
+                reading.SetResult();
+                conn.AdvanceWrite(await file);
+                conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}"));
+                await conn.FlushAsync();
+                await read;
             });
             (Socket client, TcpConnection conn) = fleet.Connect();
             client.Send("go"u8);
@@ -818,15 +747,9 @@ internal static class MoveTests
 
         runner.Test("move: a connection that is over stays to end", () =>
         {
-            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var fleet = new MoveFleet(2, async conn =>
             {
-                string got = await MoveFleet.ReadText(conn);
-                conn.DecRef();   // with the peer still there
-                if (got.Length > 0)
-                {
-                    await release.Task;
-                }
+                await MoveFleet.ReadText(conn);   // and ends, with the peer still there
             });
             (Socket client, TcpConnection conn) = fleet.Connect();
             client.Send("bye"u8);
@@ -834,7 +757,6 @@ internal static class MoveTests
             Assert.True(!Moves.Begin(conn, fleet.B), "a connection its handler had let go of began to move");
             client.Dispose();
             MoveFleet.AwaitLive(fleet.A, 0);
-            release.SetResult();
         });
     }
 
@@ -854,31 +776,24 @@ internal static class MoveTests
                 var flushing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var fleet = new MoveFleet(2, async conn =>
                 {
-                    try
+                    if (await MoveFleet.ReadText(conn) != "go")
                     {
-                        if (await MoveFleet.ReadText(conn) != "go")
-                        {
-                            return;
-                        }
-                        ValueTask<RecvSnapshot> read = conn.ReadAsync();   // waits beside the flush
-                        conn.Write(Pattern(Big));
-                        ValueTask flush = conn.FlushAsync();
-                        flushing.SetResult();
-                        await flush;
-                        int flushed = Reactor.Current!.ShardIndex;
-                        RecvSnapshot snapshot = await read;
-                        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                        {
-                            conn.ReturnBuffer(in item);
-                        }
-                        conn.Write(Encoding.ASCII.GetBytes($"{flushed}{Reactor.Current!.ShardIndex}"));
-                        await conn.FlushAsync();
-                        await MoveFleet.ReadText(conn);
+                        return;
                     }
-                    finally
+                    ValueTask<RecvSnapshot> read = conn.ReadAsync();   // waits beside the flush
+                    conn.Write(Pattern(Big));
+                    ValueTask flush = conn.FlushAsync();
+                    flushing.SetResult();
+                    await flush;
+                    int flushed = Reactor.Current!.ShardIndex;
+                    RecvSnapshot snapshot = await read;
+                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                     {
-                        conn.DecRef();
+                        conn.ReturnBuffer(in item);
                     }
+                    conn.Write(Encoding.ASCII.GetBytes($"{flushed}{Reactor.Current!.ShardIndex}"));
+                    await conn.FlushAsync();
+                    await MoveFleet.ReadText(conn);
                 }, MoveFleet.Shared(tcp));
 
                 (Socket client, TcpConnection conn) = fleet.Connect();
@@ -900,17 +815,10 @@ internal static class MoveTests
         {
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
                 {
-                    for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
-                    {
-                        conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
-                        _ = conn.FlushAsync();   // and back to the read
-                    }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
+                    _ = conn.FlushAsync();   // and back to the read
                 }
             });
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -991,32 +899,25 @@ internal static class MoveTests
             long arrivedAt = 0;
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
                 {
-                    for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
+                    if (got != "work")
                     {
-                        if (got != "work")
-                        {
-                            arrivedAt = Stopwatch.GetTimestamp();
-                            arrived.Release();
-                            continue;
-                        }
-                        atWork.Release();
-                        await gate.WaitAsync().ConfigureAwait(false);
-                        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-                        Task<string> next = MoveFleet.ReadText(conn);   // on the thread pool
-                        parked.Release();
-                        if ((got = await next).Length == 0)
-                        {
-                            return;
-                        }
                         arrivedAt = Stopwatch.GetTimestamp();
                         arrived.Release();
+                        continue;
                     }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    atWork.Release();
+                    await gate.WaitAsync().ConfigureAwait(false);
+                    await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                    Task<string> next = MoveFleet.ReadText(conn);   // on the thread pool
+                    parked.Release();
+                    if ((got = await next).Length == 0)
+                    {
+                        return;
+                    }
+                    arrivedAt = Stopwatch.GetTimestamp();
+                    arrived.Release();
                 }
             });
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -1077,19 +978,12 @@ internal static class MoveTests
         {
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                Reactor accepted = Reactor.Current!;
+                for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
                 {
-                    Reactor accepted = Reactor.Current!;
-                    for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
-                    {
-                        await new RingTimer(accepted).DelayAsync(1);   // resumes there
-                        conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
-                        await conn.FlushAsync();
-                    }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    await new RingTimer(accepted).DelayAsync(1);   // resumes there
+                    conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
+                    await conn.FlushAsync();
                 }
             });
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -1106,20 +1000,13 @@ internal static class MoveTests
         {
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
                 {
-                    for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
-                    {
-                        int index = conn.Reactor.ShardIndex;
-                        await Task.Yield();
-                        await Task.Delay(1).ConfigureAwait(false);
-                        conn.Write(Encoding.ASCII.GetBytes($"{index}{got}"));
-                        await conn.FlushAsync().ConfigureAwait(false);
-                    }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    int index = conn.Reactor.ShardIndex;
+                    await Task.Yield();
+                    await Task.Delay(1).ConfigureAwait(false);
+                    conn.Write(Encoding.ASCII.GetBytes($"{index}{got}"));
+                    await conn.FlushAsync().ConfigureAwait(false);
                 }
             });
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -1134,20 +1021,13 @@ internal static class MoveTests
     // Answers as MoveFleet.Tell does, but works for as long as the gate is shut on the first delivery.
     private static async Task WorkOnce(TcpConnection conn, TaskCompletionSource atWork, Task gate)
     {
-        try
+        for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
         {
-            for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
-            {
-                atWork.TrySetResult();
-                await gate.ConfigureAwait(false);
-                await MoveFleet.Home(conn);
-                conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
-                await conn.FlushAsync();
-            }
-        }
-        finally
-        {
-            conn.DecRef();
+            atWork.TrySetResult();
+            await gate.ConfigureAwait(false);
+            await MoveFleet.Home(conn);
+            conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
+            await conn.FlushAsync();
         }
     }
 
@@ -1177,7 +1057,6 @@ internal static class MoveTests
         finally
         {
             pipe.Input.Complete();
-            conn.DecRef();
         }
     }
 
@@ -1205,7 +1084,6 @@ internal static class MoveTests
         finally
         {
             stream.Dispose();
-            conn.DecRef();
         }
     }
 

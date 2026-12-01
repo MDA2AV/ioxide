@@ -100,7 +100,6 @@ internal static class DecryptFaultTests
             finally
             {
                 session?.Dispose();
-                connection.DecRef();
             }
         };
 }

@@ -86,7 +86,6 @@ internal static class StreamContractTests
             finally
             {
                 stream.Dispose();
-                conn.DecRef();
             }
         }, new ServerConfig
         {

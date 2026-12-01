@@ -134,7 +134,6 @@ internal static class KeyAndPostureReportingTests
         finally
         {
             tls?.Dispose();
-            connection.DecRef();
         }
     }
 

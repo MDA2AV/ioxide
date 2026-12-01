@@ -6,7 +6,7 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// IsValid on the TCP pipe reader, writer and dual pipe. A TcpConnection is pooled, so code that keeps one past
-/// DecRef calls it to tell whether the connection is still its client's.
+/// its handler's end calls it to tell whether the connection is still its client's.
 /// </summary>
 internal static class PipeValidityTests
 {
@@ -44,41 +44,34 @@ internal static class PipeValidityTests
 
         int port = TestServer.Start(async (_, conn) =>
         {
+            if (!await SentSomething(conn))
+            {
+                return;   // the harness probe
+            }
+
+            T made = make(conn);
             try
             {
-                if (!await SentSomething(conn))
+                if (!isValid(made))
                 {
-                    return;   // the harness probe
+                    outcome.TrySetResult("a new one is not valid on its own connection");
                 }
-
-                T made = make(conn);
-                try
+                else if (firstObject is null)
                 {
-                    if (!isValid(made))
-                    {
-                        outcome.TrySetResult("a new one is not valid on its own connection");
-                    }
-                    else if (firstObject is null)
-                    {
-                        (firstObject, kept) = (conn, made);
-                    }
-                    else if (!ReferenceEquals(firstObject, conn))
-                    {
-                        outcome.TrySetResult("the pool did not hand on the same object, so this proves nothing");
-                    }
-                    else
-                    {
-                        outcome.TrySetResult(isValid(kept!) ? "a kept one is still valid in the connection's next life" : "ok");
-                    }
+                    (firstObject, kept) = (conn, made);
                 }
-                finally
+                else if (!ReferenceEquals(firstObject, conn))
                 {
-                    complete(made);
+                    outcome.TrySetResult("the pool did not hand on the same object, so this proves nothing");
+                }
+                else
+                {
+                    outcome.TrySetResult(isValid(kept!) ? "a kept one is still valid in the connection's next life" : "ok");
                 }
             }
             finally
             {
-                conn.DecRef();
+                complete(made);
             }
         });
 

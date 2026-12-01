@@ -228,7 +228,6 @@ internal static class Nghttp2StreamedRequestTests
                 }
                 finally
                 {
-                    conn.DecRef();
                     torn.TrySetResult();
                 }
             });
@@ -251,32 +250,25 @@ internal static class Nghttp2StreamedRequestTests
             var verdict = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             int port = TestServer.Start(async (reactor, conn) =>
             {
-                try
-                {
-                    await new Nghttp2Connection(conn)
-                        .RunAsync(async (_, body) =>
+                await new Nghttp2Connection(conn)
+                    .RunAsync(async (_, body) =>
+                    {
+                        long bytes = 0;
+                        try
                         {
-                            long bytes = 0;
-                            try
+                            ReadOnlyMemory<byte> chunk;
+                            while (!(chunk = await body.ReadAsync()).IsEmpty)
                             {
-                                ReadOnlyMemory<byte> chunk;
-                                while (!(chunk = await body.ReadAsync()).IsEmpty)
-                                {
-                                    bytes += chunk.Length;
-                                }
-                                verdict.TrySetResult($"ended after {bytes}");
+                                bytes += chunk.Length;
                             }
-                            catch (IOException)
-                            {
-                                verdict.TrySetResult($"cut after {bytes}");
-                            }
-                            return new Nghttp2Response { Status = 200 };
-                        });
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                            verdict.TrySetResult($"ended after {bytes}");
+                        }
+                        catch (IOException)
+                        {
+                            verdict.TrySetResult($"cut after {bytes}");
+                        }
+                        return new Nghttp2Response { Status = 200 };
+                    });
             });
 
             using (var client = new H2cClient(port, timeoutMs: 30_000))
@@ -393,39 +385,32 @@ internal static class Nghttp2StreamedRequestTests
     private static int Start(ConcurrentQueue<Seen> seen, bool streamedResponse, bool streamBodies = true,
         int maxRequestBytes = 8 * 1024 * 1024) => TestServer.Start(async (reactor, conn) =>
     {
-        try
-        {
-            var connection = new Nghttp2Connection(conn, new Nghttp2Options { MaxRequestBytes = maxRequestBytes });
-            var timer = new RingTimer(reactor);
-            var gate = new TaskCompletionSource();
+        var connection = new Nghttp2Connection(conn, new Nghttp2Options { MaxRequestBytes = maxRequestBytes });
+        var timer = new RingTimer(reactor);
+        var gate = new TaskCompletionSource();
 
-            async ValueTask Write(Nghttp2Request request, Nghttp2BodyReader? body, Nghttp2ResponseWriter writer)
+        async ValueTask Write(Nghttp2Request request, Nghttp2BodyReader? body, Nghttp2ResponseWriter writer)
+        {
+            if (request.Path.Span.SequenceEqual("/fail"u8))
             {
-                if (request.Path.Span.SequenceEqual("/fail"u8))
-                {
-                    writer.WriteHeaders(new Nghttp2Response { Status = 200 });
-                    await writer.FlushAsync();
-                    await gate.Task;
-                    throw new InvalidOperationException("the handler failed mid-upload");
-                }
-                writer.WriteHeaders(new Nghttp2Response { Status = await Serve(request, body, timer, gate, seen) });
+                writer.WriteHeaders(new Nghttp2Response { Status = 200 });
+                await writer.FlushAsync();
+                await gate.Task;
+                throw new InvalidOperationException("the handler failed mid-upload");
             }
-
-            async ValueTask<Nghttp2Response> Answer(Nghttp2Request request, Nghttp2BodyReader? body)
-                => new Nghttp2Response { Status = await Serve(request, body, timer, gate, seen) };
-
-            await ((streamedResponse, streamBodies) switch
-            {
-                (true, true) => connection.RunAsync((request, body, writer) => Write(request, body, writer)),
-                (true, false) => connection.RunAsync((request, writer) => Write(request, null, writer)),
-                (false, true) => connection.RunAsync((request, body) => Answer(request, body)),
-                (false, false) => connection.RunAsync(request => Answer(request, null)),
-            });
+            writer.WriteHeaders(new Nghttp2Response { Status = await Serve(request, body, timer, gate, seen) });
         }
-        finally
+
+        async ValueTask<Nghttp2Response> Answer(Nghttp2Request request, Nghttp2BodyReader? body)
+            => new Nghttp2Response { Status = await Serve(request, body, timer, gate, seen) };
+
+        await ((streamedResponse, streamBodies) switch
         {
-            conn.DecRef();
-        }
+            (true, true) => connection.RunAsync((request, body, writer) => Write(request, body, writer)),
+            (true, false) => connection.RunAsync((request, writer) => Write(request, null, writer)),
+            (false, true) => connection.RunAsync((request, body) => Answer(request, body)),
+            (false, false) => connection.RunAsync(request => Answer(request, null)),
+        });
     });
 
     private static async ValueTask<int> Serve(Nghttp2Request request, Nghttp2BodyReader? body, RingTimer timer,

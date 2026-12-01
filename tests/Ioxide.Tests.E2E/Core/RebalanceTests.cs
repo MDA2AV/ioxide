@@ -177,22 +177,15 @@ internal static class RebalanceTests
     private static async Task Block(TcpConnection conn)
     {
         string pending = "";
-        try
+        for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
         {
-            for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
+            pending += got;
+            for (int end; (end = pending.IndexOf('\n') + 1) > 0; pending = pending[end..])
             {
-                pending += got;
-                for (int end; (end = pending.IndexOf('\n') + 1) > 0; pending = pending[end..])
-                {
-                    Thread.Sleep(100);
-                    conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{pending[..end]}"));
-                }
-                await conn.FlushAsync();
+                Thread.Sleep(100);
+                conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{pending[..end]}"));
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            await conn.FlushAsync();
         }
     }
 
@@ -200,26 +193,19 @@ internal static class RebalanceTests
     private static async Task Work(TcpConnection conn, int forUs)
     {
         string pending = "";
-        try
+        for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
         {
-            for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
+            pending += got;
+            for (int end; (end = pending.IndexOf('\n') + 1) > 0; pending = pending[end..])
             {
-                pending += got;
-                for (int end; (end = pending.IndexOf('\n') + 1) > 0; pending = pending[end..])
+                long until = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * forUs / 1_000_000);
+                while (Stopwatch.GetTimestamp() < until)
                 {
-                    long until = Stopwatch.GetTimestamp() + (Stopwatch.Frequency * forUs / 1_000_000);
-                    while (Stopwatch.GetTimestamp() < until)
-                    {
-                        Thread.SpinWait(20);
-                    }
-                    conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{pending[..end]}"));
+                    Thread.SpinWait(20);
                 }
-                await conn.FlushAsync();
+                conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{pending[..end]}"));
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            await conn.FlushAsync();
         }
     }
 

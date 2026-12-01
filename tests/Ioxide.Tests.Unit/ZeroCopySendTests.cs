@@ -62,19 +62,12 @@ internal static class ZeroCopySendTests
 
         (int port, _, _) = TestServer.StartConfigured(async (_, conn) =>
         {
-            try
+            if (await Asked(conn))
             {
-                if (await Asked(conn))
-                {
-                    conn.Write(new byte[UnreadBytes]);
-                    writing.TrySetResult(conn);
-                    await conn.FlushAsync();
-                    flushed.TrySetResult();
-                }
-            }
-            finally
-            {
-                conn.DecRef();
+                conn.Write(new byte[UnreadBytes]);
+                writing.TrySetResult(conn);
+                await conn.FlushAsync();
+                flushed.TrySetResult();
             }
         }, Config(incremental: false, zeroCopy));
 
@@ -165,28 +158,21 @@ internal static class ZeroCopySendTests
             pooled = !seen.Add(conn);
         }
 
-        try
+        RecvSnapshot snapshot = await conn.ReadAsync();
+        bool asked = false;
+        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
         {
-            RecvSnapshot snapshot = await conn.ReadAsync();
-            bool asked = false;
-            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+            if (item.HasBuffer)
             {
-                if (item.HasBuffer)
-                {
-                    asked = true;
-                    conn.ReturnBuffer(in item);
-                }
-            }
-
-            if (asked)
-            {
-                conn.Write(Encoding.ASCII.GetBytes($"{(conn.UseZc ? "zc" : "plain")} {(pooled ? "pooled" : "fresh")}"));
-                await conn.FlushAsync();
+                asked = true;
+                conn.ReturnBuffer(in item);
             }
         }
-        finally
+
+        if (asked)
         {
-            conn.DecRef();
+            conn.Write(Encoding.ASCII.GetBytes($"{(conn.UseZc ? "zc" : "plain")} {(pooled ? "pooled" : "fresh")}"));
+            await conn.FlushAsync();
         }
     };
 

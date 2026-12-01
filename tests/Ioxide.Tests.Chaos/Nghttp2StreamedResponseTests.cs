@@ -96,33 +96,26 @@ internal static class Nghttp2StreamedResponseTests
     // "/feed" writes 16 KiB chunks until a flush says the peer is gone, or Budget runs out; "/" answers 1 KiB.
     private static int Start(Feed feed) => TestServer.Start(async (_, conn) =>
     {
-        try
+        await new Nghttp2Connection(conn).RunAsync(async (request, writer) =>
         {
-            await new Nghttp2Connection(conn).RunAsync(async (request, writer) =>
+            writer.WriteHeaders(new Nghttp2Response { Status = 200 });
+            if (!request.Path.Span.SequenceEqual("/feed"u8))
             {
-                writer.WriteHeaders(new Nghttp2Response { Status = 200 });
-                if (!request.Path.Span.SequenceEqual("/feed"u8))
+                writer.Write(new byte[1024]);
+                return;
+            }
+
+            while (Interlocked.Read(ref feed.Written) < Budget)
+            {
+                writer.GetSpan(Chunk)[..Chunk].Fill((byte)'x');
+                writer.Advance(Chunk);
+                Interlocked.Add(ref feed.Written, Chunk);
+                if ((await writer.FlushAsync()).IsCompleted)
                 {
-                    writer.Write(new byte[1024]);
+                    feed.Heard.Set();
                     return;
                 }
-
-                while (Interlocked.Read(ref feed.Written) < Budget)
-                {
-                    writer.GetSpan(Chunk)[..Chunk].Fill((byte)'x');
-                    writer.Advance(Chunk);
-                    Interlocked.Add(ref feed.Written, Chunk);
-                    if ((await writer.FlushAsync()).IsCompleted)
-                    {
-                        feed.Heard.Set();
-                        return;
-                    }
-                }
-            });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+            }
+        });
     });
 }

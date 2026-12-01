@@ -64,7 +64,7 @@ internal static class FileTests
             RingPool<AssetReader> busy = null!;
             Task<string> waiting = null!;
             (_, Reactor reactor, Thread thread) = TestServer.StartConfigured(
-                static (_, conn) => { conn.DecRef(); return Task.CompletedTask; },
+                static (_, conn) => Task.CompletedTask,
                 new ServerConfig { Tcp = new TcpOptions() },
                 r =>
                 {
@@ -94,7 +94,7 @@ internal static class FileTests
             string path = Path.Combine(dir, "hello.txt");
             string controlPath = Path.Combine(dir, "big.txt");
             RingFile? file = null;
-            TestServer.Start(static (_, conn) => { conn.DecRef(); return Task.CompletedTask; }, r => file = RingFile.Open(r, path));
+            TestServer.Start(static (_, conn) => Task.CompletedTask, r => file = RingFile.Open(r, path));
 
             // The control: a file opened without close-on-exec is inherited, so a leak would be seen.
             int plain = open(controlPath, 0 /* O_RDONLY */, 0);

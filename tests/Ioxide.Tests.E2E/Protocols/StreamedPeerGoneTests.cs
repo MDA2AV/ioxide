@@ -142,32 +142,25 @@ internal static class StreamedPeerGoneTests
         => TestServer.Start(async (reactor, conn) =>
         {
             var serve = server.For(reactor);
-            try
+            if (native)
             {
-                if (native)
-                {
-                    await new Nghttp2Connection(conn).RunAsync((request, writer) => serve(Path(request.Path),
-                        body =>
-                        {
-                            writer.Write(body.Span);
-                            return writer.FlushAsync();
-                        },
-                        status => writer.WriteHeaders(new Nghttp2Response { Status = status })));
-                }
-                else
-                {
-                    await new Http2Connection(conn).RunAsync((request, writer) => serve(Path(request.Path),
-                        body =>
-                        {
-                            writer.Write(body.Span);
-                            return writer.FlushAsync();
-                        },
-                        status => writer.WriteHeaders(new Http2Response { Status = status })));
-                }
+                await new Nghttp2Connection(conn).RunAsync((request, writer) => serve(Path(request.Path),
+                    body =>
+                    {
+                        writer.Write(body.Span);
+                        return writer.FlushAsync();
+                    },
+                    status => writer.WriteHeaders(new Nghttp2Response { Status = status })));
             }
-            finally
+            else
             {
-                conn.DecRef();
+                await new Http2Connection(conn).RunAsync((request, writer) => serve(Path(request.Path),
+                    body =>
+                    {
+                        writer.Write(body.Span);
+                        return writer.FlushAsync();
+                    },
+                    status => writer.WriteHeaders(new Http2Response { Status = status })));
             }
         });
 

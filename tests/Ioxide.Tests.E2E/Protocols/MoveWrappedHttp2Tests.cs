@@ -69,7 +69,6 @@ internal static class MoveWrappedHttp2Tests
                     finally
                     {
                         ssl?.Dispose();
-                        conn.DecRef();
                     }
                 });
                 using HttpClient client = new(new SocketsHttpHandler { SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true } })
@@ -131,22 +130,15 @@ internal static class MoveWrappedHttp2Tests
                     }
                     using var fleet = new MoveFleet(4, async conn =>
                     {
-                        try
+                        IDuplexPipe pipe = new TcpConnectionDualPipe(conn);
+                        if (wrapped) pipe = new Around(pipe);
+                        if (native)
                         {
-                            IDuplexPipe pipe = new TcpConnectionDualPipe(conn);
-                            if (wrapped) pipe = new Around(pipe);
-                            if (native)
-                            {
-                                await new Nghttp2Connection(pipe).RunAsync(async r => Nghttp2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
-                            }
-                            else
-                            {
-                                await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
-                            }
+                            await new Nghttp2Connection(pipe).RunAsync(async r => Nghttp2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
                         }
-                        finally
+                        else
                         {
-                            conn.DecRef();
+                            await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
                         }
                     });
                     using HttpClient client = new(new SocketsHttpHandler())
