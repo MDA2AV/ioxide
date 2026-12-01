@@ -62,8 +62,11 @@ internal static class MoveEndTests
                     await flush;   // which fails
                     int was = conn.ClientFd;
 
-                    // The next pass, before the reactor submits: a socket opened then takes the number this one leaves.
-                    Reactor.Current!.ScheduleOnReactor(_ => opened.SetResult(OpenSocketPair(was)), null);
+                    // The next pass, before the reactor submits: a socket opened then takes the number this one leaves. Posted
+                    // from a post, so it runs behind the reactor's release of this connection, which closes the number: the
+                    // release goes behind what the handler posted itself.
+                    Reactor reactor = Reactor.Current!;
+                    reactor.ScheduleOnReactor(_ => reactor.ScheduleOnReactor(_ => opened.SetResult(OpenSocketPair(was)), null), null);
                     await read;
                 }, MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 64, SendWaitAll = false })))
                 {
