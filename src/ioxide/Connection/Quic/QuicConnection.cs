@@ -221,16 +221,15 @@ public abstract class QuicConnection : IValueTaskSource<QuicRecvSnapshot>
     /// <summary>Whether this connection has been torn down: nothing a writer stages from then on is sent.</summary>
     public bool IsClosed => Volatile.Read(ref _closed) != 0;
 
-    // Two owners: the reactor (engine side) and the handler - or, for a connection this side opened, the
-    // code that opened it. Init 2 on adopt; teardown runs only at 0, so a connection is never freed under a
-    // live handler.
+    // Two owners: the transport (ReleaseTransportRef, in QuicRemoveConnection) and the handler's task
+    // (ReleaseHandlerRef, when it ends) - or, for a connection this side opened, the code that opened it
+    // (DecRef). Whichever lets go last returns the pooled recv buffers still queued or held; the transport's
+    // teardown itself does not wait for it.
     private int _refs;
 
     // Accepted: the handler's ref is released by the reactor when the handler's task ends, and DecRef does
     // nothing. Opened (a client's): DecRef is how the code that opened it lets go.
     private bool _accepted;
-
-    internal int Generation => Volatile.Read(ref _generation);
 
     /// <summary>Invalidate awaiter tokens from a finished life; the eviction path runs this at teardown.</summary>
     internal void BumpGeneration() => Interlocked.Increment(ref _generation);
@@ -367,7 +366,7 @@ public abstract class QuicConnection : IValueTaskSource<QuicRecvSnapshot>
         Volatile.Write(ref _refs, 2);
     }
 
-    /// <summary>The handler has let go, or there never was one: nothing here will answer the peer.</summary>
+    /// <summary>The handler's task has ended (or its opener let go), or there never was one: nothing here will answer the peer.</summary>
     protected bool HandlerReleased => Volatile.Read(ref _refs) < 2;
 
     /// <summary>

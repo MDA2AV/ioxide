@@ -104,7 +104,10 @@ public sealed unsafe partial class Reactor : IRingHost
     /// </summary>
     /// <remarks>
     /// The returned task is the handler's hold on the connection: when it ends, returned or thrown, the reactor lets go
-    /// of it for the handler, so it must not end while anything still uses the connection. A thrown exception is logged.
+    /// of it for the handler, so it must not end while anything still uses the connection: return the task that serves
+    /// it (an HTTP/3 connection's <c>RunAsync</c>), not one that ends before it. Until it ends, a request owed an
+    /// answer keeps the keep-alive pinging. <see cref="QuicConnection.DecRef"/> does nothing here. A thrown exception
+    /// is logged.
     /// </remarks>
     public Func<Reactor, QuicConnection, Task>? QuicHandle;
 

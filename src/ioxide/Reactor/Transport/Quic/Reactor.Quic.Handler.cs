@@ -20,16 +20,11 @@ public sealed partial class Reactor
         }
         finally
         {
-            // On the reactor thread, as the transport's own release is: posted there by a handler whose
-            // last await resumed elsewhere.
-            if (OnReactorThread)
-            {
-                conn.ReleaseHandlerRef();
-            }
-            else
-            {
-                ScheduleOnReactor(static c => ((QuicConnection)c!).ReleaseHandlerRef(), conn);
-            }
+            // On whatever thread the task ended, unlike TCP's: a QUIC connection object has one life, so a late
+            // release has no next one to reach, and the last release only returns pooled buffers once neither
+            // owner is left to queue or read them. Posted instead, a handler that ends after its reactor stopped
+            // would never be released.
+            conn.ReleaseHandlerRef();
         }
     }
 }

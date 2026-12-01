@@ -275,8 +275,8 @@ public sealed unsafe partial class Reactor
         {
             QuicUnpinPeer(conn);   // give the descriptor back before the address it names is freed
 
-            // Wake the handler with closed=1 first - it resumes inline, sees IsClosed, and releases
-            // its own ref - then invalidate any awaiter that could outlive this life.
+            // Wake the handler with closed=1 first - it resumes inline, sees IsClosed and returns, and its
+            // runner releases its ref - then invalidate any awaiter that could outlive this life.
             conn.MarkClosed();
             conn.BumpGeneration();
 

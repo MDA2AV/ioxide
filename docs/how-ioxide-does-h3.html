@@ -426,10 +426,10 @@ reactor.QuicHandle = async (r, conn) =>
         conn.ResetRead();
     }
 };   // returned or thrown, the reactor releases the handler's ref</code></pre>
-    <p>Lifecycle is the same two-owner refcount as TCP: the transport holds one reference, the
-    handler holds the other - released by the reactor when the handler's task ends - and teardown
-    (freeing the peer-address block, unrouting CIDs) only runs when both are gone - so an evicted
-    connection can never be freed under a live handler.
+    <p>Lifecycle is a two-owner refcount, as on TCP: the transport holds one reference, the
+    handler the other - released by the reactor when the handler's task ends. Teardown (freeing the
+    peer-address block, unrouting CIDs) does not wait for it; what waits for both is returning the
+    pooled receive buffers still queued, so they are never taken from under a handler still reading.
     All teardown funnels through <code>QuicRemoveConnection</code>, whether the engine closed
     (error, idle) or the sweep evicted.</p>
 

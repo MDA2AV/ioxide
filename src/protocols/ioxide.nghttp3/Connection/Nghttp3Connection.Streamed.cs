@@ -48,7 +48,8 @@ public sealed partial class Nghttp3Connection
     /// Serve this connection with the body of each response produced through a writer rather than
     /// returned whole, dispatched at end-of-stream with the whole request body in
     /// <see cref="Nghttp3Request.Body"/>. The handler owns the stream until it completes the writer:
-    /// write headers, push body, complete. Owns the handler's connection ref.
+    /// write headers, push body, complete. Return this task from the QuicHandle: the reactor lets go of
+    /// the connection when it ends.
     /// </summary>
     public Task RunAsync(Func<Nghttp3Request, Nghttp3ResponseWriter, ValueTask> handler)
         => RunStreamedAsync(handler);
@@ -56,7 +57,7 @@ public sealed partial class Nghttp3Connection
     /// <summary>
     /// Both directions streamed: each request is dispatched at END-OF-HEADERS, and the handler
     /// pulls the body through its <see cref="Nghttp3BodyReader"/> while it writes the response.
-    /// Owns the handler's connection ref.
+    /// Return this task from the QuicHandle: the reactor lets go of the connection when it ends.
     /// </summary>
     public Task RunAsync(Func<Nghttp3Request, Nghttp3BodyReader, Nghttp3ResponseWriter, ValueTask> handler)
     {
