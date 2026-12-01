@@ -27,7 +27,7 @@ internal static class MoveClientTests
             Moves.On(fleet.B, () => onB = RingPool<object>.Current);
             Assert.True(ReferenceEquals(onA, pools[0]), "Current on A is not A's pool");
             Assert.True(ReferenceEquals(onB, pools[1]), "Current on B is not B's pool");
-            Assert.Throws<InvalidOperationException>(() => _ = RingPool<object>.Current, "the test's thread runs no reactor");
+            Assert.Throws<InvalidOperationException>(() => _ = RingPool<object>.Current, "No RingPool<Object> on this thread");
         });
 
         runner.Test("ring pool under moves: a handler keeping the pool of the reactor its connection was accepted on is refused at a rent after the connection moved, and the pool keeps its item", () =>
@@ -153,7 +153,7 @@ internal static class MoveClientTests
                     line += $"rented on {Reactor.Current?.ShardIndex.ToString() ?? "-"}";
                     pool.Return(item);
                 }
-                catch (InvalidOperationException e)
+                catch (InvalidOperationException e) when (e.Message.Contains("rented on another reactor than its own"))
                 {
                     line += $"refused: {e.GetType().Name}";
                 }
