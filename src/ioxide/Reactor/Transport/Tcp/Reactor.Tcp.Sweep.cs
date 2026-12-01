@@ -175,7 +175,7 @@ public sealed unsafe partial class Reactor
     /// already knows how to handle, rather than one io_uring round trip later. One parked on the
     /// flush being timed out wakes when shutdown() fails that send: the slab is the kernel's until then.
     ///
-    /// What this deliberately does NOT do is clear the table slot, cancel, or DecRef. The teardown
+    /// What this deliberately does NOT do is clear the table slot, cancel, or release a ref. The teardown
     /// those completions already run (CloseFromRecv, and the send path's res &lt;= 0 branch) is the
     /// one that gets the refcount right, and it only runs once the kernel has finished with the
     /// connection's slab. Releasing the reactor's ref here instead would let the connection reach

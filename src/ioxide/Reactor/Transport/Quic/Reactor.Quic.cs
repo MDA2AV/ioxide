@@ -161,14 +161,14 @@ public sealed unsafe partial class Reactor
         // Two owners: this transport (released in QuicRemoveConnection) and the handler. The
         // handler launches before the first datagram is fed - if the engine delivers stream data
         // right away, the sticky pending flag completes the handler's first ReadAsync.
-        freshQuicConnection.InitRefs();
+        freshQuicConnection.InitRefs(accepted: true);
         if (QuicHandle is not null)
         {
             _ = RunQuicHandlerAsync(freshQuicConnection);
         }
         else
         {
-            freshQuicConnection.DecRef();   // no handler configured: the transport stays the only owner
+            freshQuicConnection.ReleaseHandlerRef();   // no handler configured: the transport stays the only owner
         }
 
         freshQuicConnection.OnDatagram(datagram.Payload, datagram.Tos, datagram.PeerAddr, datagram.PeerAddrLen);
@@ -286,7 +286,7 @@ public sealed unsafe partial class Reactor
                 conn.PeerAddr = 0;
             }
 
-            conn.DecRef();
+            conn.ReleaseTransportRef();
         }
     }
 

@@ -130,36 +130,28 @@ public sealed unsafe partial class TcpConnection
         ReleaseParkedFlush();
     }
 
-    // A life starts here, and the guard on its handler's release opens (DecRef). The refs first: a release
-    // that finds the guard open then finds them too, so not even a stale one takes them below 0.
-    internal void InitRefs()
+    // A life starts here, with two owners: the reactor (released on EOF or error) and the handler (released by
+    // the reactor when the handler's task ends, ReleaseHandlerRef).
+    internal void InitRefs() => Volatile.Write(ref _refs, 2);
+
+    /// <summary>
+    /// Does nothing: the reactor releases the handler's ref itself when the handler's task ends, whether it
+    /// returned or threw.
+    /// </summary>
+    [Obsolete("The reactor releases the connection when the handler's task ends, whether it returned or threw. Remove the call.")]
+    public void DecRef()
     {
-        Volatile.Write(ref _refs, 2);
-        Volatile.Write(ref _handlerRefReleased, 0);
     }
 
     /// <summary>
-    /// The handler's release. A peer still connected gets a FIN; the read side stays open until
-    /// it closes, bounded by <see cref="TcpOptions.ReadTimeoutMs"/>.
+    /// The handler's release, made by the reactor once per connection when the handler's task ends
+    /// (<c>RunHandlerAsync</c>), on the connection's reactor thread. A peer still connected gets a FIN; the
+    /// read side stays open until it closes, bounded by <see cref="TcpOptions.ReadTimeoutMs"/>. The connection
+    /// can be recycled there and then, and pooled for the next one accepted.
     /// </summary>
-    /// <remarks>
-    /// Once, when the handler is done: the connection can be recycled there and then, and pooled for the
-    /// next one accepted. A second call is ignored until another connection is accepted into this object;
-    /// made after that, it releases that connection, as anything done with a connection past its life
-    /// reaches the next (#527).
-    /// </remarks>
-    public void DecRef()
+    internal void ReleaseHandlerRef()
     {
-        // Once per life: a handler that lets go and then throws would otherwise be let go again by the
-        // fault path, recycling the connection under the reactor's ref (#242). It stays shut until the
-        // next accept: the connection can be recycled between a handler's two calls, by the first or by
-        // the reactor's release, and a second call would then take the next life's release (#667).
-        if (Interlocked.Exchange(ref _handlerRefReleased, 1) != 0)
-        {
-            return;
-        }
-
-        // Before the decrement, while our ref keeps this life and its fd from being recycled, on any thread.
+        // Before the decrement, while our ref keeps this life and its fd from being recycled.
         if (Volatile.Read(ref _refs) == 2)
         {
             ShutdownWrite();
@@ -200,7 +192,7 @@ public sealed unsafe partial class TcpConnection
 
     /// <summary>
     /// Half-close, <c>shutdown(SHUT_WR)</c>: the peer gets a FIN once what has been flushed is out, and
-    /// the connection stays - its read side open, its descriptor still released by <see cref="DecRef"/>.
+    /// the connection stays - its read side open, its descriptor still released when the handler's task ends.
     /// For a protocol layer that is done sending (HTTP's <c>Connection: close</c>). Nothing may be
     /// written after it. A flush still in flight defers it to the tick after that flush is done; a
     /// connection the reactor already tore down gets none. Reactor thread only (#211).
@@ -261,24 +253,6 @@ public sealed unsafe partial class TcpConnection
 
         sinceMs = Math.Max(Volatile.Read(ref ReadParkedMs), Math.Max(Volatile.Read(ref FlushArmedMs), FlushSeenMs));
         return true;
-    }
-
-    // Set by the handler's release, whoever makes it - the handler or the fault path (#94) - and
-    // cleared by the next life's InitRefs, not by the recycle (#667).
-    private int _handlerRefReleased;
-
-    /// <summary>
-    /// Release the handler's ref on behalf of a handler that faulted before its own DecRef, so the
-    /// fd/slab/gid aren't leaked (#94). Generation-guarded - a fault observed after this connection
-    /// was recycled must not touch its next life - and a no-op when the handler let go before it
-    /// threw, as a try/finally DecRef does.
-    /// </summary>
-    internal void ReleaseHandlerRefOnFault(int generationAtStart)
-    {
-        if (Volatile.Read(ref _generation) == generationAtStart)
-        {
-            DecRef();
-        }
     }
 
     internal void Clear()

@@ -134,7 +134,7 @@ public sealed unsafe partial class Reactor
 
 #region Recycle
 
-    // Called by TcpConnection.DecRef at refcount 0.
+    // Called by TcpConnection.ReleaseRef at refcount 0.
     internal void EnqueueRecycle(TcpConnection conn)
     {
         if (Environment.CurrentManagedThreadId == _reactorThreadId)

@@ -5,10 +5,11 @@ namespace ioxide;
 public sealed partial class Reactor
 {
     // Invoke the per-connection QUIC handler, observing faults so a thrown handler doesn't silently
-    // vanish (the transport starts it fire-and-forget from the adopt path). Runs once per connection.
+    // vanish (the transport starts it fire-and-forget from the adopt path). Runs once per connection,
+    // and releases the handler's ref when the handler's task ends, returned or thrown: the one release
+    // of that ref there is, so a handler never makes it.
     private async Task RunQuicHandlerAsync(QuicConnection conn)
     {
-        int gen = conn.Generation;
         try
         {
             await QuicHandle!(this, conn);
@@ -16,9 +17,19 @@ public sealed partial class Reactor
         catch (Exception e)
         {
             Console.Error.WriteLine($"[r{_id}] quic handler faulted: {e.GetBaseException().Message}");
-
-            // A handler that faulted before its DecRef would otherwise leak the handler ref.
-            conn.ReleaseHandlerRefOnFault(gen);
+        }
+        finally
+        {
+            // On the reactor thread, as the transport's own release is: posted there by a handler whose
+            // last await resumed elsewhere.
+            if (OnReactorThread)
+            {
+                conn.ReleaseHandlerRef();
+            }
+            else
+            {
+                ScheduleOnReactor(static c => ((QuicConnection)c!).ReleaseHandlerRef(), conn);
+            }
         }
     }
 }

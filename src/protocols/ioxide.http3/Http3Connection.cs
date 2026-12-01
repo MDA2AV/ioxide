@@ -136,20 +136,20 @@ public sealed partial class Http3Connection
     }
 
     /// <summary>Answer each request with a whole response, dispatched at end-of-stream with the whole
-    /// body in <see cref="Http3Request.Body"/>. Owns the handler's connection ref (DecRef on exit).</summary>
+    /// body in <see cref="Http3Request.Body"/>. The reactor releases the connection when the returned task ends.</summary>
     public Task RunAsync(Func<Http3Request, Http3Response> handler)
         => RunCoreAsync(() => DispatchReady(handler));
 
     /// <summary>The same with a handler that may await. It must resume on the reactor (every ioxide
-    /// await does). Owns the handler's connection ref (DecRef on exit).</summary>
+    /// await does). The reactor releases the connection when the returned task ends.</summary>
     public Task RunAsync(Func<Http3Request, ValueTask<Http3Response>> handler)
         => RunCoreAsync(() => DispatchReadyAsync(handler));
 
     /// <summary>Answer each request with a whole response, dispatched at END-OF-HEADERS: the handler
     /// pulls the body through its <see cref="Http3BodyReader"/> while the stream's flow-control window
     /// paces the peer, so memory is bound by one window rather than by the body. The handler must
-    /// resume on the reactor (every ioxide await does). Owns the handler's connection ref (DecRef on
-    /// exit).</summary>
+    /// resume on the reactor (every ioxide await does). The reactor releases the connection when the
+    /// returned task ends.</summary>
     public Task RunAsync(Func<Http3Request, Http3BodyReader, ValueTask<Http3Response>> handler)
     {
         _streamBodies = true;
@@ -243,8 +243,6 @@ public sealed partial class Http3Connection
         {
             _quicConnection.Close(_fatalCode);
         }
-
-        _quicConnection.DecRef();
     }
 
     // Our control stream: stream type 0x00, then SETTINGS pinning the QPACK dynamic table to 0

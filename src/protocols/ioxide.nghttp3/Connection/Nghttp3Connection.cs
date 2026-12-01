@@ -217,11 +217,10 @@ public sealed partial class Nghttp3Connection : IDisposable
 
         tearDown?.Invoke();
 
-        // Before letting go, because letting go is all the transport sees: DecRef neither
-        // closes nor unregisters.
+        // The reactor's release of the handler's ref, when the handler's task ends, neither closes
+        // nor unregisters: the transport sees only this.
         CloseWithPeerCode();
 
-        _quicConnection.DecRef();
         Dispose();
     }
 
