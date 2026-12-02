@@ -150,15 +150,6 @@ PANES = {
         "TLS is the default backend, BoringSSL both ways."),
 
     # ── transport ────────────────────────────────────────────────────────────────────────────
-    "tlsbcl": (
-        "Tls/SslStream", "TLS &middot; SslStream", "ioxide",
-        ["curl -k https://127.0.0.1:8443/"],
-        "The third TLS backend, and the portable one: the BCL's <code>SslStream</code> over "
-        "<code>TcpConnectionStream</code>. Fully managed, full-featured, and the slowest of the "
-        "three, because the bytes are copied through a <code>Stream</code> both ways. Reach for it "
-        "for <b>client certificates</b> - the ring-native path does not do mTLS - or anything else "
-        "BoringSSL-on-the-ring does not expose; for TLS 1.2 and resumption the default already has "
-        "you covered: <label for=\"tab-tlsossl\" class=\"ex-jump\">openssl &middot; raw</label>."),
     "big": (
         "Tcp/Big", "TCP &middot; large responses", "ioxide",
         ["curl -s http://127.0.0.1:8080/ | wc -c"],
@@ -194,14 +185,6 @@ PANES = {
         "is byte-for-byte the h2c sample's. TLS is <b>BoringSSL both ways by default</b>; the "
         "<code>kernelTx</code>/<code>kernelRx</code> knobs at the top move either direction into "
         "the kernel, and cost the same <b>0.05&micro;s per request</b> either way."),
-    "h2bcl": (
-        "Http2/SslStream", "HTTP/2 &middot; over SslStream", "ioxide + ioxide.http2",
-        ["curl -k --http2 https://127.0.0.1:8443/"],
-        "HTTP/2 over the BCL's <code>SslStream</code>, and the point is the ten-line "
-        "<code>Stream</code>-to-<code>IDuplexPipe</code> adapter at the bottom. "
-        "<code>Nghttp2Connection</code> takes a pipe, so the same HTTP/2 code runs over the ring "
-        "directly, over ioxide's TLS, or over <code>SslStream</code> - the transport is a "
-        "constructor argument, not a branch inside the protocol."),
     "h3cs": (
         "Http3/ManagedBuffered", "HTTP/3 &middot; buffered", "ioxide + ioxide.ngtcp2 + ioxide.http3",
         ["curl --http3-only -k https://127.0.0.1:8443/"],

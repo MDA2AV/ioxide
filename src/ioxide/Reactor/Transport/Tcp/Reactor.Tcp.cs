@@ -145,7 +145,7 @@ public sealed unsafe partial class Reactor
             }
             if (conn != null)
             {
-                CloseFromRecv(conn, fin: res == 0);
+                CloseFromRecv(conn);
             }
             return;
         }
@@ -229,7 +229,7 @@ public sealed unsafe partial class Reactor
             // Peer EOF / recv error - the per-conn ring is freed in Recycle.
             if (conn != null)
             {
-                CloseFromRecv(conn, fin: res == 0);
+                CloseFromRecv(conn);
             }
             return;
         }
@@ -348,10 +348,7 @@ public sealed unsafe partial class Reactor
 
     // Recv-side teardown, shared by both modes. With a send in the kernel the reactor keeps its ref
     // and the table slot, so the slab cannot be recycled under it; FinishSend lets go (#221).
-    private void CloseFromRecv(TcpConnection conn) => CloseFromRecv(conn, fin: false);
-
-    // fin: the peer's FIN ended the recv, which closes the connection as the peer's (MarkClosedByFin).
-    private void CloseFromRecv(TcpConnection conn, bool fin)
+    private void CloseFromRecv(TcpConnection conn)
     {
         EndMove(conn);
         conn.SuppressWriteShutdown();
@@ -359,25 +356,13 @@ public sealed unsafe partial class Reactor
         if (conn.FlushSubmitted)
         {
             conn.CloseAfterSend = true;
-            MarkRecvClosed(conn, fin);
+            conn.MarkClosed();
             return;
         }
 
         Untrack(conn);
-        MarkRecvClosed(conn, fin);
+        conn.MarkClosed();
         conn.ReleaseReactorRef();
-    }
-
-    private static void MarkRecvClosed(TcpConnection conn, bool fin)
-    {
-        if (fin)
-        {
-            conn.MarkClosedByFin();
-        }
-        else
-        {
-            conn.MarkClosed();
-        }
     }
 
     // Recv-queue overflow - tear down rather than zombify. The multishot recv is still armed

@@ -124,23 +124,6 @@ public sealed unsafe partial class TcpConnection
     // Wake awaiters with closed=1. Reactor-thread or teardown paths only.
     public void MarkClosed()
     {
-        Volatile.Write(ref _closedByFin, 0);   // any close but the peer's FIN, also one after it: no write passes it
-        CloseCore();
-    }
-
-    // The peer's FIN (a recv of 0), when it is what closes this life: the one close a TcpConnectionStream lets a write
-    // past, as a NetworkStream's kernel does. A reset, a failed send or a timeout after it still comes through MarkClosed.
-    internal void MarkClosedByFin()
-    {
-        if (Volatile.Read(ref _closed) == 0)
-        {
-            Volatile.Write(ref _closedByFin, 1);   // before the close, so whoever sees it closed sees how
-        }
-        CloseCore();
-    }
-
-    private void CloseCore()
-    {
         Volatile.Write(ref _closed, 1);
 
         DeliverRead();   // after the store: the read it wakes, or the next one, sees closed = true
@@ -293,8 +276,6 @@ public sealed unsafe partial class TcpConnection
         Volatile.Write(ref _readWaiter, null);
         Volatile.Write(ref _pending, 0);
         Volatile.Write(ref _closed, 0);
-        Volatile.Write(ref _closedByFin, 0);
-        Volatile.Write(ref _flushesDropped, 0);
         Volatile.Write(ref _recvOverflowed, 0);
         Volatile.Write(ref _flushArmed, 0);
         Volatile.Write(ref _flushInProgress, 0);

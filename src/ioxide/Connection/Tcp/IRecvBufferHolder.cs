@@ -10,8 +10,8 @@ namespace ioxide;
 /// path, nothing enforced: <see cref="TcpConnectionDualPipe"/> has no disposal, unlike the TLS one.
 /// A handler that returned early stranded a buffer per connection.
 ///
-/// Implemented by the two types that hold buffers across calls - <see cref="TcpConnectionPipeReader"/>
-/// and <see cref="TcpConnectionStream"/> - so recycle can reclaim from either without knowing which.
+/// Implemented by the types that hold buffers across calls - <see cref="TcpConnectionPipeReader"/>, and
+/// <see cref="QuicConnectionPipeReader"/> for QUIC - so recycle can reclaim from them.
 /// </remarks>
 internal interface IRecvBufferHolder
 {

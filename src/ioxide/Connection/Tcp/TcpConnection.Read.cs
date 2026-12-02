@@ -54,15 +54,6 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     /// </summary>
     public bool IsClosed => Volatile.Read(ref _closed) == 1;
 
-    // 1 while the peer's FIN is what closed this life (MarkClosedByFin), 0 once anything else has (MarkClosed).
-    private int _closedByFin;
-
-    /// <summary>
-    /// Whether the peer's FIN closed this connection, and nothing worse has since: no reset, no failed send, no timeout.
-    /// Not a half-close: the connection ends on a FIN either way (#164).
-    /// </summary>
-    internal bool ClosedByFin => Volatile.Read(ref _closedByFin) != 0;
-
     /// <summary>
     /// Whether a receive-queue overflow closed this connection (<see cref="TcpOptions.RecvQueueEntries"/>):
     /// the delivery that did not fit was dropped, so the closed snapshot that follows is not the peer's clean
@@ -208,9 +199,8 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     /// The connection stops tracking the buffer here - it is out of the recv queue, so the teardown
     /// drain no longer sees it and nothing else will return it for you. In shared mode a buffer that
     /// is never handed back is a slot gone from the group the whole reactor draws from, for the life
-    /// of the process. The adapters that hide buffers from their caller -
-    /// <see cref="TcpConnectionPipeReader"/> and <see cref="TcpConnectionStream"/> - own that
-    /// cleanup themselves (see <see cref="IRecvBufferHolder"/>); this is the raw seam, so returning
+    /// of the process. The adapter that hides buffers from its caller, <see cref="TcpConnectionPipeReader"/>,
+    /// owns that cleanup itself (see <see cref="IRecvBufferHolder"/>); this is the raw seam, so returning
     /// the id is yours.
     /// </remarks>
     public bool TryGetItem(in RecvSnapshot snap, out SpscRecvRing.Item item)

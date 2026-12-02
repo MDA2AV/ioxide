@@ -221,12 +221,10 @@ nav.top .links a.gh svg { display: block; }
 #tab-h3sni:checked ~ .ex-menu label[for="tab-h3sni"],
 #tab-h3rotate:checked ~ .ex-menu label[for="tab-h3rotate"],
 #tab-aspnet:checked ~ .ex-menu label[for="tab-aspnet"],
-#tab-tlsbcl:checked ~ .ex-menu label[for="tab-tlsbcl"],
 #tab-big:checked ~ .ex-menu label[for="tab-big"],
 #tab-hop:checked ~ .ex-menu label[for="tab-hop"],
 #tab-taskrun:checked ~ .ex-menu label[for="tab-taskrun"],
 #tab-h2cstls:checked ~ .ex-menu label[for="tab-h2cstls"],
-#tab-h2bcl:checked ~ .ex-menu label[for="tab-h2bcl"],
 #tab-h3csstream:checked ~ .ex-menu label[for="tab-h3csstream"],
 #tab-h3mtls:checked ~ .ex-menu label[for="tab-h3mtls"],
 #tab-h3cs:checked ~ .ex-menu label[for="tab-h3cs"],
@@ -368,12 +366,10 @@ nav.top .links a.gh svg { display: block; }
 #tab-h3sni:checked ~ .pane-h3sni { display: block; }
 #tab-h3rotate:checked ~ .pane-h3rotate { display: block; }
 #tab-aspnet:checked ~ .pane-aspnet { display: block; }
-#tab-tlsbcl:checked ~ .pane-tlsbcl { display: block; }
 #tab-big:checked ~ .pane-big { display: block; }
 #tab-hop:checked ~ .pane-hop { display: block; }
 #tab-taskrun:checked ~ .pane-taskrun { display: block; }
 #tab-h2cstls:checked ~ .pane-h2cstls { display: block; }
-#tab-h2bcl:checked ~ .pane-h2bcl { display: block; }
 #tab-h3csstream:checked ~ .pane-h3csstream { display: block; }
 #tab-h3mtls:checked ~ .pane-h3mtls { display: block; }
 #tab-h3cs:checked ~ .pane-h3cs { display: block; }
@@ -520,12 +516,10 @@ nav.top .links a.gh svg { display: block; }
   #tab-h3sni:checked ~ .ex-menu label[for="tab-h3sni"],
   #tab-h3rotate:checked ~ .ex-menu label[for="tab-h3rotate"],
   #tab-aspnet:checked ~ .ex-menu label[for="tab-aspnet"],
-  #tab-tlsbcl:checked ~ .ex-menu label[for="tab-tlsbcl"],
   #tab-big:checked ~ .ex-menu label[for="tab-big"],
   #tab-hop:checked ~ .ex-menu label[for="tab-hop"],
   #tab-taskrun:checked ~ .ex-menu label[for="tab-taskrun"],
   #tab-h2cstls:checked ~ .ex-menu label[for="tab-h2cstls"],
-#tab-h2bcl:checked ~ .ex-menu label[for="tab-h2bcl"],
   #tab-h3csstream:checked ~ .ex-menu label[for="tab-h3csstream"],
 #tab-h3mtls:checked ~ .ex-menu label[for="tab-h3mtls"],
 #tab-h3cs:checked ~ .ex-menu label[for="tab-h3cs"],

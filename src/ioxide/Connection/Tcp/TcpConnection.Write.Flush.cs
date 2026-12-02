@@ -53,17 +53,6 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     /// </summary>
     internal bool FlushOutstanding => Volatile.Read(ref _flushInProgress) != 0;
 
-    // How many flushes this life gave their bytes up rather than send them: dropped as the connection had closed
-    // (DropStaged), released unsent by a close (ReleaseParkedFlush), or failed by the kernel (Reactor.OnSendCompletion).
-    // Counted before the flush completes, so whoever awaited it reads the count after. TcpConnectionStream tells by it a
-    // write whose bytes went from one whose bytes didn't, which IsClosed can't: a connection can close after a flush's
-    // bytes all went out. Only drops count, so a flush that sends costs nothing more.
-    private int _flushesDropped;
-
-    internal int FlushesDropped => Volatile.Read(ref _flushesDropped);
-
-    internal void CountDroppedFlush() => Interlocked.Increment(ref _flushesDropped);
-
     public ValueTask FlushAsync()
     {
         if (Volatile.Read(ref _closed) == 1)
@@ -166,7 +155,6 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     // this is the same release on the path that never reaches recycle.
     private void DropStaged()
     {
-        CountDroppedFlush();
         WriteTail = 0;
         if (_ovCount > 0)
         {
@@ -273,7 +261,6 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     {
         if (Interlocked.CompareExchange(ref _flushArmed, 0, 1) == 1)
         {
-            CountDroppedFlush();
             DeliverFlush();
         }
     }

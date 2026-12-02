@@ -441,59 +441,10 @@ internal void Clear()
       segments on a persistent chain, and <code>AdvanceTo</code> trims the consumed front and returns
       those buffers. It honors <code>examined</code> - when everything held has been examined, it
       waits for new bytes instead of returning the same data.</li>
-      <li><b>TcpConnectionPipeWriter</b> / <b>TcpConnectionStream</b> / <b>TcpConnectionDualPipe</b>
+      <li><b>TcpConnectionPipeWriter</b> / <b>TcpConnectionDualPipe</b>
       (<code>Connection/Tcp/</code>) - a <code>PipeWriter</code> over the write slab, parked on the
-      connection's flush the same way (<code>IFlushListener</code>), a <code>Stream</code> (so
-      <code>SslStream</code> and other BCL code can ride a connection - see
-      <a href="dev-tls.html">TLS internals</a>), and a duplex pipe pairing.</li>
+      connection's flush the same way (<code>IFlushListener</code>), and a duplex pipe pairing.</li>
     </ul>
-<p class="src"><b>TcpConnectionStream.cs</b> · the Stream write bridge - stage into the slab, then chain onto the connection's flush source (no async state machine, so an SslStream write still resumes inline)</p>
-<pre><code class="language-csharp">public override ValueTask WriteAsync(ReadOnlyMemory&lt;byte&gt; buffer, CancellationToken cancellationToken = default)
-{
-    Span&lt;byte&gt; destination = _conn.GetSpan(1);   // full slab when empty
-    if (buffer.Length &gt; destination.Length)
-    {
-        return WriteMultiAsync(buffer);          // record larger than the slab - rare
-    }
-
-    buffer.Span.CopyTo(destination);
-    _conn.Advance(buffer.Length);
-
-    int dropped = _conn.FlushesDropped;
-    ValueTask flush = _conn.FlushAsync();
-    if (flush.IsCompletedSuccessfully)
-    {
-        // Already over: sent, nothing to send - or given up, a closed connection's flush dropping the bytes at once.
-        return _conn.FlushesDropped == dropped || PassesFin() ? ValueTask.CompletedTask : ValueTask.FromException(ClosedError());
-    }
-
-    _droppedBefore = dropped;
-    _writeCore.Reset();                              // park: chain this Stream's own IVTS
-    _pendingFlush = flush.GetAwaiter();              // onto the connection's flush source
-    _pendingFlush.UnsafeOnCompleted(_onFlushDone);
-    return new ValueTask(this, _writeCore.Version);
-}</code></pre>
-<p>One subtlety: a <code>TcpConnectionStream</code> is <em>both</em> an
-<code>IValueTaskSource&lt;int&gt;</code> (read) and an <code>IValueTaskSource</code> (write) at once -
-the returned value task's static type (<code>ValueTask&lt;int&gt;</code> vs <code>ValueTask</code>)
-routes each <code>GetResult</code>/<code>OnCompleted</code> to the right backing core, so read and
-write each park with zero allocation and no async state machine. The one cost the <code>Stream</code>
-contract forces is a copy into the caller's buffer - the raw read API and the pipe adapter expose ring
-memory directly; <code>Stream</code> cannot.</p>
-<p>The other thing a <code>Stream</code> forces is how a closed connection is reported. The connection gives up what
-is written once it has closed, and the pipe writer reports that as <code>FlushResult.IsCompleted</code>; a
-<code>Stream</code> has only an exception. So a write whose bytes were given up fails with an <code>IOException</code>,
-as a <code>NetworkStream</code>'s does once its socket refuses them, and a writer looping until a write throws stops.
-Which writes those are, the connection counts: a flush dropped as the connection had closed, one released unsent by a
-close, one the kernel failed (<code>FlushesDropped</code>). <code>IsClosed</code> could not tell, as a connection can
-close after a flush's bytes all went out, and that write succeeded.</p>
-<p>The peer's FIN lets one write past (<code>PassesFin</code>), as a <code>NetworkStream</code>'s kernel takes the first
-write after a FIN and fails only those after the RST it draws: the first write after the FIN completes, the next
-fails, and an <code>SslStream</code> handshake still writes its TLS 1.3 session tickets to a client that sent and closed
-at once. A reset, a failed send or a timeout lets none past. ioxide ends the connection on the FIN all the same, also
-for a peer that has only shut its sending side and still reads (#164), so the write let past it is dropped, where a
-<code>NetworkStream</code>'s would arrive. Reads still end with 0, and <code>FlushAsync</code> stays quiet, as
-<code>NetworkStream</code>'s does.</p>
 
     <h2>Configuration &middot; <span class="dim">ServerConfig.cs, IoxideRuntime.cs</span></h2>
     <p><code>ServerConfig</code> is the record of tunables. At the root, the engine and its recv
