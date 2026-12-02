@@ -178,7 +178,8 @@ PANES = {
         ["curl http://127.0.0.1:8080/"],
         "Proof that normal .NET async works inside a handler - <code>Task.Run</code>, "
         "<code>Task.Delay</code>, the thread pool - and how you come back to your reactor "
-        "afterwards: <code>await new ReactorSwitch(reactor)</code>. Back there, connection and pool "
+        "afterwards: <code>await new ReactorSwitch(conn.RingHost)</code>, which lands on the reactor "
+        "serving the connection. Back there, connection and pool "
         "state stay single-threaded without a lock even when a handler wanders."),
 
     # ── protocols ────────────────────────────────────────────────────────────────────────────

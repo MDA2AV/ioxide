@@ -165,7 +165,73 @@ internal static class MoveClientTests
             }
         });
 
+        runner.Test("ring pool: a renter whose reactor stops while its item is on the way gives the item back, so the pool, disposed with the reactor, disposes it, and the renter fails with ObjectDisposedException", () =>
+        {
+            var only = new Disposable();
+            Disposable held = null!;
+            Task<Disposable> waiting = null!;
+            using var rented = new ManualResetEventSlim();
+            using var fail = new ManualResetEventSlim();
+
+            // The start rents the only item, waits for it again, then fails: the reactor stops with the waiter's way back
+            // to it queued.
+            var reactor = new Reactor(0, Bare())
+            {
+                OnStart = r =>
+                {
+                    var pool = new RingPool<Disposable>(r);
+                    r.AddStopper(pool.Dispose);   // as AssetReader.CreatePool does
+                    pool.Add(only);
+                    held = RingPool<Disposable>.RentAsync().Result;
+                    waiting = RingPool<Disposable>.RentAsync().AsTask();
+                    rented.Set();
+                    fail.Wait(10_000);
+                    throw new InvalidOperationException("the start fails on purpose");
+                },
+                OnFault = static (_, _) => { },
+            };
+            var thread = new Thread(reactor.Run) { IsBackground = true, Name = "ring-pool-stopping" };
+            thread.Start();
+            Assert.True(rented.Wait(10_000), "the reactor never rented");
+
+            RingPool<Disposable>.Return(held);   // to the waiter, whose way back to the reactor is queued there
+            fail.Set();
+            Assert.True(thread.Join(10_000), "the reactor did not stop");
+            Assert.True(SpinWait.SpinUntil(() => waiting.IsCompleted, 5_000), "the renter never heard its reactor stopped");
+
+            Assert.Equal("renter: ObjectDisposedException, item disposed: True",
+                $"renter: {waiting.Exception?.InnerException?.GetType().Name ?? waiting.Status.ToString()}, item disposed: {only.Disposed}");
+        });
+
+        runner.Test("ring pool: a thread that ran one reactor and then runs another rents from the second's pool", () =>
+        {
+            string got = "";
+            var thread = new Thread(() =>
+            {
+                foreach (string name in new[] { "first", "second" })
+                {
+                    new Reactor(0, Bare())
+                    {
+                        OnStart = r =>
+                        {
+                            new RingPool<Tag>(r).Add(new Tag(name));   // the first one is never disposed
+                            Tag item = RingPool<Tag>.RentAsync().Result;
+                            got = item.ToString();
+                            RingPool<Tag>.Return(item);
+                            r.Stop();
+                        },
+                    }.Run();
+                }
+            }) { IsBackground = true, Name = "ring-pool-two-reactors" };
+            thread.Start();
+            Assert.True(thread.Join(10_000), "the reactors did not run and stop");
+            Assert.Equal("second", got);
+        });
+
     }
+
+    // A reactor with no listener, for the tests that run one on a thread of their own.
+    private static ServerConfig Bare() => new() { ReactorCount = 1, Tcp = null, Udp = null, RecvBufferSize = 4096, RecvSlots = 64 };
 
     private static string Ask(Socket client, string message, string expected)
         => MoveFleet.Receive(Send(client, message), expected.Length + 1).TrimEnd('\n');
@@ -259,5 +325,13 @@ internal static class MoveClientTests
     private sealed class Tag(string name)
     {
         public override string ToString() => name;
+    }
+
+    // A pooled item that says whether it was disposed.
+    private sealed class Disposable : IDisposable
+    {
+        public bool Disposed { get; private set; }
+
+        public void Dispose() => Disposed = true;
     }
 }

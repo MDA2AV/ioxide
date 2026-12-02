@@ -93,8 +93,9 @@ if (lease.TryGet(pathBytes, out var asset))
     <code>AssetReader</code> owns its buffer and in-flight slot, and the cache's descriptors are
     shared and positional, so any number of readers - within a reactor and across reactors - can
     read the same file at once. With <code>TcpOptions.Rebalance</code> the handler's connection can
-    change reactors at a read, and a rent takes the readers of the reactor it runs on: after a move, the
-    one the connection is on now. A return sends the reader back to the pool it came from
+    change reactors at a read, and a rent takes the readers of the reactor whose thread runs it: after a
+    move, the handler goes on on the new reactor, and rents its readers. A return sends the reader back to
+    the pool it came from
     (<a href="architecture.html#rebalance">connections that change reactors</a>).</p>
 
     <h2>Atomic reloads</h2>

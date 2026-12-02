@@ -156,10 +156,11 @@ public sealed record TcpOptions
     /// read waits beside (and an HTTP/2 request handler, whose connection reads beside it, after any wait on its request or
     /// response); a file read asked for while the connection is between two reactors resumes on the one it is leaving:
     /// <list type="bullet">
-    /// <item>What belongs to a reactor (a pool, a cache, the <c>Reactor</c> the handler was called with, which is the one
-    /// the connection was accepted on) is taken from <see cref="Reactor.Current"/> afterwards, not kept across it. Code
-    /// that keeps the reactor so as to get back to the connection's keeps <see cref="TcpConnection.RingHost"/> instead,
-    /// and switches to that.</item>
+    /// <item>What belongs to a reactor (a cache, a service, <see cref="TcpConnection.Reactor"/> as read before the move,
+    /// which is the reactor the connection was accepted on) is taken from <see cref="Reactor.Current"/> afterwards, not
+    /// kept across it; a pooled resource is rented with <c>RingPool&lt;T&gt;.RentAsync()</c>, which takes the pool of the
+    /// reactor it runs on. Code that keeps the reactor so as to get back to the connection's keeps
+    /// <see cref="TcpConnection.RingHost"/> instead, and switches to that.</item>
     /// <item>A handler that has to keep it, through a transaction over several reads say, sets
     /// <see cref="TcpConnection.Pinned"/> meanwhile.</item>
     /// <item>Flushes need none of this. One asked for on any thread, also while a read of the connection waits, as a

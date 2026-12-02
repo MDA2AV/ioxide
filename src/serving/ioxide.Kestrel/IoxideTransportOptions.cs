@@ -21,7 +21,9 @@ public sealed class IoxideTransportOptions
     /// <summary>
     /// Per-reactor startup hook, run on each reactor's own thread before its loop starts - open ring-native
     /// clients here (e.g. <c>PgPool.Start(r, pgOptions)</c>, <c>AssetReader.CreatePool(r, ...)</c>) so DB and
-    /// file I/O ride that reactor's ring. Endpoints resolve them via <c>HttpContext.GetReactor().GetService&lt;T&gt;()</c>.
+    /// file I/O ride that reactor's ring. Endpoints use them on the reactor, inside <c>HttpContext.OnReactor(...)</c>:
+    /// services through <c>GetService&lt;T&gt;()</c>, and pooled resources with <c>RingPool&lt;T&gt;.RentAsync()</c>, which
+    /// rents on a reactor's thread only (HTTP/2 streams, and code after an await, run on the thread pool).
     /// </summary>
     public Action<Reactor>? OnReactorStart { get; set; }
 

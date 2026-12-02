@@ -11,10 +11,10 @@ namespace ioxide;
 /// </summary>
 /// <remarks>
 /// A reactor has one pool of a <typeparamref name="T"/>. A handler holds no pool: <see cref="RentAsync"/> rents from the
-/// pool of the reactor the calling thread runs, so after a connection changed reactors
-/// (<see cref="TcpOptions.Rebalance"/>) it rents from the reactor it is on now, never another reactor's. A rented
-/// resource can be handed to any thread, and <see cref="Return"/>, from any thread, sends it back to the pool it came
-/// from.
+/// pool of the reactor whose thread calls it, never from a pool of a reactor the caller isn't running on. A handler whose
+/// connection changed reactors (<see cref="TcpOptions.Rebalance"/>) goes on on the new reactor's thread, so it rents
+/// from that reactor's pool. A rented resource can be handed to any thread, and <see cref="Return"/>, from any thread,
+/// sends it back to the pool it came from.
 /// </remarks>
 public sealed class RingPool<T> : IDisposable where T : class
 {
@@ -144,8 +144,33 @@ public sealed class RingPool<T> : IDisposable where T : class
     private static async ValueTask<T> WaitAsync(Task<T> waiting, Reactor reactor)
     {
         T item = await waiting;
-        await new ReactorSwitch(reactor);
+        try
+        {
+            await new ReactorSwitch(reactor);
+        }
+        catch
+        {
+            // The renter's reactor stopped while the item was on its way there: the renter gets the switch's
+            // ObjectDisposedException, not the item. Kept here, the item would be neither the renter's nor the pool's,
+            // and never disposed; given back, it goes on as any other return does: to the next renter, idle, or
+            // disposed with the pool.
+            GiveBack(item);
+            throw;
+        }
         return item;
+    }
+
+    // An item a renter on a stopped reactor can't take. Its own Dispose throwing doesn't hide why the renter failed.
+    private static void GiveBack(T item)
+    {
+        try
+        {
+            Return(item);
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"[ioxide] ring pool: disposing a {typeof(T).Name} a renter on a stopped reactor gave back threw: {e.Message}");
+        }
     }
 
     private void ReturnHere(T item)
