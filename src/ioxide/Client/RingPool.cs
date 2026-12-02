@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace ioxide;
 
 /// <summary>
@@ -8,14 +10,21 @@ namespace ioxide;
 /// reactor it rented on.
 /// </summary>
 /// <remarks>
-/// A pool is rented on its reactor's thread, or on a thread that runs no reactor; on another reactor's thread
-/// <see cref="RentAsync"/> throws. Take it with <see cref="Current"/> where it is rented: with
-/// <see cref="TcpOptions.Rebalance"/> a connection can change reactors at a read, and a pool kept from before can be
-/// another reactor's by then. A rented resource can be used and returned on any thread.
+/// A reactor has one pool of a <typeparamref name="T"/>. A handler holds no pool: <see cref="RentAsync"/> rents from the
+/// pool of the reactor the calling thread runs, so after a connection changed reactors
+/// (<see cref="TcpOptions.Rebalance"/>) it rents from the reactor it is on now, never another reactor's. A rented
+/// resource can be handed to any thread, and <see cref="Return"/>, from any thread, sends it back to the pool it came
+/// from.
 /// </remarks>
 public sealed class RingPool<T> : IDisposable where T : class
 {
-    // The pool made for this thread's reactor, the last one if it made several of one T; null on any other thread.
+    // Each reactor's pool of T, the last one made for it.
+    private static readonly ConditionalWeakTable<Reactor, RingPool<T>> s_pools = new();
+
+    // Each resource's pool: the one it was added to.
+    private static readonly ConditionalWeakTable<T, RingPool<T>> s_owners = new();
+
+    // The pool of this thread's reactor, as last looked up; checked against the reactor before it is used.
     [ThreadStatic]
     private static RingPool<T>? t_current;
 
@@ -23,63 +32,99 @@ public sealed class RingPool<T> : IDisposable where T : class
     private readonly Stack<T> _idle = new();
     private readonly Queue<TaskCompletionSource<T>> _waiters = new();
     private readonly object _gate = new();
-    private bool _disposed;   // under _gate
+    private bool _disposed;   // written under _gate
 
     /// <summary>
-    /// A pool for <paramref name="reactor"/>'s handlers; on that reactor's thread it is <see cref="Current"/> from then
-    /// on. Seed it by returning fresh resources to it.
+    /// The pool of <paramref name="reactor"/>, made on any thread: the rents on that reactor's thread take it. Give it
+    /// its resources with <see cref="Add"/>.
     /// </summary>
-    /// <remarks>
-    /// Made from the reactor's <c>OnStart</c>, on its thread, as what it registers there is. On another thread it
-    /// becomes <see cref="Current"/> once the reactor runs it.
-    /// </remarks>
+    /// <exception cref="InvalidOperationException"><paramref name="reactor"/> has a pool of <typeparamref name="T"/>
+    /// already, not disposed: a reactor has one, as every rent on its thread takes it.</exception>
     public RingPool(Reactor reactor)
     {
         _reactor = reactor;
-        if (reactor.OnReactorThread)
+        lock (s_pools)
         {
-            t_current = this;
-        }
-        else
-        {
-            reactor.ScheduleOnReactor(static state =>
+            if (s_pools.TryGetValue(reactor, out RingPool<T>? other) && !Volatile.Read(ref other._disposed))
             {
-                var pool = (RingPool<T>)state!;
-                lock (pool._gate)
-                {
-                    if (!pool._disposed)
-                    {
-                        t_current = pool;
-                    }
-                }
-            }, this);
+                throw new InvalidOperationException(
+                    $"Reactor {reactor.ShardIndex} has a RingPool<{typeof(T).Name}> already: a reactor has one, as every rent on its thread takes it.");
+            }
+            s_pools.AddOrUpdate(reactor, this);
         }
     }
 
     /// <summary>
-    /// The pool made for the reactor the calling thread runs: one thread-static read. Taken where it is rented, it is
-    /// always that reactor's pool.
+    /// Give the pool a fresh resource, on any thread. It is this pool's from then on: every <see cref="Return"/> sends it
+    /// back here.
     /// </summary>
-    /// <exception cref="InvalidOperationException">On a thread that runs no reactor, or whose reactor has no pool of
-    /// <typeparamref name="T"/>, or disposed it.</exception>
-    public static RingPool<T> Current => t_current ?? throw new InvalidOperationException(
-        $"No RingPool<{typeof(T).Name}> on this thread: Current is the pool made for its reactor, and only on that reactor's thread.");
+    /// <exception cref="InvalidOperationException"><paramref name="item"/> is a pool's already.</exception>
+    public void Add(T item)
+    {
+        lock (s_owners)
+        {
+            if (s_owners.TryGetValue(item, out _))
+            {
+                throw new InvalidOperationException(
+                    $"This {typeof(T).Name} is a RingPool's already: a resource belongs to the pool it was added to.");
+            }
+            s_owners.Add(item, this);
+        }
+        ReturnHere(item);
+    }
 
     /// <summary>
-    /// Rent a resource, waiting (without blocking a thread) if none is idle.
+    /// Rent a resource from the pool of the reactor the calling thread runs, waiting (without blocking a thread) if none
+    /// is idle; the renter goes on on that reactor. Rent on a reactor's thread; the resource can then be handed to any
+    /// thread.
     /// </summary>
-    /// <exception cref="InvalidOperationException">On another reactor's thread than the pool's: take the pool there
-    /// with <see cref="Current"/>.</exception>
-    /// <exception cref="ObjectDisposedException">The pool is disposed.</exception>
-    public ValueTask<T> RentAsync()
+    /// <exception cref="InvalidOperationException">On a thread that runs no reactor, or whose reactor has no pool of
+    /// <typeparamref name="T"/>: a rent never takes another reactor's.</exception>
+    /// <exception cref="ObjectDisposedException">The reactor's pool is disposed.</exception>
+    public static ValueTask<T> RentAsync()
     {
-        Reactor? current = Reactor.Current;
-        if (current is not null && current != _reactor)
+        Reactor current = Reactor.Current ?? throw new InvalidOperationException(
+            $"RingPool<{typeof(T).Name}>.RentAsync on a thread that runs no reactor: rent on a reactor's thread, and hand the resource over.");
+
+        RingPool<T> pool = Of(current) ?? throw new InvalidOperationException(
+            $"No RingPool<{typeof(T).Name}> on reactor {current.ShardIndex}: a rent takes the pool of the reactor it runs on, never another's.");
+
+        return pool.RentHere(current);
+    }
+
+    /// <summary>
+    /// Return a rented resource, from any thread: it goes back to the pool it came from.
+    /// </summary>
+    /// <exception cref="InvalidOperationException"><paramref name="item"/> is no pool's: give fresh resources to a pool
+    /// with <see cref="Add"/>.</exception>
+    public static void Return(T item)
+    {
+        if (!s_owners.TryGetValue(item, out RingPool<T>? owner))
         {
             throw new InvalidOperationException(
-                $"A RingPool<{typeof(T).Name}> rented on another reactor than its own: take the pool where it is rented, with RingPool<{typeof(T).Name}>.Current.");
+                $"This {typeof(T).Name} is no RingPool's: give fresh resources to a pool with Add.");
+        }
+        owner.ReturnHere(item);
+    }
+
+    // The pool of the calling thread's reactor, or null: a thread-static read once looked up.
+    private static RingPool<T>? Of(Reactor reactor)
+    {
+        RingPool<T>? pool = t_current;
+        if (pool is not null && pool._reactor == reactor && !Volatile.Read(ref pool._disposed))
+        {
+            return pool;
         }
 
+        // The first rent on this thread, a thread that ran another reactor before, or a pool since disposed (and
+        // perhaps replaced).
+        s_pools.TryGetValue(reactor, out pool);
+        t_current = pool;
+        return pool;
+    }
+
+    private ValueTask<T> RentHere(Reactor current)
+    {
         TaskCompletionSource<T> waiter;
         lock (_gate)
         {
@@ -96,17 +141,14 @@ public sealed class RingPool<T> : IDisposable where T : class
     }
 
     // The returner may be on any thread: the renter continues on the reactor it rented on.
-    private static async ValueTask<T> WaitAsync(Task<T> waiting, Reactor? reactor)
+    private static async ValueTask<T> WaitAsync(Task<T> waiting, Reactor reactor)
     {
         T item = await waiting;
         await new ReactorSwitch(reactor);
         return item;
     }
 
-    /// <summary>
-    /// Return a resource (also how fresh ones are seeded), on any thread.
-    /// </summary>
-    public void Return(T item)
+    private void ReturnHere(T item)
     {
         TaskCompletionSource<T>? waiter = null;
         lock (_gate)
@@ -129,7 +171,7 @@ public sealed class RingPool<T> : IDisposable where T : class
 
     /// <summary>
     /// Dispose the idle resources, and each one returned from now on; the renters waiting, and any
-    /// rent made after, fail with <see cref="ObjectDisposedException"/>.
+    /// rent made after, fail with <see cref="ObjectDisposedException"/>. A new pool can then be made for the reactor.
     /// </summary>
     public void Dispose()
     {

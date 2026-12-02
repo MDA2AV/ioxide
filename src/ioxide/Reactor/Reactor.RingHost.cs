@@ -77,7 +77,8 @@ public sealed unsafe partial class Reactor : IRingHost
     /// It is given the connection alone. Under <see cref="TcpOptions.Rebalance"/> the connection can change reactors at
     /// a read, so the reactor a handler started on is not kept: what belongs to a reactor is taken where it is used,
     /// from the connection (<see cref="TcpConnection.Reactor"/>, <see cref="TcpConnection.RingHost"/>) or from the
-    /// thread's reactor (<see cref="Current"/>, <c>RingPool&lt;T&gt;.Current</c>, <c>PgPool.Current</c>).
+    /// thread's reactor (<see cref="Current"/>, <c>PgPool.Current</c>, and <c>RingPool&lt;T&gt;.RentAsync()</c>, which rents
+    /// from its pool).
     /// </remarks>
     public Func<TcpConnection, Task> TcpHandle = null!;
 

@@ -398,8 +398,9 @@ internal void Clear()
       <li><b>RingPool&lt;T&gt;</b> (<code>Client/RingPool.cs</code>) - a tiny rent/return pool of
       ring-native resources for one reactor (e.g. file readers). Waiter continuations run synchronously
       on the returning thread, so an inline return resumes the next renter inline - the
-      no-thread-pool property holds even under contention. Handlers take it with
-      <code>RingPool&lt;T&gt;.Current</code>; a rent on another reactor's thread throws.</li>
+      no-thread-pool property holds even under contention. A reactor has one pool of a <code>T</code>;
+      the static <code>RentAsync</code> rents from the pool of the reactor it runs on, and the static
+      <code>Return</code> sends a resource back to the pool it came from.</li>
     </ul>
 <p class="src"><b>RingOpSource.cs</b> · synchronous continuations, and clearing the in-flight flag before SetResult</p>
 <pre><code class="language-csharp">public sealed class RingOpSource : IRingCompletion, IValueTaskSource&lt;int&gt;

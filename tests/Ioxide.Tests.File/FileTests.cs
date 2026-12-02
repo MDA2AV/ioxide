@@ -58,34 +58,58 @@ internal static class FileTests
             Assert.Equal(BigAsset, body);
         });
 
-        runner.Test("file: a reactor's stop disposes its reader pools: an idle reader is freed, a renter waiting and a rent made after fail with ObjectDisposedException, and a reader given back after is freed", () =>
+        runner.Test("file: a reactor's stop disposes its reader pool: an idle reader is freed, a renter waiting fails with ObjectDisposedException, and a reader given back after is freed", () =>
         {
             AssetReader idle = null!, held = null!;
-            RingPool<AssetReader> busy = null!;
             Task<string> waiting = null!;
-            (_, Reactor reactor, Thread thread) = TestServer.StartConfigured(
+
+            // A reactor has one pool of a type: one reactor whose reader is idle, and one whose reader is held, with a
+            // renter waiting.
+            (_, Reactor quiet, Thread quietThread) = TestServer.StartConfigured(
                 static conn => { conn.DecRef(); return Task.CompletedTask; },
                 new ServerConfig { Tcp = new TcpOptions() },
                 r =>
                 {
-                    RingPool<AssetReader> quiet = AssetReader.CreatePool(r, readers: 1, bufferBytes: 4096);
-                    idle = quiet.RentAsync().Result;   // idle readers are handed out at once
-                    quiet.Return(idle);
-
-                    busy = AssetReader.CreatePool(r, readers: 1, bufferBytes: 4096);
-                    held = busy.RentAsync().Result;
-                    waiting = EndOf(busy.RentAsync);
+                    AssetReader.CreatePool(r, readers: 1, bufferBytes: 4096);
+                    idle = RingPool<AssetReader>.RentAsync().Result;   // idle readers are handed out at once
+                    RingPool<AssetReader>.Return(idle);
+                });
+            (_, Reactor busy, Thread busyThread) = TestServer.StartConfigured(
+                static conn => { conn.DecRef(); return Task.CompletedTask; },
+                new ServerConfig { Tcp = new TcpOptions() },
+                r =>
+                {
+                    AssetReader.CreatePool(r, readers: 1, bufferBytes: 4096);
+                    held = RingPool<AssetReader>.RentAsync().Result;
+                    waiting = EndOf(RingPool<AssetReader>.RentAsync);
                 });
 
-            reactor.Stop();
-            Assert.True(thread.Join(10_000), "the reactor did not stop");
+            quiet.Stop();
+            busy.Stop();
+            Assert.True(quietThread.Join(10_000) && busyThread.Join(10_000), "a reactor did not stop");
             string waited = waiting.Wait(5_000) ? waiting.Result : "still waiting";
-            busy.Return(held);
-            Task<string> late = EndOf(busy.RentAsync);
-            string after = late.Wait(5_000) ? late.Result : "still waiting";
+            RingPool<AssetReader>.Return(held);   // from the test's thread, after the stop
 
-            Assert.Equal("idle freed: True, waiting: ObjectDisposedException, given back after the stop freed: True, rent after: ObjectDisposedException",
-                $"idle freed: {DisposedOf(idle) != 0}, waiting: {waited}, given back after the stop freed: {DisposedOf(held) != 0}, rent after: {after}");
+            Assert.Equal("idle freed: True, waiting: ObjectDisposedException, given back after the stop freed: True",
+                $"idle freed: {DisposedOf(idle) != 0}, waiting: {waited}, given back after the stop freed: {DisposedOf(held) != 0}");
+        });
+
+        runner.Test("file: once a reactor's reader pool is disposed, a rent there fails with ObjectDisposedException", () =>
+        {
+            RingPool<AssetReader> pool = null!;
+            (_, Reactor reactor, Thread _) = TestServer.StartConfigured(
+                static conn => { conn.DecRef(); return Task.CompletedTask; },
+                new ServerConfig { Tcp = new TcpOptions() },
+                r => pool = AssetReader.CreatePool(r, readers: 1, bufferBytes: 4096));
+
+            string rent = "";
+            Moves.On(reactor, () =>
+            {
+                pool.Dispose();
+                Task<string> after = EndOf(RingPool<AssetReader>.RentAsync);
+                rent = after.IsCompleted ? after.Result : "still waiting";
+            });
+            Assert.Equal("ObjectDisposedException", rent);
         });
 
         runner.Test("file: a child process does not inherit a RingFile's descriptor", () =>

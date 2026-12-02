@@ -262,15 +262,17 @@ internal static class AffinityTests
 
         runner.Test("affinity: a RingPool renter woken by a return from another thread resumes on its reactor", () =>
         {
-            // The returner runs the renter's continuation, so without a way back it carried on there.
-            AssertOnReactorAfter(static async r =>
+            // The returner runs the renter's continuation, so without a way back it carried on there. One pool for the
+            // reactor, as a reactor has one: the server's listen probe runs this too, on the same reactor's thread.
+            RingPool<object>? pool = null;
+            AssertOnReactorAfter(async r =>
             {
-                var pool = new RingPool<object>(r);
-                pool.Return(new object());
-                object held = await pool.RentAsync();
+                pool ??= new RingPool<object>(r);
+                pool.Add(new object());
+                object held = await RingPool<object>.RentAsync();
 
-                ValueTask<object> waiting = pool.RentAsync();   // parks: the only item is held
-                ThreadPool.UnsafeQueueUserWorkItem(static s => s.Pool.Return(s.Held), (Pool: pool, Held: held), preferLocal: false);
+                ValueTask<object> waiting = RingPool<object>.RentAsync();   // parks: the only item is held
+                ThreadPool.UnsafeQueueUserWorkItem(static held => RingPool<object>.Return(held), held, preferLocal: false);
                 await waiting;
             });
         });

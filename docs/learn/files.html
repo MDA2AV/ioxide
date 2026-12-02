@@ -67,16 +67,15 @@ reactor.OnStart = r =&gt;
 };</code></pre>
 
     <h2>Serving</h2>
-<pre><code class="language-csharp">var assets  = conn.Reactor.GetService&lt;StaticAssets&gt;();
-var readers = RingPool&lt;AssetReader&gt;.Current;   // this reactor's readers, taken where they are rented
+<pre><code class="language-csharp">var assets = conn.Reactor.GetService&lt;StaticAssets&gt;();
 
 // The lease keeps this snapshot's descriptors open until the response is sent, even across a Reload().
 using var lease = assets.Acquire();
 
 if (lease.TryGet(pathBytes, out var asset))
 {
-    // Positional read off the ring through a rented reader.
-    var reader = await readers.RentAsync();
+    // Positional read off the ring through a reader rented from the reactor the request runs on.
+    var reader = await RingPool&lt;AssetReader&gt;.RentAsync();
 
     try
     {
@@ -87,16 +86,16 @@ if (lease.TryGet(pathBytes, out var asset))
     }
     finally
     {
-        readers.Return(reader);
+        RingPool&lt;AssetReader&gt;.Return(reader);
     }
 }</code></pre>
     <p>The reader pool is what keeps concurrent requests from serializing: each rented
     <code>AssetReader</code> owns its buffer and in-flight slot, and the cache's descriptors are
     shared and positional, so any number of readers - within a reactor and across reactors - can
     read the same file at once. With <code>TcpOptions.Rebalance</code> the handler's connection can
-    change reactors at a read, so the readers are taken with <code>RingPool&lt;AssetReader&gt;.Current</code>
-    where they are rented, not once for the connection's life: a pool kept from before refuses a rent on
-    another reactor (<a href="architecture.html#rebalance">connections that change reactors</a>).</p>
+    change reactors at a read, and a rent takes the readers of the reactor it runs on: after a move, the
+    one the connection is on now. A return sends the reader back to the pool it came from
+    (<a href="architecture.html#rebalance">connections that change reactors</a>).</p>
 
     <h2>Atomic reloads</h2>
     <p>Snapshots are immutable; deploys swap them whole. <code>StaticAssets.Reload()</code>

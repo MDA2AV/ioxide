@@ -8,68 +8,121 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// <see cref="RingPool{T}"/>, the building block of the per-reactor client pools, as a handler meets it when its connection
-/// changes reactors (<see cref="TcpOptions.Rebalance"/>). A pool is rented on its own reactor, or on a thread that runs none:
-/// a handler takes it with <see cref="RingPool{T}.Current"/> where it rents, and one that keeps the pool of the reactor its
-/// connection was accepted on is refused at a rent on another.
+/// changes reactors (<see cref="TcpOptions.Rebalance"/>). A reactor has one pool of a type, and a handler holds none:
+/// <see cref="RingPool{T}.RentAsync"/> rents from the pool of the reactor the calling thread runs, so after a move it rents
+/// from the reactor the connection is on now. <see cref="RingPool{T}.Return"/> sends a resource back to the pool it came
+/// from, from any thread.
 /// </summary>
 internal static class MoveClientTests
 {
     public static void Register(Runner runner)
     {
-        runner.Test("ring pool: Current is the pool made for the reactor the calling thread runs, and throws on a thread that runs none", () =>
+        runner.Test("ring pool: a rent takes the pool of the reactor the calling thread runs, and throws on a thread that runs none", () =>
         {
-            var pools = new RingPool<object>[2];
-            using var fleet = new MoveFleet(2, static conn => { conn.DecRef(); return Task.CompletedTask; },
-                onStart: (i, r) => pools[i] = new RingPool<object>(r));
+            var pools = new RingPool<Tag>[2];
+            using var fleet = new MoveFleet(2, static conn => { conn.DecRef(); return Task.CompletedTask; }, onStart: (i, r) =>
+            {
+                pools[i] = new RingPool<Tag>(r);
+                pools[i].Add(new Tag(i == 0 ? "a" : "b"));
+            });
 
-            RingPool<object>? onA = null, onB = null;
-            Moves.On(fleet.A, () => onA = RingPool<object>.Current);
-            Moves.On(fleet.B, () => onB = RingPool<object>.Current);
-            Assert.True(ReferenceEquals(onA, pools[0]), "Current on A is not A's pool");
-            Assert.True(ReferenceEquals(onB, pools[1]), "Current on B is not B's pool");
-            Assert.Throws<InvalidOperationException>(() => _ = RingPool<object>.Current, "No RingPool<Object> on this thread");
+            Assert.Equal("a", RentOn(fleet.A));
+            Assert.Equal("b", RentOn(fleet.B));
+            Assert.Throws<InvalidOperationException>(() => RingPool<Tag>.RentAsync(), "on a thread that runs no reactor");
+            AssertOwnItems(fleet, pools, "the rents on each reactor and their returns");
         });
 
-        runner.Test("ring pool under moves: a handler keeping the pool of the reactor its connection was accepted on is refused at a rent after the connection moved, and the pool keeps its item", () =>
+        runner.Test("ring pool: a reactor has one pool of a type - a second one throws while the first is not disposed, and once it is, the new one is the reactor's", () =>
         {
-            RingPool<object> pool = null!;
-            using var fleet = new MoveFleet(2, conn => RentAndTell(conn, pool), onStart: (i, r) =>
+            using var fleet = new MoveFleet(1, static conn => { conn.DecRef(); return Task.CompletedTask; });
+            var first = new RingPool<Tag>(fleet.A);   // made on the test's thread: a pool can be made on any
+            first.Add(new Tag("first"));
+            Assert.Equal("first", RentOn(fleet.A));
+
+            Assert.Throws<InvalidOperationException>(() => new RingPool<Tag>(fleet.A), "has a RingPool<Tag> already");
+
+            first.Dispose();
+            var second = new RingPool<Tag>(fleet.A);
+            second.Add(new Tag("second"));
+            Assert.Equal("second", RentOn(fleet.A));
+        });
+
+        runner.Test("ring pool: a resource belongs to the pool it was added to - adding it to another throws, and so does returning one no pool was given", () =>
+        {
+            var pools = new RingPool<Tag>[2];
+            using var fleet = new MoveFleet(2, static conn => { conn.DecRef(); return Task.CompletedTask; },
+                onStart: (i, r) => pools[i] = new RingPool<Tag>(r));
+
+            var tag = new Tag("a");
+            pools[0].Add(tag);
+            Assert.Throws<InvalidOperationException>(() => pools[1].Add(tag), "is a RingPool's already");
+            Assert.Throws<InvalidOperationException>(() => RingPool<Tag>.Return(new Tag("stray")), "is no RingPool's");
+        });
+
+        runner.Test("ring pool under moves: a handler's rent after its connection moved takes the pool of the reactor it is on, and the item goes back there, returned on another reactor's thread or on a thread that runs no reactor", () =>
+        {
+            var pools = new RingPool<Tag>[2];
+            using var fleet = new MoveFleet(2, RentAndTell, onStart: (i, r) =>
+            {
+                pools[i] = new RingPool<Tag>(r);
+                pools[i].Add(new Tag(i == 0 ? "a" : "b"));
+            });
+            (Socket client, TcpConnection conn) = fleet.Connect();
+
+            Assert.Equal("read on 0, rented a on 0", Ask(client, "one", "read on 0, rented a on 0"));
+            Moves.To(conn, fleet.B);
+            Assert.Equal("read on 1, rented b on 1", Ask(client, "two", "read on 1, rented b on 1"));
+            AssertOwnItems(fleet, pools, "the handler on B returned its item");
+
+            Tag held = HoldOn(fleet.B);
+            Moves.On(fleet.A, () => RingPool<Tag>.Return(held));   // B's item, returned on A's thread
+            AssertOwnItems(fleet, pools, "B's item was returned on A's thread");
+
+            held = HoldOn(fleet.B);
+            RingPool<Tag>.Return(held);   // from the test's thread, which runs no reactor
+            AssertOwnItems(fleet, pools, "B's item was returned from a thread that runs no reactor");
+        });
+
+        runner.Test("ring pool under moves: on a reactor with no pool of the type, a rent throws, as a rent never takes another reactor's, and the other reactor's pool keeps its item", () =>
+        {
+            RingPool<Tag> pool = null!;
+            using var fleet = new MoveFleet(2, RentAndTell, onStart: (i, r) =>
             {
                 if (i == 0)
                 {
-                    pool = new RingPool<object>(r);
-                    pool.Return(new object());
+                    pool = new RingPool<Tag>(r);
+                    pool.Add(new Tag("a"));
                 }
             });
             (Socket client, TcpConnection conn) = fleet.Connect();
 
-            Assert.Equal("read on 0, rented on 0", Ask(client, "one", "read on 0, rented on 0"));
+            Assert.Equal("read on 0, rented a on 0", Ask(client, "one", "read on 0, rented a on 0"));
             Moves.To(conn, fleet.B);
             Assert.Equal("read on 1, refused: InvalidOperationException", Ask(client, "two", "read on 1, refused: InvalidOperationException"));
 
-            bool kept = false;
-            Moves.On(fleet.A, () => kept = pool.RentAsync().IsCompletedSuccessfully);
-            Assert.True(kept, "the refused rent took the pool's item");
+            string idle = "";
+            Moves.On(fleet.A, () => idle = string.Join(",", IdleOf(pool)));
+            Assert.Equal("a", idle);
         });
 
-        runner.Test("ring pool: a rent on a thread that runs no reactor is served, and its item, returned from that thread, goes on to the handler waiting on the pool's reactor, which goes on there", () =>
+        runner.Test("ring pool: an item handed to a thread that runs no reactor and returned there goes on to the handler waiting on its pool's reactor, which goes on there", () =>
         {
-            RingPool<object> pool = null!;
-            using var fleet = new MoveFleet(2, conn => RentAndTell(conn, pool), onStart: (i, r) =>
+            RingPool<Tag> pool = null!;
+            using var fleet = new MoveFleet(2, RentAndTell, onStart: (i, r) =>
             {
                 if (i == 0)
                 {
-                    pool = new RingPool<object>(r);
-                    pool.Return(new object());
+                    pool = new RingPool<Tag>(r);
+                    pool.Add(new Tag("a"));
                 }
             });
             (Socket client, TcpConnection _) = fleet.Connect();
 
-            object held = pool.RentAsync().AsTask().Result;   // on the test's thread, which runs no reactor
+            Tag held = HoldOn(fleet.A);   // rented on A, handed to the test's thread
             client.Send("one"u8);
             Assert.True(SpinWait.SpinUntil(() => WaitersOf(pool).Count == 1, 5_000), "the handler never waited for an item");
-            pool.Return(held);   // from the test's thread: the handler goes on on A, where it rented
-            Assert.Equal("read on 0, rented on 0", MoveFleet.Receive(client, "read on 0, rented on 0".Length + 1).TrimEnd('\n'));
+            RingPool<Tag>.Return(held);   // from the test's thread: the handler goes on on A, where it rented
+            Assert.Equal("read on 0, rented a on 0", MoveFleet.Receive(client, "read on 0, rented a on 0".Length + 1).TrimEnd('\n'));
         });
 
         runner.Test("ring pool under moves: Handlers.Files, its connection moved to B, rents B's readers, so with A's only reader held its request is still served", () =>
@@ -90,7 +143,7 @@ internal static class MoveClientTests
             Moves.To(conn, fleet.B);
 
             AssetReader heldOnA = null!;
-            Moves.On(fleet.A, () => heldOnA = readers[0].RentAsync().Result);   // A's only reader: a rent from A's pool waits
+            Moves.On(fleet.A, () => heldOnA = RingPool<AssetReader>.RentAsync().Result);   // A's only reader: a rent on A waits
             try
             {
                 Client.Send(stream, "/hello.txt");
@@ -108,7 +161,7 @@ internal static class MoveClientTests
             }
             finally
             {
-                Moves.On(fleet.A, () => readers[0].Return(heldOnA));
+                RingPool<AssetReader>.Return(heldOnA);
             }
         });
 
@@ -117,12 +170,46 @@ internal static class MoveClientTests
     private static string Ask(Socket client, string message, string expected)
         => MoveFleet.Receive(Send(client, message), expected.Length + 1).TrimEnd('\n');
 
+    // A rent on the reactor's thread, which has to be served at once, given back there: the item's name.
+    private static string RentOn(Reactor reactor)
+    {
+        Tag held = HoldOn(reactor);
+        Moves.On(reactor, () => RingPool<Tag>.Return(held));
+        return held.ToString();
+    }
+
+    // A rent on the reactor's thread, which has to be served at once, kept.
+    private static Tag HoldOn(Reactor reactor)
+    {
+        Tag? held = null;
+        Moves.On(reactor, () =>
+        {
+            ValueTask<Tag> rent = RingPool<Tag>.RentAsync();
+            held = rent.IsCompletedSuccessfully ? rent.Result : null;
+        });
+        return held ?? throw new Exception($"a rent on reactor {reactor.ShardIndex} was not served at once");
+    }
+
+    // Each reactor's pool holds its own item and only it, read on its reactor.
+    private static void AssertOwnItems(MoveFleet fleet, RingPool<Tag>[] pools, string after)
+    {
+        string a = "", b = "";
+        Moves.On(fleet.A, () => a = string.Join(",", IdleOf(pools[0])));
+        Moves.On(fleet.B, () => b = string.Join(",", IdleOf(pools[1])));
+        Assert.True(a == "a" && b == "b", $"after {after}, A's pool holds [{a}] and B's [{b}], not [a] and [b]");
+    }
+
     private static Queue<TaskCompletionSource<T>> WaitersOf<T>(RingPool<T> pool) where T : class => PoolOf<T>.Waiters(pool);
+
+    private static Stack<T> IdleOf<T>(RingPool<T> pool) where T : class => PoolOf<T>.Idle(pool);
 
     private static class PoolOf<T> where T : class
     {
         [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_waiters")]
         public static extern ref Queue<TaskCompletionSource<T>> Waiters(RingPool<T> pool);
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_idle")]
+        public static extern ref Stack<T> Idle(RingPool<T> pool);
     }
 
     private static string AssetsDir()
@@ -139,8 +226,9 @@ internal static class MoveClientTests
         return client;
     }
 
-    // Per message: the reactor it was read on, and the one the rent resumed on, or that the rent was refused.
-    private static async Task RentAndTell(TcpConnection conn, RingPool<object> pool)
+    // Per message: the reactor it was read on, then the item rented and the reactor the rent resumed on, or that the rent
+    // was refused.
+    private static async Task RentAndTell(TcpConnection conn)
     {
         try
         {
@@ -149,11 +237,11 @@ internal static class MoveClientTests
                 string line = $"read on {Reactor.Current!.ShardIndex}, ";
                 try
                 {
-                    object item = await pool.RentAsync();
-                    line += $"rented on {Reactor.Current?.ShardIndex.ToString() ?? "-"}";
-                    pool.Return(item);
+                    Tag item = await RingPool<Tag>.RentAsync();
+                    line += $"rented {item} on {Reactor.Current?.ShardIndex.ToString() ?? "-"}";
+                    RingPool<Tag>.Return(item);
                 }
-                catch (InvalidOperationException e) when (e.Message.Contains("rented on another reactor than its own"))
+                catch (InvalidOperationException e) when (e.Message.Contains("a rent takes the pool of the reactor it runs on"))
                 {
                     line += $"refused: {e.GetType().Name}";
                 }
@@ -165,5 +253,11 @@ internal static class MoveClientTests
         {
             conn.DecRef();
         }
+    }
+
+    // A pooled item that says which one it is.
+    private sealed class Tag(string name)
+    {
+        public override string ToString() => name;
     }
 }
