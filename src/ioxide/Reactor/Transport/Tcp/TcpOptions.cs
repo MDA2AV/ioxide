@@ -76,7 +76,8 @@ public sealed record TcpOptions
     public int RecvQueueEntries { get; init; } = 64;
 
     /// <summary>
-    /// Close a connection whose read has waited this long for the peer. 0 disables.
+    /// Close a connection whose read has waited this long for the peer. 0 disables. To end one sooner, as this does,
+    /// <see cref="TcpConnection.Abort()"/>.
     ///
     /// What it defends: a peer that connects and goes quiet holds an fd, a pooled
     /// <see cref="TcpConnection"/> with its native write slab, and a recv queue - and in
@@ -98,7 +99,8 @@ public sealed record TcpOptions
 
     /// <summary>
     /// Close a connection whose flush has been in flight for this long, or whose peer has left sent data
-    /// unacknowledged, or its window shut, for this long. 0 disables both.
+    /// unacknowledged, or its window shut, for this long. 0 disables both. To end one sooner, as this does,
+    /// <see cref="TcpConnection.Abort()"/>.
     ///
     /// What it defends: a peer that stops reading. Its window shuts, the socket send buffer fills,
     /// and the SEND never completes - so <c>FlushAsync</c> parks forever, holding the connection,

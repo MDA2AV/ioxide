@@ -607,7 +607,7 @@ internal static class MoveHttp2OverPipesTests
         foreach (bool moves in new[] { true, false })
         {
             string where = moves ? "while its connection is between two reactors" : "control: without a move, its reactor held";
-            runner.Test($"move pipe: a flush asked for from another thread, then cancelled, is told so once sent, and the next is not ({where})", () =>
+            runner.Test($"move pipe: a flush asked for from another thread, then cancelled, ends, and the cancel aborts the connection ({where})", () =>
                 PipeWriterInTransit(moves, complete: false));
             runner.Test($"move pipe: a flush asked for from another thread, then the writer completed, is told the writer is complete once sent ({where})", () =>
                 PipeWriterInTransit(moves, complete: true));
@@ -665,17 +665,43 @@ internal static class MoveHttp2OverPipesTests
         }
 
         Assert.True(first.Wait(5_000), "the flush never completed");
-        Assert.Equal("push", MoveFleet.Receive(client, 4));
         if (complete)
         {
+            Assert.Equal("push", MoveFleet.Receive(client, 4));
             Assert.True(first.Result.IsCompleted, "a flush pending when the writer was completed reported it open");
             return;
         }
-        Assert.True(first.Result.IsCanceled, "the cancelled flush was not reported cancelled");
-        Task<FlushResult> second = pipe!.Output.WriteAsync("more"u8.ToArray()).AsTask();
-        Assert.True(second.Wait(5_000), "the flush after the cancelled one never completed");
-        Assert.True(!second.Result.IsCanceled, "the flush after the cancelled one was cancelled too");
-        Assert.Equal("more", MoveFleet.Receive(client, 4));
+
+        // The cancel aborts the connection. The reactor that takes the connection sends the flush and takes the abort in
+        // the same pass, so the client reads "push" before the end, or the abort's shutdown fails the send first and it
+        // reads nothing.
+        string got = ReadToEnd(client);
+        Assert.True(got is "" or "push", $"the client read '{got}' before the connection ended");
+
+        // Its handler's read saw the end, and the connection was let go: the writer is past its life now.
+        Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(fleet.A) + Moves.LiveOn(fleet.B) == 0, 5_000),
+            $"the connection was never let go: {Moves.Describe(conn)}");
+    }
+
+    // Everything the client reads until the connection ends, which it must within 5 s.
+    private static string ReadToEnd(System.Net.Sockets.Socket client)
+    {
+        client.ReceiveTimeout = 5_000;
+        var got = new MemoryStream();
+        var buffer = new byte[64];
+        try
+        {
+            int n;
+            while ((n = client.Receive(buffer)) > 0)
+            {
+                got.Write(buffer, 0, n);
+            }
+        }
+        catch (System.Net.Sockets.SocketException e) when (e.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionReset)
+        {
+            // ended by a reset
+        }
+        return Encoding.ASCII.GetString(got.ToArray());
     }
 
     // ---- a raw h2c client, for frames HttpClient would batch ------------------------------------------------------------

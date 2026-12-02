@@ -135,8 +135,8 @@ internal static class RecvBufferReclaimTests
             // The awaiter stays armed, the next recv CQE resumes it, and the reader ingests buffers
             // AFTER it was completed - with nobody registered to reclaim them, which is the original
             // leak reintroduced by the fix for it. TlsConnectionDualPipe.DisposeAsync produces this
-            // shape on the kTLS RX column, and so does any read-timeout handler, since
-            // CancelPendingRead only sets a flag and never wakes a parked read.
+            // shape on the kTLS RX column, and so does any handler that completes its reader without
+            // waiting for the read it left parked.
             int port = TestServer.StartConfigured(async (_, conn) =>
             {
                 var reader = new TcpConnectionPipeReader(conn);

@@ -22,6 +22,7 @@ namespace ioxide.tls;
 public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRecvListener
 {
     private readonly TcpConnection _conn;
+    private readonly int _generation;   // the connection's life this reader is for: a cancel ends that one only
     private readonly TlsSession _session;
     private readonly Pipe _plain;
 
@@ -29,11 +30,11 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
     private bool _recvArmed;       // a connection read is parked with OnRecvReady behind it
     private bool _ended;           // the buffer is complete: close_notify, a closed connection or a fault
     private bool _completed;       // the caller is done with this reader
-    private bool _cancelRequested; // CancelPendingRead: the next read returns canceled
 
     public TlsDecryptingPipeReader(TcpConnection connection, TlsSession session)
     {
         _conn = connection ?? throw new ArgumentNullException(nameof(connection));
+        _generation = connection.Generation;
         _session = session ?? throw new ArgumentNullException(nameof(session));
 
         // A buffer, not a channel: no pause threshold, because nothing is decrypted beyond what a
@@ -60,15 +61,10 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
     }
 
     // The token is ignored, as on TcpConnectionPipeReader: it would wake the caller on the token's
-    // thread, where disposing frees the session under a decrypt still running on the reactor.
+    // thread, where disposing frees the session under a decrypt still running on the reactor. To end
+    // a wait, abort the connection.
     public override ValueTask<ReadResult> ReadAsync(CancellationToken cancellationToken = default)
     {
-        if (_cancelRequested)
-        {
-            _cancelRequested = false;
-            _plain.Reader.CancelPendingRead();   // nothing is waiting, so the read below returns canceled
-        }
-
         // On any thread: the Pipe takes its reader beside the reactor's writer.
         ValueTask<ReadResult> read = _plain.Reader.ReadAsync();
 
@@ -112,9 +108,8 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
     public override void AdvanceTo(SequencePosition consumed, SequencePosition examined)
         => _plain.Reader.AdvanceTo(consumed, examined);
 
-    // Cancels the next read, never one already waiting, as on TcpConnectionPipeReader - so only the
-    // reactor ever wakes the caller.
-    public override void CancelPendingRead() => _cancelRequested = true;
+    // Aborts the connection (TcpConnection.Abort), as TcpConnectionPipeReader's does.
+    public override void CancelPendingRead() => _conn.Abort(_generation);
 
     public override void Complete(Exception? exception = null)
     {

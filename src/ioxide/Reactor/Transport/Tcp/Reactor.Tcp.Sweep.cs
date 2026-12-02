@@ -193,4 +193,20 @@ public sealed unsafe partial class Reactor
         shutdown(conn.ClientFd, SHUT_RDWR);
         conn.MarkClosed();
     }
+
+    /// <summary>
+    /// <see cref="TcpConnection.Abort()"/> on the reactor serving the connection: it ends as one whose time is up does.
+    /// A connection in another life, or not this reactor's, is left alone.
+    /// </summary>
+    internal void TcpAbort(TcpConnection conn, int generation)
+    {
+        int slot = conn.Slot;
+        if (conn.Generation != generation || (uint)slot >= (uint)_slots.Length || _slots[slot] != conn || conn.SweepClosed)
+        {
+            return;
+        }
+
+        TcpSweepClose(conn);
+        CloseCondemnedStarved();   // a recv parked on -ENOBUFS has no completion for the shutdown to end
+    }
 }

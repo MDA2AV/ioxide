@@ -35,8 +35,6 @@ public sealed class TlsProloguePipeReader : PipeReader
     private int _length;
     private int _consumed;
     private bool _needMore;         // the caller examined the whole carry without consuming it all
-    private bool _cancelRequested;  // CancelPendingRead arrived while the carry was live
-    private bool _awaitingInner;    // a carry-mode read is parked on the inner reader right now
     private bool _drained;      // the carry is gone; pure delegation from here
     private bool _completed;
     private bool _innerCompleted;   // an inner read reported the peer gone; the carry paths report it too
@@ -66,14 +64,6 @@ public sealed class TlsProloguePipeReader : PipeReader
 
     private async ValueTask<ReadResult> ReadCarryAsync(CancellationToken cancellationToken)
     {
-        // A cancel that arrived while the carry was live is served here, not latched into the
-        // inner reader to pop out as a surprise after the carry drains.
-        if (_cancelRequested)
-        {
-            _cancelRequested = false;
-            return new ReadResult(Sequence(), isCanceled: true, isCompleted: _innerCompleted);
-        }
-
         // Unconsumed carry first - unless the caller already examined it all without consuming,
         // which per the PipeReader contract means it needs MORE bytes to make progress. Handing the
         // identical buffer back would spin that caller hot forever.
@@ -82,16 +72,7 @@ public sealed class TlsProloguePipeReader : PipeReader
             return new ReadResult(Sequence(), isCanceled: false, isCompleted: _innerCompleted);
         }
 
-        ReadResult next;
-        _awaitingInner = true;
-        try
-        {
-            next = await _inner.ReadAsync(cancellationToken);
-        }
-        finally
-        {
-            _awaitingInner = false;
-        }
+        ReadResult next = await _inner.ReadAsync(cancellationToken);
 
         _needMore = false;
         _innerCompleted |= next.IsCompleted;
@@ -106,13 +87,6 @@ public sealed class TlsProloguePipeReader : PipeReader
         if (_drained)
         {
             return _inner.TryRead(out result);
-        }
-
-        if (_cancelRequested)
-        {
-            _cancelRequested = false;
-            result = new ReadResult(Sequence(), isCanceled: true, isCompleted: _innerCompleted);
-            return true;
         }
 
         if (_consumed < _length && !_needMore)
@@ -166,20 +140,8 @@ public sealed class TlsProloguePipeReader : PipeReader
         Release();
     }
 
-    public override void CancelPendingRead()
-    {
-        // While the carry is live the next read is served here, synchronously - a cancel latched
-        // into the inner reader would not be observed until the carry drains, then surface as a
-        // wake-up nobody asked for. Only a read actually parked on the inner reader (or pure
-        // pass-through) forwards.
-        if (_drained || _awaitingInner)
-        {
-            _inner.CancelPendingRead();
-            return;
-        }
-
-        _cancelRequested = true;
-    }
+    // The reader this wraps takes it: TcpConnectionPipeReader's aborts the connection.
+    public override void CancelPendingRead() => _inner.CancelPendingRead();
 
     public override void Complete(Exception? exception = null)
     {
@@ -237,15 +199,6 @@ public sealed class TlsProloguePipeReader : PipeReader
 
     private void Release()
     {
-        // A cancel that arrived while the carry was live has not been served yet, and from here on
-        // reads go straight to the inner reader - so it has to travel with us. Dropping it left the
-        // caller waiting on a read it had already asked to cancel.
-        if (_cancelRequested)
-        {
-            _cancelRequested = false;
-            _inner.CancelPendingRead();
-        }
-
         if (_carry.Length > 0)
         {
             ArrayPool<byte>.Shared.Return(_carry);
