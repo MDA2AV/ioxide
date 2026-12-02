@@ -206,6 +206,13 @@ public sealed unsafe partial class Reactor
             return;
         }
 
+        // What was flushed before the abort goes out ahead of its FIN: a flush asked for from another thread can still be
+        // in the flush queue, and a send waits in the ring until the pass submits it.
+        DrainFlushQ();
+        while (_ring.SubmitAndWait(0) > 0)
+        {
+        }
+
         TcpSweepClose(conn);
         CloseCondemnedStarved();   // a recv parked on -ENOBUFS has no completion for the shutdown to end
     }

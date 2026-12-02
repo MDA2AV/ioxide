@@ -51,6 +51,76 @@ internal static class ConnectionAbortTests
                 ReadOfAMovedConnection(byCancel));
         }
 
+        // A flush asked for just before the abort goes out ahead of its end. On the reactor its send is still in the ring when
+        // the abort runs; from another thread, to a reactor busy until both are queued, it is still in the flush queue.
+        runner.Test("abort: a write flushed on the reactor, then CancelPendingRead before the send went out: the client gets it before the end", () =>
+        {
+            using var fleet = new MoveFleet(1, async conn =>
+            {
+                var pipe = new TcpConnectionDualPipe(conn);
+                try
+                {
+                    ReadResult go = await pipe.Input.ReadAsync();   // resumes on the reactor
+                    pipe.Input.AdvanceTo(go.Buffer.End);
+                    pipe.Output.Write("bye"u8);
+                    ValueTask<FlushResult> flush = pipe.Output.FlushAsync();   // its send waits in the ring for the pass
+                    pipe.Input.CancelPendingRead();
+                    ReadResult end = await pipe.Input.ReadAsync();
+                    pipe.Input.AdvanceTo(end.Buffer.End);
+                    await flush;
+                }
+                finally
+                {
+                    pipe.Input.Complete();
+                    conn.DecRef();
+                }
+            }, moves: false);
+
+            (Socket client, _) = fleet.Connect();
+            client.Send("go"u8);
+            Assert.Equal("bye", ReadToEnd(client));
+        });
+
+        runner.Test("abort: a write flushed from another thread, then CancelPendingRead, both queued while the reactor is busy: the client gets it before the end", () =>
+        {
+            var pipes = new ConcurrentDictionary<TcpConnection, TaskCompletionSource<TcpConnectionDualPipe>>();
+            using var fleet = new MoveFleet(1, async conn =>
+            {
+                var pipe = new TcpConnectionDualPipe(conn);
+                try
+                {
+                    ReadResult go = await pipe.Input.ReadAsync();
+                    pipe.Input.AdvanceTo(go.Buffer.End);
+                    OutcomeOf(pipes, conn).TrySetResult(pipe);
+                    ReadResult end = await pipe.Input.ReadAsync();   // until the abort
+                    pipe.Input.AdvanceTo(end.Buffer.End);
+                }
+                finally
+                {
+                    pipe.Input.Complete();
+                    conn.DecRef();
+                }
+            }, moves: false);
+
+            (Socket client, TcpConnection conn) = fleet.Connect();
+            client.Send("go"u8);
+            Task<TcpConnectionDualPipe> handed = OutcomeOf(pipes, conn).Task;
+            Assert.True(handed.Wait(5_000), "the handler never read the client's go");
+            Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn), 5_000), "the handler never got to wait");
+
+            TcpConnectionDualPipe pipe = handed.Result;
+            Task<FlushResult> flush;
+            using (Moves.Hold(fleet.A))   // the reactor takes the abort in the drain the hold is in, before the flush queue's next
+            {
+                pipe.Output.Write("bye"u8);
+                flush = pipe.Output.FlushAsync().AsTask();
+                pipe.Input.CancelPendingRead();
+            }
+
+            Assert.Equal("bye", ReadToEnd(client));
+            Assert.True(flush.Wait(5_000), "the flush never ended");
+        });
+
         runner.Test("abort: a reader and a writer kept past their connection's life abort nothing: their cancels leave the object's next life serving", () =>
         {
             var pipes = new ConcurrentQueue<(TcpConnection Conn, TcpConnectionDualPipe Pipe)>();
@@ -215,8 +285,8 @@ internal static class ConnectionAbortTests
         Assert.Equal("connection ended", Ending(client));
     }
 
-    private static TaskCompletionSource<string> OutcomeOf(ConcurrentDictionary<TcpConnection, TaskCompletionSource<string>> outcomes, TcpConnection conn)
-        => outcomes.GetOrAdd(conn, static _ => new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously));
+    private static TaskCompletionSource<T> OutcomeOf<T>(ConcurrentDictionary<TcpConnection, TaskCompletionSource<T>> outcomes, TcpConnection conn)
+        => outcomes.GetOrAdd(conn, static _ => new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously));
 
     // Echoes what the client sends until the connection ends.
     private static async Task Echo(TcpConnectionDualPipe pipe, TcpConnection conn)
@@ -250,6 +320,31 @@ internal static class ConnectionAbortTests
     {
         client.Send(Encoding.ASCII.GetBytes(message));
         return MoveFleet.Receive(client, message.Length);
+    }
+
+    // Everything the client reads until the connection ends, and "(still open)" if it doesn't within the wait.
+    private static string ReadToEnd(Socket client)
+    {
+        client.ReceiveTimeout = EndedWithinMs;
+        var got = new MemoryStream();
+        var buffer = new byte[64];
+        try
+        {
+            int n;
+            while ((n = client.Receive(buffer)) > 0)
+            {
+                got.Write(buffer, 0, n);
+            }
+        }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset)
+        {
+            // ended by a reset
+        }
+        catch (SocketException e) when (e.SocketErrorCode is SocketError.TimedOut or SocketError.WouldBlock)
+        {
+            return Encoding.ASCII.GetString(got.ToArray()) + " (still open)";
+        }
+        return Encoding.ASCII.GetString(got.ToArray());
     }
 
     // What the client sees of the connection: its end (the server's FIN, or a reset), or nothing within the wait.
