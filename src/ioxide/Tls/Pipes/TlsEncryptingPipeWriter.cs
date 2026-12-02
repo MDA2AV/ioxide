@@ -79,6 +79,10 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
         _staged += bytes;
     }
 
+    /// <summary>
+    /// Encrypts and sends what was written. <paramref name="cancellationToken"/> is ignored: to end a wait, abort the
+    /// connection (<see cref="CancelPendingFlush"/> or <see cref="TcpConnection.Abort()"/>).
+    /// </summary>
     public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfCompleted();
@@ -175,7 +179,10 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
         _core.SetResult(new FlushResult(isCanceled: false, _completed || _conn.IsClosed));
     }
 
-    // Aborts the connection (TcpConnection.Abort), as TcpConnectionPipeWriter's does. The token of FlushAsync is ignored.
+    /// <summary>
+    /// Aborts the connection (<see cref="TcpConnection.Abort()"/>): a flush waiting on it ends with the connection closed.
+    /// A writer kept past its connection's life aborts nothing.
+    /// </summary>
     public override void CancelPendingFlush() => _conn.Abort(_generation);
 
     public override void Complete(Exception? exception = null)

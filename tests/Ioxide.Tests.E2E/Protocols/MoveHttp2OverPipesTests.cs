@@ -701,6 +701,11 @@ internal static class MoveHttp2OverPipesTests
         {
             // ended by a reset
         }
+        catch (System.Net.Sockets.SocketException e)
+            when (e.SocketErrorCode is System.Net.Sockets.SocketError.TimedOut or System.Net.Sockets.SocketError.WouldBlock)
+        {
+            return Encoding.ASCII.GetString(got.ToArray()) + " (still open)";
+        }
         return Encoding.ASCII.GetString(got.ToArray());
     }
 

@@ -60,9 +60,12 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
         }
     }
 
-    // The token is ignored, as on TcpConnectionPipeReader: it would wake the caller on the token's
-    // thread, where disposing frees the session under a decrypt still running on the reactor. To end
-    // a wait, abort the connection.
+    /// <summary>
+    /// What has been decrypted, or a wait for more. <paramref name="cancellationToken"/> is ignored: to end a wait, abort
+    /// the connection (<see cref="CancelPendingRead"/> or <see cref="TcpConnection.Abort()"/>).
+    /// </summary>
+    // Honouring the token would wake the caller on the token's thread, where disposing frees the session under a decrypt
+    // still running on the reactor.
     public override ValueTask<ReadResult> ReadAsync(CancellationToken cancellationToken = default)
     {
         // On any thread: the Pipe takes its reader beside the reactor's writer.
@@ -108,7 +111,10 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
     public override void AdvanceTo(SequencePosition consumed, SequencePosition examined)
         => _plain.Reader.AdvanceTo(consumed, examined);
 
-    // Aborts the connection (TcpConnection.Abort), as TcpConnectionPipeReader's does.
+    /// <summary>
+    /// Aborts the connection (<see cref="TcpConnection.Abort()"/>): a read waiting on it ends with the connection closed.
+    /// A reader kept past its connection's life aborts nothing.
+    /// </summary>
     public override void CancelPendingRead() => _conn.Abort(_generation);
 
     public override void Complete(Exception? exception = null)

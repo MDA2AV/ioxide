@@ -2,8 +2,10 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using ioxide;
+using ioxide.utils;
 
 namespace Ioxide.Tests;
 
@@ -130,6 +132,13 @@ internal static class ConnectionAbortTests
             Assert.True(flush.Wait(5_000), "the flush never ended");
         });
 
+        foreach (bool ownRings in new[] { false, true })
+        {
+            string mode = ownRings ? "ring per connection" : "shared ring";
+            runner.Test($"abort: Abort of a connection whose recv is parked on -ENOBUFS ends its read, and the reactor lets it go in the same pass ({mode})", () =>
+                StarvedAbort(ownRings), skip: ownRings && !TestServer.KernelAtLeast(6, 12));
+        }
+
         runner.Test("abort: a reader and a writer kept past their connection's life abort nothing: their cancels leave the object's next life serving", () =>
         {
             var pipes = new ConcurrentQueue<(TcpConnection Conn, TcpConnectionDualPipe Pipe)>();
@@ -152,7 +161,7 @@ internal static class ConnectionAbortTests
 
             old.Input.CancelPendingRead();     // from the test's thread, for a life that has ended
             old.Output.CancelPendingFlush();
-            Thread.Sleep(200);                 // past the reactor's pass that takes the two aborts
+            Moves.On(fleet.A, () => { });      // behind the two aborts in the reactor's queue: they have run
 
             Assert.Equal("third", Exchange(second, "third"));
             Assert.True(!again.IsClosed, "the next life was closed");
@@ -168,7 +177,7 @@ internal static class ConnectionAbortTests
         var readers = new ConcurrentDictionary<TcpConnection, TcpConnectionPipeReader>();
         var outcomes = new ConcurrentDictionary<TcpConnection, TaskCompletionSource<string>>();
 
-        using var fleet = new MoveFleet(1, async conn =>
+        using var fleet = new MoveFleet(moves ? 2 : 1, async conn =>   // one reactor alone joins no fleet, so nothing can move
         {
             var reader = readers[conn] = new TcpConnectionPipeReader(conn);
             try
@@ -189,6 +198,7 @@ internal static class ConnectionAbortTests
         }, moves: moves);
 
         (Socket client, TcpConnection conn) = fleet.Connect();
+        Assert.True(moves == (conn.RingHost is not Reactor), $"the connection {(moves ? "can't" : "can")} move");
         Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn), 5_000), "the handler never got to wait");
         end(conn, readers[conn]);
 
@@ -207,7 +217,7 @@ internal static class ConnectionAbortTests
         var waiting = new ConcurrentDictionary<TcpConnection, TaskCompletionSource<string>>();
         var outcomes = new ConcurrentDictionary<TcpConnection, TaskCompletionSource<string>>();
 
-        using var fleet = new MoveFleet(1, async conn =>
+        using var fleet = new MoveFleet(moves ? 2 : 1, async conn =>
         {
             var writer = writers[conn] = new TcpConnectionPipeWriter(conn);
             try
@@ -232,6 +242,7 @@ internal static class ConnectionAbortTests
         }, MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, ZeroCopySend = zeroCopy }), moves: moves);
 
         (Socket _, TcpConnection conn) = fleet.Connect();
+        Assert.True(moves == (conn.RingHost is not Reactor), $"the connection {(moves ? "can't" : "can")} move");
         Task<string> flushing = OutcomeOf(waiting, conn).Task;
         Assert.True(flushing.Wait(10_000), "the handler never got to flush");
         if (flushing.Result.Length > 0)
@@ -292,6 +303,117 @@ internal static class ConnectionAbortTests
         Assert.True(outcome.Wait(EndedWithinMs), $"the read was still waiting {EndedWithinMs} ms after it was asked to end: {Moves.Describe(conn)}");
         Assert.Equal($"canceled False, completed True, on reactor {fleet.B.ShardIndex}", outcome.Result);
         Assert.Equal("connection ended", Ending(client));
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_recvStarved")]
+    private static extern ref List<ulong> StarvedLineOf(Reactor reactor);
+
+    /// <summary>
+    /// A connection whose recv is parked on -ENOBUFS has no completion for the abort's shutdown to end, so the reactor lets it
+    /// go itself. Every handler keeps what it receives. Shared ring: one client takes the reactor's four buffers, so the
+    /// other's recv finds none. Ring per connection: the client fills its own four, and its next recv finds none.
+    /// </summary>
+    private static void StarvedAbort(bool ownRings)
+    {
+        var heldBytes = new ConcurrentDictionary<TcpConnection, int>();
+        var outcomes = new ConcurrentDictionary<TcpConnection, TaskCompletionSource<string>>();
+        ServerConfig config = ownRings
+            ? new ServerConfig
+            {
+                Udp = null,
+                Incremental = new IncrementalOptions { MaxConnections = 8, RecvSlots = 4, RecvBufferSize = 1024 },
+                Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 64 },
+            }
+            : new ServerConfig
+            {
+                Udp = null,
+                RecvBufferSize = 1024,
+                RecvSlots = 4,
+                Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 64 },
+            };
+
+        using var fleet = new MoveFleet(1, async conn =>
+        {
+            var held = new List<SpscRecvRing.Item>();
+            try
+            {
+                while (true)
+                {
+                    RecvSnapshot snapshot = await conn.ReadAsync();
+                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                    {
+                        if (item.HasBuffer)
+                        {
+                            held.Add(item);
+                            heldBytes.AddOrUpdate(conn, item.Len, (_, had) => had + item.Len);
+                        }
+                    }
+                    if (snapshot.IsClosed)
+                    {
+                        OutcomeOf(outcomes, conn).TrySetResult("read ended: closed");
+                        return;
+                    }
+                }
+            }
+            finally
+            {
+                foreach (SpscRecvRing.Item item in held)
+                {
+                    conn.ReturnBuffer(in item);   // on its reactor, in its life
+                }
+                conn.DecRef();
+            }
+        }, config, moves: false);
+        Reactor reactor = fleet.A;
+
+        TcpConnection starved;
+        Socket starvedClient;
+        if (ownRings)
+        {
+            (starvedClient, starved) = fleet.Connect();
+            starvedClient.Send(new byte[4 * 1024]);
+            Assert.True(SpinWait.SpinUntil(() => heldBytes.GetValueOrDefault(starved) == 4 * 1024, 5_000), "its own ring was never filled");
+            starvedClient.Send("more"u8);
+        }
+        else
+        {
+            (Socket holderClient, TcpConnection holder) = fleet.Connect();
+            holderClient.Send(new byte[4 * 1024]);
+            Assert.True(SpinWait.SpinUntil(() => heldBytes.GetValueOrDefault(holder) == 4 * 1024, 5_000), "the ring was never emptied");
+            (starvedClient, starved) = fleet.Connect();
+            starvedClient.Send("ping"u8);
+        }
+
+        bool Parked()
+        {
+            bool parked = false;
+            Moves.On(reactor, () => parked = StarvedLineOf(reactor).Exists(e => (int)(uint)e == Moves.SlotOf(starved)));
+            return parked;
+        }
+        Assert.True(SpinWait.SpinUntil(Parked, 5_000), "its recv never parked on -ENOBUFS");
+        Assert.True(Moves.ReadParkedOf(starved), $"its handler isn't waiting in a read: {Moves.Describe(starved)}");
+        int live = Moves.LiveOn(reactor);
+
+        // The abort, from this thread, and a look right behind it in the same drain: no tick can come between them.
+        (bool InLine, bool InTable) after = default;
+        using var looked = new ManualResetEventSlim();
+        using (Moves.Hold(reactor))
+        {
+            starved.Abort();
+            reactor.ScheduleOnReactor(_ =>
+            {
+                after = (StarvedLineOf(reactor).Exists(e => (int)(uint)e == Moves.SlotOf(starved)), Moves.ConnectionsOf(reactor).Contains(starved));
+                looked.Set();
+            }, null);
+        }
+        Assert.True(looked.Wait(5_000), "the reactor never looked");
+
+        Task<string> outcome = OutcomeOf(outcomes, starved).Task;
+        Assert.True(outcome.Wait(EndedWithinMs), $"the read was still waiting {EndedWithinMs} ms after the abort: {Moves.Describe(starved)}");
+        Assert.Equal("read ended: closed", outcome.Result);
+        Assert.Equal("connection ended", Ending(starvedClient));
+        Assert.Equal((false, false), after);   // out of the line and the table in the pass that took the abort, not at a tick
+        MoveFleet.AwaitLive(reactor, live - 1);
     }
 
     private static TaskCompletionSource<T> OutcomeOf<T>(ConcurrentDictionary<TcpConnection, TaskCompletionSource<T>> outcomes, TcpConnection conn)

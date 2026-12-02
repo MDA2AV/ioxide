@@ -140,7 +140,10 @@ public sealed class TlsProloguePipeReader : PipeReader
         Release();
     }
 
-    // The reader this wraps takes it: TcpConnectionPipeReader's aborts the connection.
+    /// <summary>
+    /// Passes the cancel to the reader this wraps. Over a connection, that is <see cref="TcpConnectionPipeReader"/>, whose
+    /// cancel aborts the connection.
+    /// </summary>
     public override void CancelPendingRead() => _inner.CancelPendingRead();
 
     public override void Complete(Exception? exception = null)
