@@ -214,6 +214,10 @@ public sealed unsafe partial class Reactor
         }
 
         TcpSweepClose(conn);
+        if (conn.UseZc && conn.FlushSubmitted)
+        {
+            ResetPeer(conn.ClientFd);   // a zero-copy send's buffer stays the kernel's until the peer takes it: the reset frees it
+        }
         CloseCondemnedStarved();   // a recv parked on -ENOBUFS has no completion for the shutdown to end
     }
 }

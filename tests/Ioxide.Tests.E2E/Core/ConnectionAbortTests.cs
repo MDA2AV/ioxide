@@ -44,6 +44,15 @@ internal static class ConnectionAbortTests
                     FlushEndedBy(moves, static (_, writer) => writer.CancelPendingFlush())));
         }
 
+        // Under ZeroCopySend the kernel keeps a send's buffer until the peer takes it, so ending the flush takes a reset.
+        runner.Test("abort: Abort from another thread ends a zero-copy flush waiting on a client that stopped reading", () =>
+            Assert.Equal("flush ended: canceled False, completed True",
+                FlushEndedBy(moves: false, static (conn, _) => conn.Abort(), zeroCopy: true)));
+
+        runner.Test("abort: CancelPendingFlush from another thread ends a zero-copy flush waiting on a client that stopped reading", () =>
+            Assert.Equal("flush ended: canceled False, completed True",
+                FlushEndedBy(moves: false, static (_, writer) => writer.CancelPendingFlush(), zeroCopy: true)));
+
         foreach (bool byCancel in new[] { false, true })
         {
             string how = byCancel ? "CancelPendingRead" : "Abort";
@@ -192,7 +201,7 @@ internal static class ConnectionAbortTests
     /// A handler that sends <see cref="UnreadBytes"/> through a pipe writer to a client that reads none of it, so that its
     /// flush waits on the kernel's send, ended from the test's thread by <paramref name="end"/>: how the flush ended.
     /// </summary>
-    private static string FlushEndedBy(bool moves, Action<TcpConnection, TcpConnectionPipeWriter> end)
+    private static string FlushEndedBy(bool moves, Action<TcpConnection, TcpConnectionPipeWriter> end, bool zeroCopy = false)
     {
         var writers = new ConcurrentDictionary<TcpConnection, TcpConnectionPipeWriter>();
         var waiting = new ConcurrentDictionary<TcpConnection, TaskCompletionSource<string>>();
@@ -220,7 +229,7 @@ internal static class ConnectionAbortTests
                 writer.Complete();
                 conn.DecRef();
             }
-        }, MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 8 }), moves: moves);
+        }, MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, ZeroCopySend = zeroCopy }), moves: moves);
 
         (Socket _, TcpConnection conn) = fleet.Connect();
         Task<string> flushing = OutcomeOf(waiting, conn).Task;
