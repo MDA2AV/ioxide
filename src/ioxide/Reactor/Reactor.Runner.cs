@@ -17,6 +17,10 @@ public sealed unsafe partial class Reactor
     // Loop Mode
     private readonly bool _incremental;
 
+    // Whether its connections have rings of their own (ServerConfig.Incremental), for as long as it lives: a connection
+    // routes what it hands back by this, not by its own IncrementalMode, which its recycle clears (#714).
+    internal bool Incremental => _incremental;
+
     // Set by the first Run: a reactor runs once.
     private int _ran;
 

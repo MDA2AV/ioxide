@@ -64,6 +64,8 @@ public sealed partial class Nghttp3Connection
             readResult = Nghttp3.ih3_read_stream(_nghttp3Handle, item.StreamId, payloadPointer, (nuint)payload.Length, item.Fin ? 1 : 0);
         }
 
+        // A connection error, whatever the error, a malformed request's included: nghttp3 allows
+        // nothing after it but nghttp3_conn_del (its docs for nghttp3_conn_read_stream).
         if (readResult < 0)
         {
             Console.Error.WriteLine($"[ioxide.nghttp3] read_stream failed: {Nghttp3.StrError((int)readResult)}");

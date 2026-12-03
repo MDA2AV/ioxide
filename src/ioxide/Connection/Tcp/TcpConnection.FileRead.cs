@@ -54,8 +54,9 @@ public sealed unsafe partial class TcpConnection
     /// </exception>
     /// <exception cref="OutOfMemoryException">
     /// The buffer can't be made to hold <paramref name="len"/>: under Grow the slab would have to grow past
-    /// 1 GiB, or its new size can't be allocated; under Segmented a segment of at least
-    /// <paramref name="len"/> bytes, up to <see cref="int.MaxValue"/>, can't be allocated.
+    /// 1 GiB, or its new size can't be allocated; under Segmented the read would take what is staged for
+    /// the next flush past <see cref="int.MaxValue"/> bytes, the most one flush sends, or a segment of at
+    /// least <paramref name="len"/> bytes can't be allocated.
     /// </exception>
     public ValueTask<int> ReadFileAsync(int fileFd, int len, long fileOffset)
     {

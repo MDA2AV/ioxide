@@ -150,21 +150,13 @@ PANES = {
         "TLS is the default backend, BoringSSL both ways."),
 
     # ── transport ────────────────────────────────────────────────────────────────────────────
-    "tlsbcl": (
-        "Tls/SslStream", "TLS &middot; SslStream", "ioxide",
-        ["curl -k https://127.0.0.1:8443/"],
-        "The third TLS backend, and the portable one: the BCL's <code>SslStream</code> over "
-        "<code>TcpConnectionStream</code>. Fully managed, full-featured, and the slowest of the "
-        "three, because the bytes are copied through a <code>Stream</code> both ways. Reach for it "
-        "for <b>client certificates</b> - the ring-native path does not do mTLS - or anything else "
-        "BoringSSL-on-the-ring does not expose; for TLS 1.2 and resumption the default already has "
-        "you covered: <label for=\"tab-tlsossl\" class=\"ex-jump\">openssl &middot; raw</label>."),
     "big": (
         "Tcp/Big", "TCP &middot; large responses", "ioxide",
         ["curl -s http://127.0.0.1:8080/ | wc -c"],
         "The write path under a payload that does not fit the slab, and the knobs that shape it: "
         "<code>WriteSlabSize</code>, <code>WriteOverflow</code> (<code>Grow</code> reallocates, "
-        "<code>Segmented</code> chains slabs into one SENDMSG) and <code>ZeroCopySend</code>, which "
+        "<code>Segmented</code> chains slabs into vectored SENDMSG, up to 1,024 a call) and "
+        "<code>ZeroCopySend</code>, which "
         "only pays off once the response is large enough for the pinning to be worth it."),
     "hop": (
         "Tcp/Hop", "TCP &middot; leaving the reactor", "ioxide",
@@ -194,14 +186,6 @@ PANES = {
         "is byte-for-byte the h2c sample's. TLS is <b>BoringSSL both ways by default</b>; the "
         "<code>kernelTx</code>/<code>kernelRx</code> knobs at the top move either direction into "
         "the kernel, and cost the same <b>0.05&micro;s per request</b> either way."),
-    "h2bcl": (
-        "Http2/SslStream", "HTTP/2 &middot; over SslStream", "ioxide + ioxide.http2",
-        ["curl -k --http2 https://127.0.0.1:8443/"],
-        "HTTP/2 over the BCL's <code>SslStream</code>, and the point is the ten-line "
-        "<code>Stream</code>-to-<code>IDuplexPipe</code> adapter at the bottom. "
-        "<code>Nghttp2Connection</code> takes a pipe, so the same HTTP/2 code runs over the ring "
-        "directly, over ioxide's TLS, or over <code>SslStream</code> - the transport is a "
-        "constructor argument, not a branch inside the protocol."),
     "h3cs": (
         "Http3/ManagedBuffered", "HTTP/3 &middot; buffered", "ioxide + ioxide.ngtcp2 + ioxide.http3",
         ["curl --http3-only -k https://127.0.0.1:8443/"],
@@ -382,50 +366,6 @@ PANES = {
         "<label for=\"tab-h3csstream\" class=\"ex-jump\">h3 &middot; request + response "
         "streamed</label>. The server keeps its own connection window open, so a handler that "
         "stops reading stalls only its own stream's upload."),
-    "h2ng": (
-        "Http2/Nghttp2Buffered", "HTTP/2 &middot; nghttp2", "ioxide + ioxide.nghttp2",
-        ["curl --http2-prior-knowledge http://127.0.0.1:8080/"],
-        "The same h2c server on the <b>reference implementation</b>. Kept because being battle-tested "
-        "is a property no amount of benchmarking substitutes for: nghttp2 is continuously fuzzed, "
-        "patched by people whose job it is when the next HTTP/2 CVE lands, and has a decade of "
-        "interop against every other stack. "
-        "It streams both directions too now - see "
-        "<label for=\"tab-h2ngs\" class=\"ex-jump\">response streamed (nghttp2)</label> and "
-        "<label for=\"tab-h2ngreq\" class=\"ex-jump\">request streamed (nghttp2)</label>. "
-        "Measured as a client on this rig, the managed "
-        "stack runs <b>1.35&times;-1.39&times;</b> it. Take this one when you want the reference "
-        "implementation's coverage; take "
-        "<label for=\"tab-h2cs\" class=\"ex-jump\">buffered</label> for everything else."),
-    "h2ngs": (
-        "Http2/Nghttp2Response", "HTTP/2 &middot; nghttp2, response streamed", "ioxide + ioxide.nghttp2",
-        ["curl --http2-prior-knowledge http://127.0.0.1:8080/",
-         "curl --http2-prior-knowledge -N http://127.0.0.1:8080/feed   # never ends"],
-        "The same streamed response as "
-        "<label for=\"tab-h2sresp\" class=\"ex-jump\">the managed one</label>, and the sample code is "
-        "nearly identical - but what happens underneath is the opposite. nghttp2 owns the framing, so "
-        "it <b>PULLS</b>: it asks for body bytes when it is ready to emit DATA, and its read callback "
-        "<em>defers</em> whenever nothing is buffered rather than ending the stream. Every write "
-        "buffers a chunk natively and resumes the deferred stream. "
-        "So a flush here means <em>handed over</em>, not <em>on the wire</em> - nghttp2 decides frame "
-        "boundaries and timing - where the managed writer stages a DATA frame the moment you flush. "
-        "That difference is the whole reason this needed new native entry points "
-        "(<code>ih2_submit_response_stream</code>, <code>ih2_stream_write</code>, "
-        "<code>ih2_stream_close</code>) rather than being a C# change."),
-    "h2ngreq": (
-        "Http2/Nghttp2StreamedRequest", "HTTP/2 &middot; nghttp2, request streamed", "ioxide + ioxide.nghttp2",
-        ["head -c 50000000 /dev/zero | curl --http2-prior-knowledge --data-binary @- \\",
-         "  http://127.0.0.1:8080/upload"],
-        "The same streamed request body as "
-        "<label for=\"tab-h2sreq\" class=\"ex-jump\">the managed one</label>, and nearly the same "
-        "sample: a handler that takes an <code>Nghttp2BodyReader</code> is dispatched at the "
-        "HEADERS. What makes it hold is underneath. nghttp2 "
-        "credits DATA the moment it arrives unless told otherwise, which would put the bound back on "
-        "the whole body, so a streaming session runs with its automatic WINDOW_UPDATE off and the "
-        "reader hands credit back only as the handler <em>reads</em>. Every byte nghttp2 delivers is "
-        "then credited exactly once - read, left unread by a handler that returned, or on a stream "
-        "that was reset - because one that never is shrinks the connection window for every stream on "
-        "it. That took one native entry point (<code>ih2_consume</code>) and a flag on "
-        "<code>ih2_server_new</code>."),
     "h3": (
         "Http3/Nghttp3Request", "HTTP/3 &middot; request streamed (nghttp3)", "ioxide + ioxide.ngtcp2 + ioxide.nghttp3",
         ["curl --http3-only -k https://127.0.0.1:8443/"],

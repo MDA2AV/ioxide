@@ -7,7 +7,7 @@
 #   docker run --rm -p 8080:8080 -p 8443:8443/udp playground-h3
 #
 # SAMPLE is the directory path under Playground/ - any directory that carries a csproj:
-# Tcp/Raw, Tcp/Pipe, Tls/OpenSsl, Http2/Nghttp2, Http3/Nghttp3Request, Clients/Pg, Proxy/H1ToH1, ...
+# Tcp/Raw, Tcp/Pipe, Tls/OpenSsl, Http2/ManagedBuffered, Http3/Nghttp3Request, Clients/Pg, Proxy/H1ToH1, ...
 ARG SAMPLE=Tcp/Raw
 
 FROM mcr.microsoft.com/dotnet/sdk:11.0-preview AS build
@@ -33,7 +33,7 @@ RUN csproj="$(ls Playground/${SAMPLE}/*.csproj)" \
  && dotnet publish "$csproj" -c Release -o /app \
  && ln -s "/app/$(basename "$csproj" .csproj)" /app/playground
 
-# The native bundles (BoringSSL, ngtcp2, nghttp2, nghttp3) depend on nothing beyond libc; the runtime
+# The native bundles (BoringSSL, ngtcp2, nghttp3) depend on nothing beyond libc; the runtime
 # image's own OpenSSL is .NET's, for its crypto APIs.
 FROM mcr.microsoft.com/dotnet/runtime:11.0-preview
 WORKDIR /app

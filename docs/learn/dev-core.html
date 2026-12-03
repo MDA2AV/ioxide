@@ -441,42 +441,10 @@ internal void Clear()
       segments on a persistent chain, and <code>AdvanceTo</code> trims the consumed front and returns
       those buffers. It honors <code>examined</code> - when everything held has been examined, it
       waits for new bytes instead of returning the same data.</li>
-      <li><b>TcpConnectionPipeWriter</b> / <b>TcpConnectionStream</b> / <b>TcpConnectionDualPipe</b>
+      <li><b>TcpConnectionPipeWriter</b> / <b>TcpConnectionDualPipe</b>
       (<code>Connection/Tcp/</code>) - a <code>PipeWriter</code> over the write slab, parked on the
-      connection's flush the same way (<code>IFlushListener</code>), a <code>Stream</code> (so
-      <code>SslStream</code> and other BCL code can ride a connection - see
-      <a href="dev-tls.html">TLS internals</a>), and a duplex pipe pairing.</li>
+      connection's flush the same way (<code>IFlushListener</code>), and a duplex pipe pairing.</li>
     </ul>
-<p class="src"><b>TcpConnectionStream.cs</b> · the Stream write bridge - stage into the slab, then chain onto the connection's flush source (no async state machine, so an SslStream write still resumes inline)</p>
-<pre><code class="language-csharp">public override ValueTask WriteAsync(ReadOnlyMemory&lt;byte&gt; buffer, CancellationToken cancellationToken = default)
-{
-    Span&lt;byte&gt; destination = _conn.GetSpan(1);   // full slab when empty
-    if (buffer.Length &gt; destination.Length)
-    {
-        return WriteMultiAsync(buffer);          // record larger than the slab - rare
-    }
-
-    buffer.Span.CopyTo(destination);
-    _conn.Advance(buffer.Length);
-
-    ValueTask flush = _conn.FlushAsync();
-    if (flush.IsCompletedSuccessfully)
-    {
-        return ValueTask.CompletedTask;
-    }
-
-    _writeCore.Reset();                              // park: chain this Stream's own IVTS
-    _pendingFlush = flush.GetAwaiter();              // onto the connection's flush source
-    _pendingFlush.UnsafeOnCompleted(_onFlushDone);
-    return new ValueTask(this, _writeCore.Version);
-}</code></pre>
-<p>One subtlety: a <code>TcpConnectionStream</code> is <em>both</em> an
-<code>IValueTaskSource&lt;int&gt;</code> (read) and an <code>IValueTaskSource</code> (write) at once -
-the returned value task's static type (<code>ValueTask&lt;int&gt;</code> vs <code>ValueTask</code>)
-routes each <code>GetResult</code>/<code>OnCompleted</code> to the right backing core, so read and
-write each park with zero allocation and no async state machine. The one cost the <code>Stream</code>
-contract forces is a copy into the caller's buffer - the raw read API and the pipe adapter expose ring
-memory directly; <code>Stream</code> cannot.</p>
 
     <h2>Configuration &middot; <span class="dim">ServerConfig.cs, IoxideRuntime.cs</span></h2>
     <p><code>ServerConfig</code> is the record of tunables. At the root, the engine and its recv

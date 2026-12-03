@@ -9,8 +9,8 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// Pushes from elsewhere - the thread pool, a timer of the reactor a connection was accepted on - at connections that are
-/// moved all the time and whose handler only reads: every push is sent, whole and in order, through the connection, a
-/// pipe or a stream, with the slab, segments, growth or zero-copy sends.
+/// moved all the time and whose handler only reads: every push is sent, whole and in order, through the connection or a
+/// pipe, with the slab, segments, growth or zero-copy sends.
 /// </summary>
 internal static class MoveFlushStormTests
 {
@@ -20,7 +20,6 @@ internal static class MoveFlushStormTests
         {
             Register(runner, $"pool, FlushAsync, {mode}", config(), Via.Conn, skip);
             Register(runner, $"pool, pipe, {mode}", config(), Via.Pipe, skip);
-            Register(runner, $"pool, stream, {mode}", config(), Via.Stream, skip);
         }
         Register(runner, "pool, FlushAsync, segments", MoveFleet.Shared(new TcpOptions { WriteSlabSize = 1024, PoolMax = 64, WriteOverflow = WriteOverflowStrategy.Segmented }), Via.Conn, false, big: true);
         Register(runner, "pool, FlushAsync, grow", MoveFleet.Shared(new TcpOptions { WriteSlabSize = 1024, PoolMax = 64 }), Via.Conn, false, big: true);
@@ -28,14 +27,13 @@ internal static class MoveFlushStormTests
         RegisterTimers(runner);
     }
 
-    private enum Via { Conn, Pipe, Stream }
+    private enum Via { Conn, Pipe }
 
     private static void Register(Runner runner, string name, ServerConfig config, Via via, bool skip, bool big = false)
     {
         runner.Test($"move flush storm ({name})", () =>
         {
             var pipes = new ConcurrentDictionary<TcpConnection, TcpConnectionDualPipe>();
-            var streams = new ConcurrentDictionary<TcpConnection, TcpConnectionStream>();
             using var fleet = new MoveFleet(3, async conn =>
             {
                 try
@@ -50,12 +48,6 @@ internal static class MoveFlushStormTests
                             if (r.IsCompleted) return;
                         }
                     }
-                    if (via == Via.Stream)
-                    {
-                        var stream = streams[conn] = new TcpConnectionStream(conn);
-                        while (await stream.ReadAsync(new byte[16]) > 0) { }
-                        return;
-                    }
                     while ((await MoveFleet.ReadText(conn)).Length > 0) { }
                 }
                 finally
@@ -68,9 +60,8 @@ internal static class MoveFlushStormTests
             Assert.True(SpinWait.SpinUntil(() => all.All(pair => via switch
             {
                 Via.Pipe   => pipes.ContainsKey(pair.Conn),
-                Via.Stream => streams.ContainsKey(pair.Conn),
                 _          => true,
-            }), 5_000), "a handler never made its pipe or stream");
+            }), 5_000), "a handler never made its pipe");
             using var shuffle = new Moves.Shuffle(fleet.Reactors);
             int lost = 0, wrong = 0, threw = 0;
             long pushed = 0;
@@ -89,9 +80,6 @@ internal static class MoveFlushStormTests
                         {
                             case Via.Pipe:
                                 flush = Task.Run(async () => await pipes[pair.Conn].Output.WriteAsync(bytes));
-                                break;
-                            case Via.Stream:
-                                flush = Task.Run(async () => await streams[pair.Conn].WriteAsync(bytes));
                                 break;
                             default:
                                 flush = Task.Run(async () => { pair.Conn.Write(bytes); await pair.Conn.FlushAsync(); });
