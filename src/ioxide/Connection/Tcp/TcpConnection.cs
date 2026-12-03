@@ -33,8 +33,8 @@ public sealed unsafe partial class TcpConnection
     /// <remarks>
     /// The slot is claimed rather than read so the reclaim runs at most once. That alone does not
     /// make a double return impossible - the holder still walks its own chain on <c>Complete</c> -
-    /// what rules it out is the refcount protocol: recycle runs at refcount zero, so a conforming
-    /// handler has finished with the connection before this is reached.
+    /// what rules it out is the refcount protocol: recycle runs at refcount zero, which is only once
+    /// the handler's task has ended, so a conforming handler has finished with the connection.
     /// </remarks>
     internal void ReleaseHeldRecvBuffers()
         => Interlocked.Exchange(ref BufferHolder, null)?.ReleaseHeldBuffers();
@@ -136,7 +136,7 @@ public sealed unsafe partial class TcpConnection
     /// closed, and so does a flush waiting on a peer that stopped reading. What was flushed before goes out ahead of the
     /// end, except under <see cref="TcpOptions.ZeroCopySend"/>, where a send still out is reset with the connection: the
     /// kernel keeps its buffer until the peer takes it. The reactor does it on its next pass, after this returns. Call it
-    /// before the handler lets go of the connection: after that, the pooled object may be serving another client.
+    /// while the handler's task runs: once it has ended, the pooled object may be serving another client.
     /// </summary>
     public void Abort() => Abort(Generation);
 
@@ -150,22 +150,28 @@ public sealed unsafe partial class TcpConnection
         Reactor.Current?.TcpAbort(conn, generation);
     };
 
+    // A life starts here, with two owners: the reactor (released on EOF or error) and the handler (released by
+    // the reactor when the handler's task ends, ReleaseHandlerRef).
     internal void InitRefs() => Volatile.Write(ref _refs, 2);
 
     /// <summary>
-    /// The handler's release. A peer still connected gets a FIN; the read side stays open until
-    /// it closes, bounded by <see cref="TcpOptions.ReadTimeoutMs"/>.
+    /// Does nothing: the reactor releases the handler's ref itself when the handler's task ends, whether it
+    /// returned or threw.
     /// </summary>
+    [Obsolete("The reactor releases the connection when the handler's task ends, whether it returned or threw. Remove the call.")]
     public void DecRef()
     {
-        // Once per life: a handler that lets go and then throws would otherwise be let go again by the
-        // fault path, recycling the connection under the reactor's ref (#242).
-        if (Interlocked.Exchange(ref _handlerRefReleased, 1) != 0)
-        {
-            return;
-        }
+    }
 
-        // Before the decrement, while our ref keeps this life and its fd from being recycled, on any thread.
+    /// <summary>
+    /// The handler's release, made by the reactor once per connection when the handler's task ends
+    /// (<c>RunHandlerAsync</c>), on the connection's reactor thread. A peer still connected gets a FIN; the
+    /// read side stays open until it closes, bounded by <see cref="TcpOptions.ReadTimeoutMs"/>. The connection
+    /// can be recycled there and then, and pooled for the next one accepted.
+    /// </summary>
+    internal void ReleaseHandlerRef()
+    {
+        // Before the decrement, while our ref keeps this life and its fd from being recycled.
         if (Volatile.Read(ref _refs) == 2)
         {
             ShutdownWrite();
@@ -177,7 +183,8 @@ public sealed unsafe partial class TcpConnection
     internal void ReleaseReactorRef() => ReleaseRef();
 
     // The reactor tore the connection down, so the handler's release shuts nothing down. Called before
-    // MarkClosed: the handler it wakes lets go inline, while the reactor's ref is still held.
+    // MarkClosed: the handler it wakes may end inline and be released there, while the reactor's ref is
+    // still held.
     internal void SuppressWriteShutdown() => Volatile.Write(ref _writeShutdown, 1);
 
     private void ReleaseRef()
@@ -206,7 +213,7 @@ public sealed unsafe partial class TcpConnection
 
     /// <summary>
     /// Half-close, <c>shutdown(SHUT_WR)</c>: the peer gets a FIN once what has been flushed is out, and
-    /// the connection stays - its read side open, its descriptor still released by <see cref="DecRef"/>.
+    /// the connection stays - its read side open, its descriptor still released when the handler's task ends.
     /// For a protocol layer that is done sending (HTTP's <c>Connection: close</c>). Nothing may be
     /// written after it. A flush still in flight defers it to the tick after that flush is done; a
     /// connection the reactor already tore down gets none. Reactor thread only (#211).
@@ -269,23 +276,6 @@ public sealed unsafe partial class TcpConnection
         return true;
     }
 
-    // Set by the handler's release, whoever makes it - the handler or the fault path; reset per pool life (#94).
-    private int _handlerRefReleased;
-
-    /// <summary>
-    /// Release the handler's ref on behalf of a handler that faulted before its own DecRef, so the
-    /// fd/slab/gid aren't leaked (#94). Generation-guarded - a fault observed after this connection
-    /// was recycled must not touch its next life - and a no-op when the handler let go before it
-    /// threw, as a try/finally DecRef does.
-    /// </summary>
-    internal void ReleaseHandlerRefOnFault(int generationAtStart)
-    {
-        if (Volatile.Read(ref _generation) == generationAtStart)
-        {
-            DecRef();
-        }
-    }
-
     internal void Clear()
     {
         // Bump generation first so stale IVTS tokens resolve to Closed()/no-op.
@@ -336,7 +326,6 @@ public sealed unsafe partial class TcpConnection
 
         _recv.Reset();
         BufferHolder = null;
-        Volatile.Write(ref _handlerRefReleased, 0);
         IncrementalMode = false;
         SendOpFlags = 0x100;   // MSG_WAITALL; a kTLS connection re-sets this per handshake
         ListenerPort = 0;

@@ -126,7 +126,7 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
     /// <summary>
     /// Ends the buffer and releases a connection read the caller left parked, if any - against a
     /// peer that stays quiet nothing else ever would. With no read parked the connection is left as
-    /// it is: the handler letting go of it is what ends it.
+    /// it is: the handler's return is what ends it.
     /// </summary>
     public ValueTask DisposeAsync() => _conn.Reactor.OnReactorThread ? DisposeHere() : DisposeOnReactor();
 

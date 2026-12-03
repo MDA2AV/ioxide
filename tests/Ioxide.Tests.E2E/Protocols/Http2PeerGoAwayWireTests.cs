@@ -174,7 +174,6 @@ internal static class Http2PeerGoAwayWireTests
                     {
                         server.Ended.TrySetResult(server.Clock.ElapsedMilliseconds);
                     }
-                    conn.DecRef();
                 }
             }, config, tls ? reactor =>
             {

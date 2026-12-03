@@ -94,7 +94,6 @@ internal static class RecvBufferReclaimTests
                 }
 
                 // No reader.Complete() - the whole point.
-                conn.DecRef();
             }, SmallGroup()).Port;
 
             // Every connection must be served. Without reclaim this stops at about RecvSlots, once
@@ -123,7 +122,6 @@ internal static class RecvBufferReclaimTests
                 }
 
                 first.Complete();     // holds nothing - and must not evict 'second'
-                conn.DecRef();        // 'second' never completed: recycle has to reclaim from it
             }, SmallGroup()).Port;
 
             Assert.Equal(Connections, DriveConnections(port));
@@ -154,7 +152,6 @@ internal static class RecvBufferReclaimTests
                     await conn.FlushAsync();
                 }
 
-                conn.DecRef();
             }, SmallGroup()).Port;
 
             Assert.Equal(Connections, DriveConnections(port, delayMs: 30));
@@ -181,7 +178,6 @@ internal static class RecvBufferReclaimTests
                 finally
                 {
                     reader.Complete();
-                    conn.DecRef();
                 }
             }, SmallGroup()).Port;
 

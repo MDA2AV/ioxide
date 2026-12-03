@@ -104,7 +104,6 @@ internal static class TlsLetGoBufferTests
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     }
 
@@ -150,7 +149,6 @@ internal static class TlsLetGoBufferTests
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     }
 

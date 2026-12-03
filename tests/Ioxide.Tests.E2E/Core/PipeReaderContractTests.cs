@@ -69,7 +69,6 @@ internal static class PipeReaderContractTests
                 finally
                 {
                     reader.Complete();
-                    conn.DecRef();
                 }
             });
 
@@ -142,7 +141,6 @@ internal static class PipeReaderContractTests
                 finally
                 {
                     reader.Complete();
-                    conn.DecRef();
                 }
             });
 
@@ -226,7 +224,6 @@ internal static class PipeReaderContractTests
                 finally
                 {
                     reader.Complete();
-                    conn.DecRef();
                 }
             });
 
@@ -290,7 +287,6 @@ internal static class PipeReaderContractTests
                 finally
                 {
                     reader.Complete();
-                    conn.DecRef();
                 }
             });
 
@@ -363,7 +359,6 @@ internal static class PipeReaderContractTests
                 finally
                 {
                     reader.Complete();
-                    conn.DecRef();
                 }
             }, new ServerConfig
             {
@@ -431,7 +426,6 @@ internal static class PipeReaderContractTests
                 finally
                 {
                     reader.Complete();
-                    conn.DecRef();
                 }
             }, new ServerConfig
             {

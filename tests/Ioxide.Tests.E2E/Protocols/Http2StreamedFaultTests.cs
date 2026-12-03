@@ -40,29 +40,22 @@ internal static class Http2StreamedFaultTests
     private static int Start()
         => TestServer.Start(async (_, conn) =>
         {
-            try
+            await new Http2Connection(conn).RunAsync(async (request, writer) =>
             {
-                await new Http2Connection(conn).RunAsync(async (request, writer) =>
+                string path = System.Text.Encoding.ASCII.GetString(request.Path.Span);
+                if (path == "/fail-early")
                 {
-                    string path = System.Text.Encoding.ASCII.GetString(request.Path.Span);
-                    if (path == "/fail-early")
-                    {
-                        throw new InvalidOperationException("failed before the headers");
-                    }
-                    writer.WriteHeaders(new Http2Response { Status = 200 });
-                    writer.Write("partial"u8);
-                    await writer.FlushAsync();
-                    if (path == "/fail")
-                    {
-                        throw new InvalidOperationException("the body failed");
-                    }
-                    writer.Write(" whole"u8);
-                });
-            }
-            finally
-            {
-                conn.DecRef();
-            }
+                    throw new InvalidOperationException("failed before the headers");
+                }
+                writer.WriteHeaders(new Http2Response { Status = 200 });
+                writer.Write("partial"u8);
+                await writer.FlushAsync();
+                if (path == "/fail")
+                {
+                    throw new InvalidOperationException("the body failed");
+                }
+                writer.Write(" whole"u8);
+            });
         });
 
     // Cleartext HTTP/2 with prior knowledge, one connection for every request of a test.

@@ -214,19 +214,12 @@ internal static class OffReactorH2FixTests
         {
             calls.Reactor = reactor;
             calls.Host = conn.RingHost;
-            try
+            IDuplexPipe pipe = transport.Wrap(new TcpConnectionDualPipe(conn), reactor);
+            if (startOffReactor)
             {
-                IDuplexPipe pipe = transport.Wrap(new TcpConnectionDualPipe(conn), reactor);
-                if (startOffReactor)
-                {
-                    await LeaveReactor();
-                }
-                await serve(pipe, calls);
+                await LeaveReactor();
             }
-            finally
-            {
-                conn.DecRef();
-            }
+            await serve(pipe, calls);
         });
 
         return (port, calls, transport);

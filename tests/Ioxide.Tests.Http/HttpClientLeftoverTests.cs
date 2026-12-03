@@ -64,38 +64,31 @@ internal static class HttpClientLeftoverTests
     private static async Task OriginHandler(Reactor reactor, TcpConnection connection)
     {
         int number = 0;
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await connection.ReadAsync();
+            string path = Wire.ReadPath(connection, snapshot);
+            if (path == "/conn" && number == 0)
             {
-                RecvSnapshot snapshot = await connection.ReadAsync();
-                string path = Wire.ReadPath(connection, snapshot);
-                if (path == "/conn" && number == 0)
-                {
-                    number = Interlocked.Increment(ref _connections);
-                }
-
-                // One write each, so the extra bytes arrive in the same segment as the response and
-                // sit in the client's buffer behind it.
-                connection.Write(Encoding.ASCII.GetBytes(path switch
-                {
-                    "/stray" => Fixed("hi") + Fixed("STOLEN"),
-                    "/overlong" => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhiEXTRA",
-                    "/conn" => Fixed($"connection {number}"),
-                    "/next" => Fixed("next"),
-                    _ => Fixed("ok"),
-                }));
-                await connection.FlushAsync();
-
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
+                number = Interlocked.Increment(ref _connections);
             }
-        }
-        finally
-        {
-            connection.DecRef();
+
+            // One write each, so the extra bytes arrive in the same segment as the response and
+            // sit in the client's buffer behind it.
+            connection.Write(Encoding.ASCII.GetBytes(path switch
+            {
+                "/stray" => Fixed("hi") + Fixed("STOLEN"),
+                "/overlong" => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhiEXTRA",
+                "/conn" => Fixed($"connection {number}"),
+                "/next" => Fixed("next"),
+                _ => Fixed("ok"),
+            }));
+            await connection.FlushAsync();
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 }

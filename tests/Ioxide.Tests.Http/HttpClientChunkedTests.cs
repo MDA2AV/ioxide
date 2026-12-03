@@ -51,35 +51,28 @@ internal static class HttpClientChunkedTests
 
     private static async Task OriginHandler(Reactor reactor, TcpConnection connection)
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await connection.ReadAsync();
+            string chunks = Wire.ReadPath(connection, snapshot) switch
             {
-                RecvSnapshot snapshot = await connection.ReadAsync();
-                string chunks = Wire.ReadPath(connection, snapshot) switch
-                {
-                    "/negative" => "FFFFFFFF\r\nhello\r\n0\r\n\r\n",
-                    "/suffix" => "5zz\r\nhello\r\n0\r\n\r\n",
-                    "/prefix" => "0x5\r\nhello\r\n0\r\n\r\n",
-                    "/barelf" => "5\nhello\r\n0\r\n\r\n",
-                    "/overlong" => "3\r\nhello\r\n0\r\n\r\n",
-                    "/valid" => "0000a;name=value\r\nhello worl\r\n1 ;ext\r\nd\r\n0\r\nx-trailer: yes\r\n\r\n",
-                    _ => "5\r\nhello\r\n0\r\n\r\n",
-                };
+                "/negative" => "FFFFFFFF\r\nhello\r\n0\r\n\r\n",
+                "/suffix" => "5zz\r\nhello\r\n0\r\n\r\n",
+                "/prefix" => "0x5\r\nhello\r\n0\r\n\r\n",
+                "/barelf" => "5\nhello\r\n0\r\n\r\n",
+                "/overlong" => "3\r\nhello\r\n0\r\n\r\n",
+                "/valid" => "0000a;name=value\r\nhello worl\r\n1 ;ext\r\nd\r\n0\r\nx-trailer: yes\r\n\r\n",
+                _ => "5\r\nhello\r\n0\r\n\r\n",
+            };
 
-                connection.Write(Encoding.ASCII.GetBytes(
-                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + chunks));
-                await connection.FlushAsync();
+            connection.Write(Encoding.ASCII.GetBytes(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" + chunks));
+            await connection.FlushAsync();
 
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
+            if (snapshot.IsClosed)
+            {
+                return;
             }
-        }
-        finally
-        {
-            connection.DecRef();
         }
     }
 }

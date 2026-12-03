@@ -1656,7 +1656,7 @@ public sealed class TlsService
 
         private void End()
         {
-            // A handshake that ended mid-turn may have let go of the connection, and it may live again.
+            // A handshake that ended mid-turn may have ended its handler and freed the connection, and it may live again.
             if (conn.Generation == _generation)
             {
                 Ended = true;

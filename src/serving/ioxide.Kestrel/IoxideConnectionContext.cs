@@ -114,7 +114,7 @@ internal sealed class IoxideConnectionContext : ConnectionContext,
 
         _connectionClosedCts.Dispose();
 
-        // Release the reactor's Handle callback, which DecRefs the connection (-> recycle).
+        // Release the reactor's Handle callback: once it returns, the reactor releases the connection (-> recycle).
         _completion.TrySetResult();
     }
 }

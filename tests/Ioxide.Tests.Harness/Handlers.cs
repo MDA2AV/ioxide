@@ -74,24 +74,17 @@ public static class Handlers
     // core: echo "ok" - exercises accept, the buffer-ring recv, send, and the keep-alive read loop.
     public static async Task Raw(Reactor r, TcpConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
-            {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                Wire.ReadPath(conn, snapshot);
-                Wire.Write(conn, 200, "ok");
-                await conn.FlushAsync();
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            Wire.ReadPath(conn, snapshot);
+            Wire.Write(conn, 200, "ok");
+            await conn.FlushAsync();
 
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
+            if (snapshot.IsClosed)
+            {
+                return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
         }
     }
 
@@ -107,35 +100,28 @@ public static class Handlers
         StaticAssets assets = r.GetService<StaticAssets>();
         RingPool<AssetReader> readers = r.GetService<RingPool<AssetReader>>();
 
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            string path = Wire.ReadPath(conn, snapshot);
+
+            using (StaticAssets.Lease lease = assets.Acquire())
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                string path = Wire.ReadPath(conn, snapshot);
-
-                using (StaticAssets.Lease lease = assets.Acquire())
+                if (lease.TryGet(path, out AssetCache.Asset asset))
                 {
-                    if (lease.TryGet(path, out AssetCache.Asset asset))
-                    {
-                        await SendAssetAsync(conn, readers, asset.Fd, (int)asset.Length);
-                    }
-                    else
-                    {
-                        Wire.Write(conn, 404, "missing");
-                        await conn.FlushAsync();
-                    }
+                    await SendAssetAsync(conn, readers, asset.Fd, (int)asset.Length);
                 }
-
-                if (snapshot.IsClosed)
+                else
                 {
-                    return;
+                    Wire.Write(conn, 404, "missing");
+                    await conn.FlushAsync();
                 }
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 
@@ -171,39 +157,32 @@ public static class Handlers
     {
         StaticAssets assets = r.GetService<StaticAssets>();
 
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            string path = Wire.ReadPath(conn, snapshot);
+
+            using (StaticAssets.Lease lease = assets.Acquire())
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                string path = Wire.ReadPath(conn, snapshot);
-
-                using (StaticAssets.Lease lease = assets.Acquire())
+                if (lease.TryGet(path, out AssetCache.Asset asset))
                 {
-                    if (lease.TryGet(path, out AssetCache.Asset asset))
-                    {
-                        conn.Write(Encoding.ASCII.GetBytes(
-                            $"HTTP/1.1 200 X\r\nContent-Type: text/plain\r\nContent-Length: {asset.Length}\r\n\r\n"));
-                        int n = await conn.ReadFileAsync(asset.Fd, (int)asset.Length, fileOffset: 0);
-                        conn.AdvanceWrite(n);
-                        await conn.FlushAsync();
-                    }
-                    else
-                    {
-                        Wire.Write(conn, 404, "missing");
-                        await conn.FlushAsync();
-                    }
+                    conn.Write(Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 200 X\r\nContent-Type: text/plain\r\nContent-Length: {asset.Length}\r\n\r\n"));
+                    int n = await conn.ReadFileAsync(asset.Fd, (int)asset.Length, fileOffset: 0);
+                    conn.AdvanceWrite(n);
+                    await conn.FlushAsync();
                 }
-
-                if (snapshot.IsClosed)
+                else
                 {
-                    return;
+                    Wire.Write(conn, 404, "missing");
+                    await conn.FlushAsync();
                 }
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 
@@ -244,7 +223,6 @@ public static class Handlers
         finally
         {
             session?.Dispose();
-            connection.DecRef();
         }
     }
 
@@ -289,7 +267,6 @@ public static class Handlers
         finally
         {
             session?.Dispose();
-            connection.DecRef();
         }
     }
 
@@ -343,7 +320,6 @@ public static class Handlers
         finally
         {
             session?.Dispose();
-            connection.DecRef();
         }
     }
 
@@ -407,7 +383,6 @@ public static class Handlers
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     }
 

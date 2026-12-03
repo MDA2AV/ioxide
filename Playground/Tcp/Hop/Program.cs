@@ -62,30 +62,23 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =>
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            // Off to the thread pool and back: everything after the switch runs on the reactor.
+            await Task.Yield();
+            await new ReactorSwitch(r);
+
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                // Off to the thread pool and back: everything after the switch runs on the reactor.
-                await Task.Yield();
-                await new ReactorSwitch(r);
-
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                {
-                    if (item.HasBuffer) conn.ReturnBuffer(in item);
-                }
-
-                conn.Write(response);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
+                if (item.HasBuffer) conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            conn.Write(response);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 

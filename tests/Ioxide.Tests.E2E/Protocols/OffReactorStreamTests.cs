@@ -344,14 +344,7 @@ internal static class OffReactorStreamTests
         int port = TestServer.Start(async (reactor, conn) =>
         {
             calls.Reactor = reactor;
-            try
-            {
-                await serve(writes.Wrap(new TcpConnectionDualPipe(conn), reactor), calls);
-            }
-            finally
-            {
-                conn.DecRef();
-            }
+            await serve(writes.Wrap(new TcpConnectionDualPipe(conn), reactor), calls);
         });
 
         return (port, calls, writes);

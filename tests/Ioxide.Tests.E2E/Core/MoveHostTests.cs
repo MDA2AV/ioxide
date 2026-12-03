@@ -249,28 +249,21 @@ internal static class MoveHostTests
                 using var stopped = new ManualResetEventSlim();
                 using var fleet = new MoveFleet(2, async conn =>
                 {
-                    try
+                    IRingHost host = conn.RingHost;
+                    outcomes[conn] = Task.Run(async () =>
                     {
-                        IRingHost host = conn.RingHost;
-                        outcomes[conn] = Task.Run(async () =>
+                        stopped.Wait(10_000);
+                        try
                         {
-                            stopped.Wait(10_000);
-                            try
-                            {
-                                await new ReactorSwitch(host);
-                                return "landed";
-                            }
-                            catch (ObjectDisposedException)
-                            {
-                                return "stopped";
-                            }
-                        });
-                        await MoveFleet.ReadText(conn);
-                    }
-                    finally
-                    {
-                        conn.DecRef();
-                    }
+                            await new ReactorSwitch(host);
+                            return "landed";
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            return "stopped";
+                        }
+                    });
+                    await MoveFleet.ReadText(conn);
                 }, config(), moves: moves);
 
                 (_, TcpConnection conn) = fleet.Connect();
@@ -337,23 +330,16 @@ internal static class MoveHostTests
             var outcomes = new ConcurrentDictionary<TcpConnection, Task<string>>();
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                IRingHost host = conn.RingHost;
+                outcomes[conn] = Task.Run(async () =>
                 {
-                    IRingHost host = conn.RingHost;
-                    outcomes[conn] = Task.Run(async () =>
-                    {
-                        await new ReactorSwitch(host);
-                        int switched = Reactor.Current?.ShardIndex ?? -1;
-                        var posted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-                        host.ScheduleOnReactor(_ => posted.SetResult(Reactor.Current?.ShardIndex ?? -1), null);
-                        return $"{switched} {await posted.Task} {host.OnReactorThread}";
-                    });
-                    await MoveFleet.ReadText(conn);
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                    await new ReactorSwitch(host);
+                    int switched = Reactor.Current?.ShardIndex ?? -1;
+                    var posted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    host.ScheduleOnReactor(_ => posted.SetResult(Reactor.Current?.ShardIndex ?? -1), null);
+                    return $"{switched} {await posted.Task} {host.OnReactorThread}";
+                });
+                await MoveFleet.ReadText(conn);
             }, config(), moves: false);
 
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -424,10 +410,6 @@ internal static class MoveHostTests
                 catch (ObjectDisposedException)
                 {
                     // the fleet's stop, past the test
-                }
-                finally
-                {
-                    conn.DecRef();
                 }
             }, config());
 
@@ -546,30 +528,23 @@ internal static class MoveHostTests
         Task<string>? outcome = null;
         using var fleet = new MoveFleet(2, async conn =>
         {
-            try
+            if (await MoveFleet.ReadText(conn) != "go")
             {
-                if (await MoveFleet.ReadText(conn) != "go")
-                {
-                    return;
-                }
-                ValueTask<RecvSnapshot> read = conn.ReadAsync();   // the connection can move while this waits
-                IRingHost host = conn.RingHost;
-                outcome = Task.Run(async () =>
-                {
-                    moved.Wait(10_000);
-                    return await body(host);
-                });
-                RecvSnapshot snapshot = await read;
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                {
-                    conn.ReturnBuffer(in item);
-                }
-                await MoveFleet.ReadText(conn);
+                return;
             }
-            finally
+            ValueTask<RecvSnapshot> read = conn.ReadAsync();   // the connection can move while this waits
+            IRingHost host = conn.RingHost;
+            outcome = Task.Run(async () =>
             {
-                conn.DecRef();
+                moved.Wait(10_000);
+                return await body(host);
+            });
+            RecvSnapshot snapshot = await read;
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+            {
+                conn.ReturnBuffer(in item);
             }
+            await MoveFleet.ReadText(conn);
         }, config());
 
         (Socket client, TcpConnection conn) = fleet.Connect();

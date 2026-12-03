@@ -65,7 +65,6 @@ internal static class AdapterEndTests
                 {
                     await disposable.DisposeAsync();
                 }
-                conn.DecRef();
             }
         }, Config()).Port;
 

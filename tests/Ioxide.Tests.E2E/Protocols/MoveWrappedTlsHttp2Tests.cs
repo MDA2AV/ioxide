@@ -53,25 +53,18 @@ internal static class MoveWrappedTlsHttp2Tests
                 var services = new TlsService[4];
                 using var fleet = new MoveFleet(4, async conn =>
                 {
+                    ioxide.tls.TlsSession session;
                     try
                     {
-                        ioxide.tls.TlsSession session;
-                        try
-                        {
-                            session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
-                        }
-                        catch (IOException)
-                        {
-                            return;
-                        }
-                        await using var tls = new TlsConnectionDualPipe(conn, session);
-                        var pipe = new Around(tls);
-                        await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
+                        session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
                     }
-                    finally
+                    catch (IOException)
                     {
-                        conn.DecRef();
+                        return;
                     }
+                    await using var tls = new TlsConnectionDualPipe(conn, session);
+                    var pipe = new Around(tls);
+                    await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
                 }, null, (i, reactor) => services[i] = TlsService.Start(reactor, new TlsOptions
                 {
                     CertificatePath = certificate, KeyPath = key, Alpn = ["h2"], KernelTx = kernelTx, KernelRx = kernelRx,

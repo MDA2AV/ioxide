@@ -86,21 +86,14 @@ internal static class Http2BufferedFaultTests
         {
             var timer = new RingTimer(reactor);
             bool counted = false;
-            try
-            {
-                var connection = new Http2Connection(conn);
-                await (synchronous
-                    ? connection.RunAsync(request => Answer(request.Path) is { } body
-                        ? new Http2Response { Status = 200, Body = body }
-                        : IsNull(request.Path) ? null! : throw new InvalidOperationException("the handler failed"))
-                    : connection.RunAsync(request => Answer(request.Path) is { } body
-                        ? Park(timer, server, body, b => new Http2Response { Status = 200, Body = b })
-                        : IsNull(request.Path) ? new ValueTask<Http2Response>((Http2Response)null!) : throw new InvalidOperationException("the handler failed")));
-            }
-            finally
-            {
-                conn.DecRef();
-            }
+            var connection = new Http2Connection(conn);
+            await (synchronous
+                ? connection.RunAsync(request => Answer(request.Path) is { } body
+                    ? new Http2Response { Status = 200, Body = body }
+                    : IsNull(request.Path) ? null! : throw new InvalidOperationException("the handler failed"))
+                : connection.RunAsync(request => Answer(request.Path) is { } body
+                    ? Park(timer, server, body, b => new Http2Response { Status = 200, Body = b })
+                    : IsNull(request.Path) ? new ValueTask<Http2Response>((Http2Response)null!) : throw new InvalidOperationException("the handler failed")));
 
             // null for "/boom" and "/null", noted first so a parked "/slow" knows it went through.
             byte[]? Answer(ReadOnlyMemory<byte> path)

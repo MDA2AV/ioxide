@@ -83,7 +83,6 @@ internal static class ConnectionAbortTests
                 finally
                 {
                     pipe.Input.Complete();
-                    conn.DecRef();
                 }
             }, moves: false);
 
@@ -109,7 +108,6 @@ internal static class ConnectionAbortTests
                 finally
                 {
                     pipe.Input.Complete();
-                    conn.DecRef();
                 }
             }, moves: false);
 
@@ -193,7 +191,6 @@ internal static class ConnectionAbortTests
             finally
             {
                 reader.Complete();
-                conn.DecRef();
             }
         }, moves: moves);
 
@@ -237,7 +234,6 @@ internal static class ConnectionAbortTests
             finally
             {
                 writer.Complete();
-                conn.DecRef();
             }
         }, MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, ZeroCopySend = zeroCopy }), moves: moves);
 
@@ -282,7 +278,6 @@ internal static class ConnectionAbortTests
             finally
             {
                 reader.Complete();
-                conn.DecRef();
             }
         });
 
@@ -361,7 +356,6 @@ internal static class ConnectionAbortTests
                 {
                     conn.ReturnBuffer(in item);   // on its reactor, in its life
                 }
-                conn.DecRef();
             }
         }, config, moves: false);
         Reactor reactor = fleet.A;
@@ -443,7 +437,6 @@ internal static class ConnectionAbortTests
         finally
         {
             pipe.Input.Complete();
-            conn.DecRef();
         }
     }
 

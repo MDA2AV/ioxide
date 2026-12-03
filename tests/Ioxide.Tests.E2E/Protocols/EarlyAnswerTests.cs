@@ -412,14 +412,7 @@ internal static class EarlyAnswerTests
     private static int StartH2(Func<Http2Connection, Task> serve)
         => TestServer.Start(async (_, conn) =>
         {
-            try
-            {
-                await serve(new Http2Connection(conn));
-            }
-            finally
-            {
-                conn.DecRef();
-            }
+            await serve(new Http2Connection(conn));
         });
 
     private static int StartH3(Func<Nghttp3Connection, Task> serve) => StartQuic(conn => serve(new Nghttp3Connection(conn)));

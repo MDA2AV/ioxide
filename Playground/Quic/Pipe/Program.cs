@@ -115,7 +115,6 @@ for (int id = 0; id < threads.Length; id++)
             // The handler owns a ref on the connection - without this it never reaches zero and the
             // connection is never torn down. Completing the reader hands back what it still holds.
             pipe.Input.Complete();
-            conn.DecRef();
         }
     };
 

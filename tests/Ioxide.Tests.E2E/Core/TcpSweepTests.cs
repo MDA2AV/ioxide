@@ -99,15 +99,13 @@ internal static class TcpSweepTests
                 {
                     if (await FirstByte(conn) == 0)
                     {
-                        conn.DecRef();
                         return;
                     }
 
                     StallSends(conn);
                     conn.Write(body);
                     ValueTask flush = conn.FlushAsync();
-                    conn.DecRef();   // on the reactor thread, with the flush still the kernel's
-                    letGo.TrySetResult(() => !flush.IsCompleted);
+                    letGo.TrySetResult(() => !flush.IsCompleted);   // and ends, on the reactor thread, with the flush still the kernel's
                 });
 
                 using TcpClient client = Connect(port);
@@ -135,7 +133,6 @@ internal static class TcpSweepTests
             {
                 if (await FirstByte(conn) == 0)
                 {
-                    conn.DecRef();
                     return;
                 }
 
@@ -148,9 +145,8 @@ internal static class TcpSweepTests
                     {
                         Interlocked.Increment(ref overBeforeLetGo);
                     }
-                    conn.DecRef();
                     allLetGo.Signal();
-                });
+                });   // and ends on the thread pool
             });
 
             var clients = new TcpClient?[Clients];
@@ -234,10 +230,6 @@ internal static class TcpSweepTests
                 {
                     heard.TrySetResult($"{e.GetType().Name}: {e.Message}");
                 }
-                finally
-                {
-                    conn.DecRef();
-                }
             });
 
             using TcpClient client = Connect(port);
@@ -267,7 +259,6 @@ internal static class TcpSweepTests
             {
                 if (await FirstByte(conn) == 0)
                 {
-                    conn.DecRef();
                     return;
                 }
 
@@ -278,8 +269,7 @@ internal static class TcpSweepTests
                 conn.Write(body);
                 ValueTask second = conn.FlushAsync();
                 bool outstanding = !second.IsCompleted;
-                conn.DecRef();
-                letGo.TrySetResult((reactor.OnReactorThread, outstanding));
+                letGo.TrySetResult((reactor.OnReactorThread, outstanding));   // and ends there
             });
 
             using TcpClient client = Connect(port);
@@ -303,36 +293,29 @@ internal static class TcpSweepTests
 
             int port = Start(Config(NoClocks), async (reactor, conn) =>
             {
-                try
+                if (await FirstByte(conn) == 0)
                 {
-                    if (await FirstByte(conn) == 0)
-                    {
-                        return;
-                    }
-
-                    reactor.ScheduleOnReactor(_ =>
-                    {
-                        // Off the reactor, which this blocks meanwhile: armed and queued, but not the kernel's.
-                        bool outstanding = false;
-                        var flusher = new Thread(() =>
-                        {
-                            conn.Write("x"u8);
-                            outstanding = !conn.FlushAsync().IsCompleted;
-                        });
-                        flusher.Start();
-                        flusher.Join();
-
-                        conn.ShutdownWrite();
-                        conn.MarkClosed();
-                        deferred.TrySetResult(outstanding);
-                    }, null);
-
-                    await release.Task;
+                    return;
                 }
-                finally
+
+                reactor.ScheduleOnReactor(_ =>
                 {
-                    conn.DecRef();
-                }
+                    // Off the reactor, which this blocks meanwhile: armed and queued, but not the kernel's.
+                    bool outstanding = false;
+                    var flusher = new Thread(() =>
+                    {
+                        conn.Write("x"u8);
+                        outstanding = !conn.FlushAsync().IsCompleted;
+                    });
+                    flusher.Start();
+                    flusher.Join();
+
+                    conn.ShutdownWrite();
+                    conn.MarkClosed();
+                    deferred.TrySetResult(outstanding);
+                }, null);
+
+                await release.Task;
             });
 
             using TcpClient client = Connect(port, receiveTimeoutMs: 2_000);
@@ -368,27 +351,19 @@ internal static class TcpSweepTests
                     StallSends(conn);
                     conn.Write(body);
                     ValueTask flush = conn.FlushAsync();
-                    conn.DecRef();
                     letGo.TrySetResult();
                     return;
                 }
 
-                try
+                if (first != 0)
                 {
-                    if (first != 0)
-                    {
-                        open.TrySetResult((SlotOf(conn), TagGenOf(conn)));
-                    }
-                    while (first != 0)
-                    {
-                        conn.Write("pong"u8);
-                        await conn.FlushAsync();
-                        first = await FirstByte(conn);
-                    }
+                    open.TrySetResult((SlotOf(conn), TagGenOf(conn)));
                 }
-                finally
+                while (first != 0)
                 {
-                    conn.DecRef();
+                    conn.Write("pong"u8);
+                    await conn.FlushAsync();
+                    first = await FirstByte(conn);
                 }
             }, Config(NoClocks));
 
@@ -425,7 +400,6 @@ internal static class TcpSweepTests
             {
                 if (await FirstByte(conn) == 0)
                 {
-                    conn.DecRef();
                     return;
                 }
 
@@ -433,7 +407,6 @@ internal static class TcpSweepTests
                 conn.Write(body);
                 ValueTask flush = conn.FlushAsync();
                 var socket = (conn.ClientFd, LinkOf(conn.ClientFd));
-                conn.DecRef();
                 letGo.TrySetResult(socket);
             });
 
@@ -459,23 +432,16 @@ internal static class TcpSweepTests
 
             int port = Start(Config(NoClocks with { SendTimeoutMs = 700 }), async (_, conn) =>
             {
-                try
+                if (await FirstByte(conn) == 0)
                 {
-                    if (await FirstByte(conn) == 0)
-                    {
-                        return;
-                    }
+                    return;
+                }
 
-                    StallSends(conn);
-                    conn.Write(new byte[8 * 1024 * 1024]);
-                    long start = Stopwatch.GetTimestamp();
-                    await conn.FlushAsync();
-                    flushed.TrySetResult((long)Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                StallSends(conn);
+                conn.Write(new byte[8 * 1024 * 1024]);
+                long start = Stopwatch.GetTimestamp();
+                await conn.FlushAsync();
+                flushed.TrySetResult((long)Stopwatch.GetElapsedTime(start).TotalMilliseconds);
             });
 
             using TcpClient client = Connect(port);
@@ -506,17 +472,10 @@ internal static class TcpSweepTests
         {
             (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async (_, conn) =>
             {
-                try
+                if (await FirstByte(conn) != 0)
                 {
-                    if (await FirstByte(conn) != 0)
-                    {
-                        conn.Write("pong"u8);
-                        await conn.FlushAsync();
-                    }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    conn.Write("pong"u8);
+                    await conn.FlushAsync();
                 }
             }, Config(NoClocks));
 
@@ -555,24 +514,17 @@ internal static class TcpSweepTests
 
                 (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async (_, conn) =>
                 {
-                    try
+                    byte first = await FirstByte(conn);
+                    if (first == (byte)'M')
                     {
-                        byte first = await FirstByte(conn);
-                        if (first == (byte)'M')
-                        {
-                            Volatile.Write(ref FlushInProgressOf(conn), 1);
-                            marked.TrySetResult(conn);
-                            await release.Task;
-                            Volatile.Write(ref FlushInProgressOf(conn), 0);
-                        }
-                        else if (first != 0)
-                        {
-                            await release.Task;   // an upload this handler is too busy to read
-                        }
+                        Volatile.Write(ref FlushInProgressOf(conn), 1);
+                        marked.TrySetResult(conn);
+                        await release.Task;
+                        Volatile.Write(ref FlushInProgressOf(conn), 0);
                     }
-                    finally
+                    else if (first != 0)
                     {
-                        conn.DecRef();
+                        await release.Task;   // an upload this handler is too busy to read
                     }
                 }, config);
 
@@ -608,27 +560,20 @@ internal static class TcpSweepTests
 
             (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
             {
-                try
+                int taken = 0;
+                while (taken < Slots * BufferSize)
                 {
-                    int taken = 0;
-                    while (taken < Slots * BufferSize)
+                    RecvSnapshot snapshot = await conn.ReadAsync();
+                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                     {
-                        RecvSnapshot snapshot = await conn.ReadAsync();
-                        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                        {
-                            taken += item.Len;
-                        }
-                        if (snapshot.IsClosed)
-                        {
-                            return;
-                        }
+                        taken += item.Len;
                     }
-                    await release.Task;
+                    if (snapshot.IsClosed)
+                    {
+                        return;
+                    }
                 }
-                finally
-                {
-                    conn.DecRef();
-                }
+                await release.Task;
             }, config);
 
             using TcpClient upload = Connect(port, "U");

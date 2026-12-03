@@ -75,21 +75,17 @@ for (int i = 0; i &lt; config.ReactorCount; i++)
     var reactor = new Reactor(i, config);
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        while (true)
         {
-            while (true)
-            {
-                var snapshot = await conn.ReadAsync();          // io_uring recv, resumes inline
-                while (conn.TryGetItem(snapshot, out var item)) // drain the received slices
-                    if (item.HasBuffer) conn.ReturnBuffer(in item);
+            var snapshot = await conn.ReadAsync();          // io_uring recv, resumes inline
+            while (conn.TryGetItem(snapshot, out var item)) // drain the received slices
+                if (item.HasBuffer) conn.ReturnBuffer(in item);
 
-                conn.Write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"u8);
-                await conn.FlushAsync();                        // io_uring send
+            conn.Write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"u8);
+            await conn.FlushAsync();                        // io_uring send
 
-                if (snapshot.IsClosed) return;
-            }
+            if (snapshot.IsClosed) return;                  // the reactor lets go of the connection
         }
-        finally { conn.DecRef(); }
     };
     threads[i] = new Thread(reactor.Run) { IsBackground = false };
     threads[i].Start();

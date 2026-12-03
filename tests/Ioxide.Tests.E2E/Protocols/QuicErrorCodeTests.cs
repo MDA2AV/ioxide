@@ -107,46 +107,39 @@ internal static class QuicErrorCodeTests
             quicFactory: engine.CreateFactory(),
             quicHandle: async (_, conn) =>
             {
-                try
+                bool acted = false;
+                while (true)
                 {
-                    bool acted = false;
-                    while (true)
+                    QuicRecvSnapshot snap = await conn.ReadAsync();
+
+                    long sid = -1;
+                    while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
                     {
-                        QuicRecvSnapshot snap = await conn.ReadAsync();
-
-                        long sid = -1;
-                        while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+                        if (item.Kind == QuicStreamEvent.Data && sid < 0)
                         {
-                            if (item.Kind == QuicStreamEvent.Data && sid < 0)
-                            {
-                                sid = item.StreamId;
-                            }
-                            conn.ReturnBuffer(in item);
+                            sid = item.StreamId;
                         }
-
-                        if (sid >= 0 && !acted)
-                        {
-                            acted = true;
-                            try
-                            {
-                                report.TrySetResult(act(conn, sid));
-                            }
-                            catch (Exception e)
-                            {
-                                report.TrySetResult($"the handler threw {e.GetType().Name}: {e.Message}");
-                            }
-                        }
-
-                        if (snap.IsClosed)
-                        {
-                            break;
-                        }
-                        conn.ResetRead();
+                        conn.ReturnBuffer(in item);
                     }
-                }
-                finally
-                {
-                    conn.DecRef();
+
+                    if (sid >= 0 && !acted)
+                    {
+                        acted = true;
+                        try
+                        {
+                            report.TrySetResult(act(conn, sid));
+                        }
+                        catch (Exception e)
+                        {
+                            report.TrySetResult($"the handler threw {e.GetType().Name}: {e.Message}");
+                        }
+                    }
+
+                    if (snap.IsClosed)
+                    {
+                        break;
+                    }
+                    conn.ResetRead();
                 }
             });
         return udpPort;

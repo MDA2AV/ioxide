@@ -114,25 +114,18 @@ internal static class OffReactorH2EarlyFlushTests
         var pipes = new ConcurrentQueue<ProbePipe>();
         int port = TestServer.Start(async (reactor, conn) =>
         {
-            try
-            {
-                var pipe = new ProbePipe(new TcpConnectionDualPipe(conn), conn, timing);
-                pipes.Enqueue(pipe);
+            var pipe = new ProbePipe(new TcpConnectionDualPipe(conn), conn, timing);
+            pipes.Enqueue(pipe);
 
-                // Off the reactor, as a connection handler that awaited something another thread completed is,
-                // and late enough that the client's preface and request are in the connection's receive queue.
-                await Task.Delay(300).ConfigureAwait(false);
+            // Off the reactor, as a connection handler that awaited something another thread completed is,
+            // and late enough that the client's preface and request are in the connection's receive queue.
+            await Task.Delay(300).ConfigureAwait(false);
 
-                await new Http2Connection(pipe, conn.RingHost).RunAsync(_ =>
-                {
-                    pipe.NoteDispatch();
-                    return Http2Response.Text("ok");
-                });
-            }
-            finally
+            await new Http2Connection(pipe, conn.RingHost).RunAsync(_ =>
             {
-                conn.DecRef();
-            }
+                pipe.NoteDispatch();
+                return Http2Response.Text("ok");
+            });
         });
 
         using var socket = new TcpClient();
@@ -150,33 +143,26 @@ internal static class OffReactorH2EarlyFlushTests
         MoveFleet? started = null;
         using var fleet = new MoveFleet(2, async conn =>
         {
-            try
+            var pipe = new ProbePipe(new TcpConnectionDualPipe(conn), conn, timing);
+            pipes.Enqueue(pipe);
+            if (onOtherReactor)
             {
-                var pipe = new ProbePipe(new TcpConnectionDualPipe(conn), conn, timing);
-                pipes.Enqueue(pipe);
-                if (onOtherReactor)
-                {
-                    SpinWait.SpinUntil(() => Volatile.Read(ref started) is not null, 5_000);
-                    Reactor other = Volatile.Read(ref started)!.Reactors.Single(r => !ReferenceEquals(r, conn.Reactor));
-                    await new ReactorSwitch(other);
-                    await new RingTimer(other).DelayAsync(300);   // the preface and the request are in by now
-                    Assert.True(other.OnReactorThread, "RunAsync is called on the other reactor");
-                }
-                else
-                {
-                    await Task.Delay(300).ConfigureAwait(false);
-                }
+                SpinWait.SpinUntil(() => Volatile.Read(ref started) is not null, 5_000);
+                Reactor other = Volatile.Read(ref started)!.Reactors.Single(r => !ReferenceEquals(r, conn.Reactor));
+                await new ReactorSwitch(other);
+                await new RingTimer(other).DelayAsync(300);   // the preface and the request are in by now
+                Assert.True(other.OnReactorThread, "RunAsync is called on the other reactor");
+            }
+            else
+            {
+                await Task.Delay(300).ConfigureAwait(false);
+            }
 
-                await new Http2Connection(pipe, conn.RingHost).RunAsync(_ =>
-                {
-                    pipe.NoteDispatch();
-                    return Http2Response.Text($"{Reactor.Current?.ShardIndex}");
-                });
-            }
-            finally
+            await new Http2Connection(pipe, conn.RingHost).RunAsync(_ =>
             {
-                conn.DecRef();
-            }
+                pipe.NoteDispatch();
+                return Http2Response.Text($"{Reactor.Current?.ShardIndex}");
+            });
         });
         Volatile.Write(ref started, fleet);
 
@@ -202,25 +188,18 @@ internal static class OffReactorH2EarlyFlushTests
         var pipes = new ConcurrentQueue<ProbePipe>();
         int port = TestServer.Start(async (reactor, conn) =>
         {
-            try
-            {
-                var pipe = new ProbePipe(new TcpConnectionDualPipe(conn), conn, FlushTiming.AfterAwait);
-                pipes.Enqueue(pipe);
-                await Task.Delay(300).ConfigureAwait(false);
+            var pipe = new ProbePipe(new TcpConnectionDualPipe(conn), conn, FlushTiming.AfterAwait);
+            pipes.Enqueue(pipe);
+            await Task.Delay(300).ConfigureAwait(false);
 
-                await new Http2Connection(pipe).RunAsync(async (_, writer) =>
-                {
-                    pipe.NoteDispatch();
-                    await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);   // on the thread pool
-                    writer.WriteHeaders(new Http2Response { Status = 200 });
-                    writer.Write("ok"u8);
-                    await writer.FlushAsync();
-                });
-            }
-            finally
+            await new Http2Connection(pipe).RunAsync(async (_, writer) =>
             {
-                conn.DecRef();
-            }
+                pipe.NoteDispatch();
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);   // on the thread pool
+                writer.WriteHeaders(new Http2Response { Status = 200 });
+                writer.Write("ok"u8);
+                await writer.FlushAsync();
+            });
         });
 
         for (int i = 0; i < connections; i++)

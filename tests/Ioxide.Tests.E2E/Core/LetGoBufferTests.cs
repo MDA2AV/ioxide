@@ -69,25 +69,18 @@ internal static class LetGoBufferTests
             const int Slots = 16;
             int port = TestServer.StartConfigured(async (_, conn) =>
             {
-                try
+                var reader = new TcpConnectionPipeReader(conn);
+                while (true)
                 {
-                    var reader = new TcpConnectionPipeReader(conn);
-                    while (true)
+                    ReadResult read = await reader.ReadAsync();
+                    if (read.Buffer.IsEmpty || read.Buffer.FirstSpan[0] != (byte)'P')
                     {
-                        ReadResult read = await reader.ReadAsync();
-                        if (read.Buffer.IsEmpty || read.Buffer.FirstSpan[0] != (byte)'P')
-                        {
-                            return;   // with what it read still in the reader, neither advanced nor completed
-                        }
-
-                        reader.AdvanceTo(read.Buffer.End);
-                        conn.Write("pong"u8);
-                        await conn.FlushAsync();
+                        return;   // with what it read still in the reader, neither advanced nor completed
                     }
-                }
-                finally
-                {
-                    conn.DecRef();
+
+                    reader.AdvanceTo(read.Buffer.End);
+                    conn.Write("pong"u8);
+                    await conn.FlushAsync();
                 }
             }, Config(new ServerConfig { RecvBufferSize = 4096, RecvSlots = Slots }, readTimeoutMs: 0)).Port;
 
@@ -398,79 +391,72 @@ internal static class LetGoBufferTests
     private static async Task Handle(TcpConnection conn, ConcurrentQueue<LetGo> letGo)
     {
         bool echoing = false;
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            int marker = -1;
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                int marker = -1;
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
+                    marker = item.AsSpan()[0];
+                    echoing |= marker == 'E';
+                    if (echoing)
                     {
-                        marker = item.AsSpan()[0];
-                        echoing |= marker == 'E';
-                        if (echoing)
-                        {
-                            conn.Write(item.AsSpan());
-                        }
-
-                        conn.ReturnBuffer(in item);
-                    }
-                }
-
-                if (echoing)
-                {
-                    await conn.FlushAsync();
-                    if (snapshot.IsClosed)
-                    {
-                        return;
+                        conn.Write(item.AsSpan());
                     }
 
-                    continue;
+                    conn.ReturnBuffer(in item);
                 }
+            }
 
-                switch (marker)
-                {
-                    case 'F':
-                        conn.Write(Big);
-                        _ = conn.FlushAsync();
-                        return;
-
-                    case 'G':
-                        conn.Write(Big);
-                        await conn.FlushAsync();
-                        return;
-
-                    case 'R':
-                        letGo.Enqueue(new LetGo(conn, conn.ClientFd, LinkOf(conn.ClientFd)));
-                        return;
-
-                    case 'W':
-                        _ = new TcpConnectionPipeReader(conn).ReadAsync();
-                        return;
-
-                    case 'B':
-                        conn.Write(Big);
-                        await conn.FlushAsync();
-                        break;
-
-                    case 'P':
-                        conn.Write("pong"u8);
-                        await conn.FlushAsync();
-                        break;
-                }
-
+            if (echoing)
+            {
+                await conn.FlushAsync();
                 if (snapshot.IsClosed)
                 {
                     return;
                 }
+
+                continue;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            switch (marker)
+            {
+                case 'F':
+                    conn.Write(Big);
+                    _ = conn.FlushAsync();
+                    return;
+
+                case 'G':
+                    conn.Write(Big);
+                    await conn.FlushAsync();
+                    return;
+
+                case 'R':
+                    letGo.Enqueue(new LetGo(conn, conn.ClientFd, LinkOf(conn.ClientFd)));
+                    return;
+
+                case 'W':
+                    _ = new TcpConnectionPipeReader(conn).ReadAsync();
+                    return;
+
+                case 'B':
+                    conn.Write(Big);
+                    await conn.FlushAsync();
+                    break;
+
+                case 'P':
+                    conn.Write("pong"u8);
+                    await conn.FlushAsync();
+                    break;
+            }
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 

@@ -73,62 +73,55 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =>
     {
-        try
+        // Both halves are opt-in and independent: the body reader turns the REQUEST direction on,
+        // the writer the RESPONSE direction.
+        await new Http2Connection(conn).RunAsync(async (request, body, writer) =>
         {
-            // Both halves are opt-in and independent: the body reader turns the REQUEST direction on,
-            // the writer the RESPONSE direction.
-            await new Http2Connection(conn).RunAsync(async (request, body, writer) =>
+            bool echo = request.Path.Span.SequenceEqual("/echo"u8);
+
+            // No content-length: on /feed the length will never be known, and on /echo it is
+            // not known yet. END_STREAM is what marks the end instead.
+            var response = new Http2Response { Status = 200 };
+            response.Headers.Add("content-type"u8.ToArray(), "text/plain"u8.ToArray());
+            writer.WriteHeaders(response);
+
+            if (echo)
             {
-                bool echo = request.Path.Span.SequenceEqual("/echo"u8);
-
-                // No content-length: on /feed the length will never be known, and on /echo it is
-                // not known yet. END_STREAM is what marks the end instead.
-                var response = new Http2Response { Status = 200 };
-                response.Headers.Add("content-type"u8.ToArray(), "text/plain"u8.ToArray());
-                writer.WriteHeaders(response);
-
-                if (echo)
-                {
-                    // Both directions at once. Nothing here holds more than one chunk: the read
-                    // credits the peer for what it hands back, and the flush waits for room on the
-                    // way out - so a fast uploader is paced by the slower of the two, not buffered.
-                    while (true)
-                    {
-                        ReadOnlyMemory<byte> incoming = await body.ReadAsync();
-                        if (incoming.IsEmpty)
-                        {
-                            break;
-                        }
-
-                        incoming.Span.CopyTo(writer.GetSpan(incoming.Length));
-                        writer.Advance(incoming.Length);
-                        // IsCompleted: the peer is gone. Nothing written from here reaches anyone, and every flush
-                        // returns at once - a loop that ignored it would never give this reactor back.
-                        if ((await writer.FlushAsync()).IsCompleted)
-                        {
-                            return;
-                        }
-                    }
-                    return;
-                }
-
-                // /feed: a response with no end at all. There is no final byte to wait for, which
-                // is the case a buffered API has no way to express.
+                // Both directions at once. Nothing here holds more than one chunk: the read
+                // credits the peer for what it hands back, and the flush waits for room on the
+                // way out - so a fast uploader is paced by the slower of the two, not buffered.
                 while (true)
                 {
-                    chunk.CopyTo(writer.GetSpan(chunk.Length));
-                    writer.Advance(chunk.Length);
+                    ReadOnlyMemory<byte> incoming = await body.ReadAsync();
+                    if (incoming.IsEmpty)
+                    {
+                        break;
+                    }
+
+                    incoming.Span.CopyTo(writer.GetSpan(incoming.Length));
+                    writer.Advance(incoming.Length);
+                    // IsCompleted: the peer is gone. Nothing written from here reaches anyone, and every flush
+                    // returns at once - a loop that ignored it would never give this reactor back.
                     if ((await writer.FlushAsync()).IsCompleted)
                     {
                         return;
                     }
                 }
-            });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+                return;
+            }
+
+            // /feed: a response with no end at all. There is no final byte to wait for, which
+            // is the case a buffered API has no way to express.
+            while (true)
+            {
+                chunk.CopyTo(writer.GetSpan(chunk.Length));
+                writer.Advance(chunk.Length);
+                if ((await writer.FlushAsync()).IsCompleted)
+                {
+                    return;
+                }
+            }
+        });
     };
 
     threads[i] = new Thread(reactor.Run) { Name = $"reactor-{i}" };

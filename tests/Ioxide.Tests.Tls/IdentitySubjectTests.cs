@@ -209,7 +209,6 @@ internal static class IdentitySubjectTests
         finally
         {
             session?.Dispose();
-            connection.DecRef();
         }
     }
 

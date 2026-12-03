@@ -135,20 +135,13 @@ internal static class StreamedPeerGoneTests
         => TestServer.Start(async (reactor, conn) =>
         {
             var serve = server.For(reactor);
-            try
-            {
-                await new Http2Connection(conn).RunAsync((request, writer) => serve(Path(request.Path),
-                    body =>
-                    {
-                        writer.Write(body.Span);
-                        return writer.FlushAsync();
-                    },
-                    status => writer.WriteHeaders(new Http2Response { Status = status })));
-            }
-            finally
-            {
-                conn.DecRef();
-            }
+            await new Http2Connection(conn).RunAsync((request, writer) => serve(Path(request.Path),
+                body =>
+                {
+                    writer.Write(body.Span);
+                    return writer.FlushAsync();
+                },
+                status => writer.WriteHeaders(new Http2Response { Status = status })));
         });
 
     private static int StartH3(bool native, QuicEngine engine, EndlessServer server)

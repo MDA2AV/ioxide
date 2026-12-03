@@ -35,22 +35,15 @@ internal static class TcpTimeoutTests
 
             int port = StartWith(readMs: 500, sendMs: 0, async (_, conn) =>
             {
-                try
+                if (!await IsThisTestsConnection(conn))
                 {
-                    if (!await IsThisTestsConnection(conn))
-                    {
-                        return;
-                    }
+                    return;
+                }
 
-                    // Parked here with a peer that has gone quiet. Only the sweep ends this - which
-                    // is the point: nothing else was ever going to.
-                    RecvSnapshot snapshot = await conn.ReadAsync();
-                    closed.TrySetResult(snapshot.IsClosed);
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                // Parked here with a peer that has gone quiet. Only the sweep ends this - which
+                // is the point: nothing else was ever going to.
+                RecvSnapshot snapshot = await conn.ReadAsync();
+                closed.TrySetResult(snapshot.IsClosed);
             });
 
             using var client = new TcpClient();
@@ -107,7 +100,6 @@ internal static class TcpTimeoutTests
             {
                 if (!await IsThisTestsConnection(conn))
                 {
-                    conn.DecRef();
                     return;
                 }
 
@@ -119,15 +111,8 @@ internal static class TcpTimeoutTests
                     return;
                 }
 
-                try
-                {
-                    RecvSnapshot snapshot = await conn.ReadAsync();
-                    quietClosed.TrySetResult(snapshot.IsClosed);
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                RecvSnapshot snapshot = await conn.ReadAsync();
+                quietClosed.TrySetResult(snapshot.IsClosed);
             });
 
             using var quiet = new TcpClient();
@@ -178,24 +163,17 @@ internal static class TcpTimeoutTests
             // A slow answer with nothing on the wire meanwhile: the server is not waiting on the peer.
             int port = StartWith(readMs: 500, sendMs: 0, async (_, conn) =>
             {
-                try
+                if (!await IsThisTestsConnection(conn))
                 {
-                    if (!await IsThisTestsConnection(conn))
-                    {
-                        return;
-                    }
-
-                    await Task.Delay(2_000);   // four read timeouts
-
-                    conn.Write("done"u8);
-                    await conn.FlushAsync();
-
-                    await conn.ReadAsync();    // park until the client hangs up
+                    return;
                 }
-                finally
-                {
-                    conn.DecRef();
-                }
+
+                await Task.Delay(2_000);   // four read timeouts
+
+                conn.Write("done"u8);
+                await conn.FlushAsync();
+
+                await conn.ReadAsync();    // park until the client hangs up
             });
 
             using var client = new TcpClient();
@@ -213,28 +191,21 @@ internal static class TcpTimeoutTests
             // sends restart the clock, so four read timeouts of pushing go through.
             int port = StartWith(readMs: 500, sendMs: 0, async (_, conn) =>
             {
-                try
+                if (!await IsThisTestsConnection(conn))
                 {
-                    if (!await IsThisTestsConnection(conn))
-                    {
-                        return;
-                    }
-
-                    ValueTask<RecvSnapshot> parked = conn.ReadAsync();
-
-                    for (int i = 0; i < 16; i++)   // 16 x 150 ms
-                    {
-                        await Task.Delay(150);
-                        conn.Write("tick"u8);
-                        await conn.FlushAsync();
-                    }
-
-                    await parked;   // until the client hangs up
+                    return;
                 }
-                finally
+
+                ValueTask<RecvSnapshot> parked = conn.ReadAsync();
+
+                for (int i = 0; i < 16; i++)   // 16 x 150 ms
                 {
-                    conn.DecRef();
+                    await Task.Delay(150);
+                    conn.Write("tick"u8);
+                    await conn.FlushAsync();
                 }
+
+                await parked;   // until the client hangs up
             });
 
             using var client = new TcpClient();
@@ -251,20 +222,13 @@ internal static class TcpTimeoutTests
             // Both clocks off, so only the handler letting go can produce the EOF.
             int port = StartWith(readMs: 0, sendMs: 0, async (_, conn) =>
             {
-                try
+                if (!await IsThisTestsConnection(conn))
                 {
-                    if (!await IsThisTestsConnection(conn))
-                    {
-                        return;
-                    }
+                    return;
+                }
 
-                    conn.Write("bye"u8);
-                    await conn.FlushAsync();
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                conn.Write("bye"u8);
+                await conn.FlushAsync();
             });
 
             using var client = new TcpClient();
@@ -281,14 +245,7 @@ internal static class TcpTimeoutTests
         {
             int port = StartWith(readMs: 500, sendMs: 0, async (_, conn) =>
             {
-                try
-                {
-                    await IsThisTestsConnection(conn);
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                await IsThisTestsConnection(conn);
             });
 
             using var client = new TcpClient();
@@ -324,20 +281,13 @@ internal static class TcpTimeoutTests
 
             int port = StartWith(readMs: 500, sendMs: 10_000, async (_, conn) =>
             {
-                try
+                if (!await IsThisTestsConnection(conn))
                 {
-                    if (!await IsThisTestsConnection(conn))
-                    {
-                        return;
-                    }
+                    return;
+                }
 
-                    conn.Write(body);
-                    ValueTask inFlight = conn.FlushAsync();   // let go with it still in flight
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                conn.Write(body);
+                ValueTask inFlight = conn.FlushAsync();   // let go with it still in flight
             });
 
             using var client = new TcpClient();
@@ -362,45 +312,38 @@ internal static class TcpTimeoutTests
         runner.Test("tcp/half-close: ShutdownWrite ends the response now, and the read side stays open", () =>
         {
             // HTTP's Connection: close. The handler keeps the connection after its last response, so
-            // the FIN the client reads to has to come from ShutdownWrite, not from a DecRef.
+            // the FIN the client reads to has to come from ShutdownWrite, not from the handler's release.
             var heard = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             int port = StartWith(readMs: 0, sendMs: 0, async (_, conn) =>
             {
-                try
+                if (!await IsThisTestsConnection(conn))
                 {
-                    if (!await IsThisTestsConnection(conn))
-                    {
-                        return;
-                    }
+                    return;
+                }
 
-                    conn.Write("bye"u8);
-                    await conn.FlushAsync();
-                    conn.ShutdownWrite();
+                conn.Write("bye"u8);
+                await conn.FlushAsync();
+                conn.ShutdownWrite();
 
-                    var got = new List<byte>();
-                    while (got.Count < 4)
+                var got = new List<byte>();
+                while (got.Count < 4)
+                {
+                    RecvSnapshot snapshot = await conn.ReadAsync();
+                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                     {
-                        RecvSnapshot snapshot = await conn.ReadAsync();
-                        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                        if (item.HasBuffer)
                         {
-                            if (item.HasBuffer)
-                            {
-                                got.AddRange(item.AsSpan().ToArray());
-                                conn.ReturnBuffer(in item);
-                            }
-                        }
-                        if (snapshot.IsClosed)
-                        {
-                            break;
+                            got.AddRange(item.AsSpan().ToArray());
+                            conn.ReturnBuffer(in item);
                         }
                     }
-                    heard.TrySetResult(Encoding.ASCII.GetString(got.ToArray()));
+                    if (snapshot.IsClosed)
+                    {
+                        break;
+                    }
                 }
-                finally
-                {
-                    conn.DecRef();
-                }
+                heard.TrySetResult(Encoding.ASCII.GetString(got.ToArray()));
             });
 
             using var client = new TcpClient();
@@ -426,25 +369,18 @@ internal static class TcpTimeoutTests
 
             int port = StartWith(readMs: 0, sendMs: 10_000, async (_, conn) =>
             {
-                try
+                if (!await IsThisTestsConnection(conn))
                 {
-                    if (!await IsThisTestsConnection(conn))
-                    {
-                        return;
-                    }
-
-                    conn.Write(body);
-                    ValueTask flush = conn.FlushAsync();
-                    conn.ShutdownWrite();
-                    inFlight.TrySetResult(!flush.IsCompleted);
-                    await flush;
-
-                    await conn.ReadAsync();   // until the client closes, having read to the FIN
+                    return;
                 }
-                finally
-                {
-                    conn.DecRef();
-                }
+
+                conn.Write(body);
+                ValueTask flush = conn.FlushAsync();
+                conn.ShutdownWrite();
+                inFlight.TrySetResult(!flush.IsCompleted);
+                await flush;
+
+                await conn.ReadAsync();   // until the client closes, having read to the FIN
             });
 
             using var client = new TcpClient();
@@ -523,10 +459,6 @@ internal static class TcpTimeoutTests
                 catch (Exception e)
                 {
                     faulted.TrySetResult($"{e.GetType().Name}: {e.Message}");
-                }
-                finally
-                {
-                    conn.DecRef();
                 }
             });
 
@@ -641,10 +573,6 @@ internal static class TcpTimeoutTests
             {
                 ended.TrySetResult((true, clock.ElapsedMilliseconds, flushed));   // a flush the connection's end cut short
             }
-            finally
-            {
-                conn.DecRef();
-            }
         }, new ServerConfig
         {
             RecvBufferSize = 4096,
@@ -726,10 +654,6 @@ internal static class TcpTimeoutTests
             catch (Exception e)
             {
                 flushed.TrySetResult($"{e.GetType().Name}: {e.Message}");
-            }
-            finally
-            {
-                conn.DecRef();
             }
         }, new ServerConfig
         {
@@ -833,32 +757,25 @@ internal static class TcpTimeoutTests
     /// <summary>Answers every read with two bytes, so a test can keep a connection demonstrably alive.</summary>
     private static async Task EchoHandler(Reactor reactor, TcpConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        conn.ReturnBuffer(in item);
-                    }
-                }
-
-                conn.Write("ok"u8);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed)
-                {
-                    return;
+                    conn.ReturnBuffer(in item);
                 }
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            conn.Write("ok"u8);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 
@@ -913,10 +830,6 @@ internal static class TcpTimeoutTests
             catch (Exception e)
             {
                 report.TrySetResult($"{e.GetType().Name}: {e.Message}");
-            }
-            finally
-            {
-                conn.DecRef();
             }
         };
 

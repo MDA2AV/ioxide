@@ -36,24 +36,17 @@ internal static class MoveFlushStormTests
             var pipes = new ConcurrentDictionary<TcpConnection, TcpConnectionDualPipe>();
             using var fleet = new MoveFleet(3, async conn =>
             {
-                try
+                if (via == Via.Pipe)
                 {
-                    if (via == Via.Pipe)
+                    var pipe = pipes[conn] = new TcpConnectionDualPipe(conn);
+                    while (true)
                     {
-                        var pipe = pipes[conn] = new TcpConnectionDualPipe(conn);
-                        while (true)
-                        {
-                            ReadResult r = await pipe.Input.ReadAsync();
-                            pipe.Input.AdvanceTo(r.Buffer.End);
-                            if (r.IsCompleted) return;
-                        }
+                        ReadResult r = await pipe.Input.ReadAsync();
+                        pipe.Input.AdvanceTo(r.Buffer.End);
+                        if (r.IsCompleted) return;
                     }
-                    while ((await MoveFleet.ReadText(conn)).Length > 0) { }
                 }
-                finally
-                {
-                    conn.DecRef();
-                }
+                while ((await MoveFleet.ReadText(conn)).Length > 0) { }
             }, config);
 
             (Socket Client, TcpConnection Conn)[] all = Enumerable.Range(0, 12).Select(i => fleet.Connect(fleet.Reactors[i % 3])).ToArray();
@@ -161,7 +154,6 @@ internal static class MoveFlushStormTests
                 {
                     over.Cancel();
                     await beat;
-                    conn.DecRef();
                 }
             });
             (Socket Client, TcpConnection Conn)[] all = Enumerable.Range(0, 12).Select(i => fleet.Connect(fleet.Reactors[i % 3])).ToArray();

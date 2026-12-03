@@ -411,28 +411,25 @@ reactor.QuicHandle = (r, conn) => new Nghttp3Connection(conn, h3Options).RunAsyn
 <pre><code class="language-csharp">// A raw QUIC handler: one per connection, streams demuxed by the item's StreamId.
 reactor.QuicHandle = async (r, conn) =>
 {
-    try
+    while (true)
     {
-        while (true)
+        QuicRecvSnapshot snap = await conn.ReadAsync();
+
+        while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
         {
-            QuicRecvSnapshot snap = await conn.ReadAsync();
-
-            while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
-            {
-                if (item.Kind == QuicStreamEvent.Data)
-                    conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);  // echo
-                conn.ReturnBuffer(in item);   // pooled buffer back to the pool
-            }
-
-            if (snap.IsClosed) break;
-            conn.ResetRead();
+            if (item.Kind == QuicStreamEvent.Data)
+                conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);  // echo
+            conn.ReturnBuffer(in item);   // pooled buffer back to the pool
         }
+
+        if (snap.IsClosed) break;
+        conn.ResetRead();
     }
-    finally { conn.DecRef(); }   // release the handler's ref
-};</code></pre>
-    <p>Lifecycle is the same two-owner refcount as TCP: the transport holds one reference, the
-    handler holds the other, and teardown (freeing the peer-address block, unrouting CIDs) only
-    runs when both are gone - so an evicted connection can never be freed under a live handler.
+};   // returned or thrown, the reactor releases the handler's ref</code></pre>
+    <p>Lifecycle is a two-owner refcount, as on TCP: the transport holds one reference, the
+    handler the other - released by the reactor when the handler's task ends. Teardown (freeing the
+    peer-address block, unrouting CIDs) does not wait for it; what waits for both is returning the
+    pooled receive buffers still queued, so they are never taken from under a handler still reading.
     All teardown funnels through <code>QuicRemoveConnection</code>, whether the engine closed
     (error, idle) or the sweep evicted.</p>
 

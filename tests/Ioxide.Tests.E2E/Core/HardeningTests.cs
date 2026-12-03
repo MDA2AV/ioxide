@@ -33,7 +33,7 @@ internal static class HardeningTests
             bool ranToCompletion = false;
 
             TestServer.Start(
-                static (_, conn) => { conn.DecRef(); return Task.CompletedTask; },
+                static (_, conn) => Task.CompletedTask,
                 _ =>
                 {
                     Thread.Sleep(200);
@@ -51,7 +51,7 @@ internal static class HardeningTests
             // OnStart - so it only ever arrived in time because the probe happened to be slower.
             Assert.Throws<Exception>(
                 () => TestServer.Start(
-                    static (_, conn) => { conn.DecRef(); return Task.CompletedTask; },
+                    static (_, conn) => Task.CompletedTask,
                     _ =>
                     {
                         // Delayed on purpose. Thrown immediately it beats the probe on any machine
@@ -234,16 +234,16 @@ internal static class HardeningTests
             Assert.True(leaked <= 3, $"{leaked} fds leaked by 10 faulted handlers (CLOSE_WAIT sockets)");
         });
 
-        runner.Test("core: a handler that lets go and then throws is released once, so teardown closes no number it gave back (#242)", () =>
+        runner.Test("core: a handler that throws is released once, so teardown closes no number it gave back (#242)", () =>
         {
-            // try { throw } finally { DecRef }: released by the handler and again by the fault path, the
-            // connection was recycled under the reactor's ref, and its table slot outlived it.
+            // Once released by the handler's finally and again by the fault path, the connection was recycled
+            // under the reactor's ref, and its table slot outlived it. The reactor's one release replaces both.
             int[] closed = NumbersClosedUnderTheirNextOwner(throwAfterLettingGo: true);
             Assert.True(closed.Length == 0,
                 $"the server's teardown closed {string.Join(", ", closed)}, numbers its connections had already given back");
         });
 
-        runner.Test("core: control: a handler that only lets go leaves a number it gave back alone at teardown", () =>
+        runner.Test("core: control: a handler that returns leaves a number it gave back alone at teardown", () =>
         {
             int[] closed = NumbersClosedUnderTheirNextOwner(throwAfterLettingGo: false);
             Assert.True(closed.Length == 0, $"the server's teardown closed {string.Join(", ", closed)}");
@@ -431,46 +431,39 @@ internal static class HardeningTests
 
         (int port, _, _) = TestServer.StartConfigured(async (_, conn) =>
         {
-            try
+            bool isB = aStalled.IsSet;   // the harness's probe and A come first
+            if (isB)
             {
-                bool isB = aStalled.IsSet;   // the harness's probe and A come first
-                if (isB)
-                {
-                    Volatile.Write(ref slots[1], SlotOf(conn));
-                }
-
-                RecvSnapshot first = await conn.ReadAsync();
-                var head = new List<byte>();
-                while (conn.TryGetItem(first, out SpscRecvRing.Item item))
-                {
-                    if (item.HasBuffer)
-                    {
-                        head.AddRange(item.AsSpan().ToArray());
-                        conn.ReturnBuffer(in item);
-                    }
-                }
-
-                if (!isB && head.Count >= 4 && head[0] == (byte)'A')
-                {
-                    Volatile.Write(ref slots[0], SlotOf(conn));
-                    conn.ShutdownWrite();
-                    conn.Write(new byte[16]);
-                    await conn.FlushAsync();   // EPIPE: the reactor tears A down, its recv still armed
-
-                    // Resumed inline by the failed send, so this holds the reactor thread on purpose.
-                    aStalled.Set();
-                    bConnected.Wait(5_000);
-                    Thread.Sleep(50);   // B's handshake reaches the listener
-                    return;
-                }
-
-                conn.Write(head.ToArray());
-                await conn.FlushAsync();
+                Volatile.Write(ref slots[1], SlotOf(conn));
             }
-            finally
+
+            RecvSnapshot first = await conn.ReadAsync();
+            var head = new List<byte>();
+            while (conn.TryGetItem(first, out SpscRecvRing.Item item))
             {
-                conn.DecRef();
+                if (item.HasBuffer)
+                {
+                    head.AddRange(item.AsSpan().ToArray());
+                    conn.ReturnBuffer(in item);
+                }
             }
+
+            if (!isB && head.Count >= 4 && head[0] == (byte)'A')
+            {
+                Volatile.Write(ref slots[0], SlotOf(conn));
+                conn.ShutdownWrite();
+                conn.Write(new byte[16]);
+                await conn.FlushAsync();   // EPIPE: the reactor tears A down, its recv still armed
+
+                // Resumed inline by the failed send, so this holds the reactor thread on purpose.
+                aStalled.Set();
+                bConnected.Wait(5_000);
+                Thread.Sleep(50);   // B's handshake reaches the listener
+                return;
+            }
+
+            conn.Write(head.ToArray());
+            await conn.FlushAsync();
         }, new ServerConfig
         {
             RecvBufferSize = 4096,
@@ -537,17 +530,10 @@ internal static class HardeningTests
         int port = TestServer.Start(async (_, connection) =>
         {
             handled.Enqueue(connection.ClientFd);
-            try
+            await Task.CompletedTask;
+            if (throwAfterLettingGo)
             {
-                await Task.CompletedTask;
-                if (throwAfterLettingGo)
-                {
-                    throw new InvalidOperationException("thrown after the handler let go (test)");
-                }
-            }
-            finally
-            {
-                connection.DecRef();
+                throw new InvalidOperationException("thrown by the handler (test)");
             }
         });
 
@@ -616,39 +602,32 @@ internal static class HardeningTests
     // the server fd of every connection that sent something, which leaves out the readiness probe.
     private static Func<Reactor, TcpConnection, Task> EchoRecordingFd(List<int> fds) => async (_, conn) =>
     {
-        try
+        bool recorded = false;
+        while (true)
         {
-            bool recorded = false;
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
+                    conn.Write(item.AsSpan());
+                    conn.ReturnBuffer(in item);
+                    if (!recorded)
                     {
-                        conn.Write(item.AsSpan());
-                        conn.ReturnBuffer(in item);
-                        if (!recorded)
+                        recorded = true;
+                        lock (fds)
                         {
-                            recorded = true;
-                            lock (fds)
-                            {
-                                fds.Add(conn.ClientFd);
-                            }
+                            fds.Add(conn.ClientFd);
                         }
                     }
                 }
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     };
 
@@ -657,40 +636,33 @@ internal static class HardeningTests
     private static Func<Reactor, TcpConnection, Task> HoldFirstThenDrain(TaskCompletionSource release, int totalBytes)
         => async (_, conn) =>
         {
-            try
+            long got = 0;
+            bool held = false;
+            while (true)
             {
-                long got = 0;
-                bool held = false;
-                while (true)
+                RecvSnapshot snapshot = await conn.ReadAsync();
+                UnmanagedMemoryManager[] rings = conn.GetSnapshotMemories(snapshot);
+                foreach (UnmanagedMemoryManager m in rings)
                 {
-                    RecvSnapshot snapshot = await conn.ReadAsync();
-                    UnmanagedMemoryManager[] rings = conn.GetSnapshotMemories(snapshot);
-                    foreach (UnmanagedMemoryManager m in rings)
-                    {
-                        got += m.Memory.Length;
-                    }
-
-                    if (!held && rings.Length > 0)
-                    {
-                        held = true;
-                        await release.Task;   // hold the first buffers while the client floods
-                    }
-                    conn.ReturnBuffers(rings);
-
-                    if (got >= totalBytes)
-                    {
-                        conn.Write("done"u8);
-                        await conn.FlushAsync();
-                    }
-                    if (snapshot.IsClosed)
-                    {
-                        return;
-                    }
+                    got += m.Memory.Length;
                 }
-            }
-            finally
-            {
-                conn.DecRef();
+
+                if (!held && rings.Length > 0)
+                {
+                    held = true;
+                    await release.Task;   // hold the first buffers while the client floods
+                }
+                conn.ReturnBuffers(rings);
+
+                if (got >= totalBytes)
+                {
+                    conn.Write("done"u8);
+                    await conn.FlushAsync();
+                }
+                if (snapshot.IsClosed)
+                {
+                    return;
+                }
             }
         };
 

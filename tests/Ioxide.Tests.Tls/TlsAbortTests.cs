@@ -99,7 +99,6 @@ internal static class TlsAbortTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
                 ended.Release();
             }
         };

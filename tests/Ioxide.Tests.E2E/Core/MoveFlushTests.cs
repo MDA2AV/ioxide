@@ -73,15 +73,8 @@ internal static class MoveFlushTests
             using var fleet = new MoveFleet(2, async conn =>
             {
                 var pipe = pipes[conn] = new TcpConnectionDualPipe(conn);
-                try
+                while (!(await pipe.Input.ReadAsync()).IsCompleted)
                 {
-                    while (!(await pipe.Input.ReadAsync()).IsCompleted)
-                    {
-                    }
-                }
-                finally
-                {
-                    conn.DecRef();
                 }
             });
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -183,36 +176,19 @@ internal static class MoveFlushTests
         {
             runner.Test($"move flush: let go of with one asked for in transit: the bytes, then the end ({mode})", () =>
             {
-                using var fleet = new MoveFleet(2, ReadOnly, config());
+                var end = new TaskCompletionSource();   // inline: the handler ends on the thread that completes it
+                using var fleet = new MoveFleet(2, conn => ReadOnlyUntil(conn, end.Task), config());
                 (Socket client, TcpConnection conn) = fleet.Connect();
                 Task said;
                 using (InTransit(conn, fleet.B))
                 {
                     said = Say(conn, "push");
-                    conn.DecRef();   // the half-close waits for it
+                    end.SetResult();   // the handler ends: its release, made where the connection lands, half-closes behind the flush
                     Thread.Sleep(20);
                 }
                 Assert.True(said.Wait(5_000), "whoever waits for the flush was never told");
                 Assert.Equal("push", MoveFleet.Receive(client, 4));
                 Assert.Equal(0, client.Receive(new byte[4]));
-                client.Dispose();
-                MoveFleet.AwaitLive(fleet.A, 0);
-                MoveFleet.AwaitLive(fleet.B, 0);
-            }, skip);
-
-            runner.Test($"move flush: one asked for in transit after it was let go of (half-closed already): told, and it ends ({mode})", () =>
-            {
-                using var fleet = new MoveFleet(2, ReadOnly, config());
-                (Socket client, TcpConnection conn) = fleet.Connect();
-                Task said;
-                using (InTransit(conn, fleet.B))
-                {
-                    conn.DecRef();
-                    Assert.Equal(0, client.Receive(new byte[4]));
-                    said = Say(conn, "push");
-                    Thread.Sleep(20);
-                }
-                Assert.True(said.Wait(5_000), "whoever waits for the flush was never told");
                 client.Dispose();
                 MoveFleet.AwaitLive(fleet.A, 0);
                 MoveFleet.AwaitLive(fleet.B, 0);
@@ -452,15 +428,18 @@ internal static class MoveFlushTests
     // Waits in reads, and leaves the writing to others.
     private static async Task ReadOnly(TcpConnection conn)
     {
-        try
+        while ((await MoveFleet.ReadText(conn)).Length > 0)
         {
-            while ((await MoveFleet.ReadText(conn)).Length > 0)
-            {
-            }
         }
-        finally
+    }
+
+    // The same, until end completes: then it ends where end was completed, its read still parked.
+    private static async Task ReadOnlyUntil(TcpConnection conn, Task end)
+    {
+        Task<string> read = MoveFleet.ReadText(conn);
+        while (await Task.WhenAny(read, end) == read && read.Result.Length > 0)
         {
-            conn.DecRef();
+            read = MoveFleet.ReadText(conn);
         }
     }
 

@@ -251,7 +251,6 @@ internal static class PooledReturnTests
         long bytes = Take(conn, snapshot, held);
         if (bytes == 0)
         {
-            conn.DecRef();   // the harness's listen probe, or a client of the fleet's other reactor, closed at once
             return;
         }
 
@@ -305,8 +304,7 @@ internal static class PooledReturnTests
         {
             if (first)
             {
-                conn.DecRef();
-                rig.FirstDone.SetResult();
+                rig.FirstDone.SetResult();   // the handler ends: the reactor lets the connection go behind it
             }
             else
             {
@@ -314,7 +312,6 @@ internal static class PooledReturnTests
                 {
                     conn.ReturnBuffer(in item);
                 }
-                conn.DecRef();
             }
         }
     }

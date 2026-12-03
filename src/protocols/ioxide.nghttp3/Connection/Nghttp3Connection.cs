@@ -118,9 +118,9 @@ public sealed partial class Nghttp3Connection : IDisposable
     }
 
     /// <summary>
-    /// Tell the peer why, if there is a why. Called from the run loop's finally, where the
-    /// connection is being let go: without it the transport keeps the connection registered and
-    /// routable, and the client's request never completes.
+    /// Tell the peer why, if there is a why. Called from the run loop's finally, where the handler's
+    /// task is about to end: without it the transport keeps the connection registered and routable,
+    /// and the client's request never completes.
     /// </summary>
     private void CloseWithPeerCode()
     {
@@ -160,7 +160,7 @@ public sealed partial class Nghttp3Connection : IDisposable
     /// <summary>
     /// The one serving loop. Each entry point hands it the dispatch for its mode, which also moves
     /// the egress that mode produces, and a streamed response the teardown its writers need ahead
-    /// of the close. Owns the handler's connection ref.
+    /// of the close.
     /// </summary>
     private async Task RunCoreAsync(Action dispatch, Action? tearDown = null)
     {
@@ -222,11 +222,9 @@ public sealed partial class Nghttp3Connection : IDisposable
 
         tearDown?.Invoke();
 
-        // Before letting go, because letting go is all the transport sees: DecRef neither
-        // closes nor unregisters.
+        // Nothing else closes it: the reactor's release when this task ends does not.
         CloseWithPeerCode();
 
-        _quicConnection.DecRef();
         Dispose();
     }
 

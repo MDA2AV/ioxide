@@ -330,7 +330,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -520,7 +519,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -719,7 +717,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -861,7 +858,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -1053,7 +1049,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -1568,7 +1563,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -1705,31 +1699,24 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        conn.ReturnBuffer(in item);
-                    }
+                    conn.ReturnBuffer(in item);
                 }
-
-                // With ZC on, this await is the buffer-release notification, not just the
-                // submit - which is exactly why the next Write may safely reuse the slab.
-                conn.Write(response);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            // With ZC on, this await is the buffer-release notification, not just the
+            // submit - which is exactly why the next Write may safely reuse the slab.
+            conn.Write(response);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
@@ -1798,30 +1785,23 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            // Off to the thread pool and back: everything after the switch runs on the reactor.
+            await Task.Yield();
+            await new ReactorSwitch(r);
+
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                // Off to the thread pool and back: everything after the switch runs on the reactor.
-                await Task.Yield();
-                await new ReactorSwitch(r);
-
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                {
-                    if (item.HasBuffer) conn.ReturnBuffer(in item);
-                }
-
-                conn.Write(response);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
+                if (item.HasBuffer) conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            conn.Write(response);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
@@ -1891,37 +1871,30 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                {
-                    if (item.HasBuffer) conn.ReturnBuffer(in item);
-                }
-
-                // Ordinary thread-pool work, awaited from a reactor handler, then home again.
-                string json = await Task.Run(static () =&gt; JsonSerializer.Serialize(&quot;hello world&quot;));
-                await new ReactorSwitch(r);
-
-                // We should be back on the reactor here. If not, say so once.
-                if (!r.OnReactorThread &amp;&amp; Interlocked.Exchange(ref offReactorSeen, 1) == 0)
-                {
-                    Console.WriteLine(&quot;[taskrun] continuation resumed OFF the reactor&quot;);
-                }
-
-                conn.Write(&quot;HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\n&quot;u8);
-                conn.Write(Encoding.UTF8.GetBytes(json));
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
+                if (item.HasBuffer) conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            // Ordinary thread-pool work, awaited from a reactor handler, then home again.
+            string json = await Task.Run(static () =&gt; JsonSerializer.Serialize(&quot;hello world&quot;));
+            await new ReactorSwitch(r);
+
+            // We should be back on the reactor here. If not, say so once.
+            if (!r.OnReactorThread &amp;&amp; Interlocked.Exchange(ref offReactorSeen, 1) == 0)
+            {
+                Console.WriteLine(&quot;[taskrun] continuation resumed OFF the reactor&quot;);
+            }
+
+            conn.Write(&quot;HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\n&quot;u8);
+            conn.Write(Encoding.UTF8.GetBytes(json));
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
@@ -2105,7 +2078,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -2949,25 +2921,18 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                {
-                    if (item.HasBuffer) conn.ReturnBuffer(in item);
-                }
-
-                conn.Write(tcpResponse);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
+                if (item.HasBuffer) conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            conn.Write(tcpResponse);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
@@ -3084,8 +3049,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 
         if (conn.NegotiatedProtocol == &quot;h3&quot;)
         {
-            // Owns the handler ref (DecRef on exit). Routes by byte compare - no per-request
-            // strings on the hot path.
+            // Routes by byte compare - no per-request strings on the hot path.
             await new Nghttp3Connection(conn).RunAsync(
                 static request =&gt; request.Path.Span.SequenceEqual(&quot;/plaintext&quot;u8)
                     ? Nghttp3Response.Text(&quot;Hello, World!&quot;)
@@ -3114,28 +3078,21 @@ foreach (Thread thread in threads)
 // handshake falls through with a completed reader and exits clean.
 static async Task PipeEcho(QuicConnection conn)
 {
-    try
+    var pipe = new QuicConnectionDualPipe(conn);
+    while (true)
     {
-        var pipe = new QuicConnectionDualPipe(conn);
-        while (true)
+        var result = await pipe.Input.ReadAsync();
+        foreach (ReadOnlyMemory&lt;byte&gt; segment in result.Buffer)
         {
-            var result = await pipe.Input.ReadAsync();
-            foreach (ReadOnlyMemory&lt;byte&gt; segment in result.Buffer)
-            {
-                pipe.Output.Write(segment.Span);
-            }
-            await pipe.Output.FlushAsync();
-            pipe.Input.AdvanceTo(result.Buffer.End);
-
-            if (result.IsCompleted) break;
+            pipe.Output.Write(segment.Span);
         }
-        pipe.Output.Complete();
-        pipe.Input.Complete();
+        await pipe.Output.FlushAsync();
+        pipe.Input.AdvanceTo(result.Buffer.End);
+
+        if (result.IsCompleted) break;
     }
-    finally
-    {
-        conn.DecRef();
-    }
+    pipe.Output.Complete();
+    pipe.Input.Complete();
 }</code></pre>
     <p class="ex-foot">One QUIC listener serving two protocols, chosen during the handshake: connections that negotiate <code>h3</code> get the HTTP/3 loop, anything else gets raw stream echo over the dual pipe. QUIC-only - <code>Tcp = null</code>, so the process opens no TCP listener at all.</p>
   </div>
@@ -3359,50 +3316,43 @@ for (int i = 0; i &lt; threads.Length; i++)
         // Per connection rather than per request, so it still allocates nothing per answer.
         byte[] response = new byte[128];
 
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            int ms = defaultDelayMs;
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                int ms = defaultDelayMs;
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        ms = ParseDelay(item.AsSpan(), defaultDelayMs);
-                        conn.ReturnBuffer(in item);
-                    }
+                    ms = ParseDelay(item.AsSpan(), defaultDelayMs);
+                    conn.ReturnBuffer(in item);
                 }
-
-                ms = Math.Clamp(ms, 0, maxDelayMs);
-
-                int result;
-                if (useTaskDelay)
-                {
-                    // The deadline goes to the thread-pool timer queue, and the continuation runs on
-                    // the timer&#x27;s thread: the handler carries on from there, off the reactor.
-                    await Task.Delay(ms);
-                    result = RingTimer.ETime;
-                }
-                else
-                {
-                    // The wait rides this reactor&#x27;s ring and resumes on this thread, with the
-                    // connection&#x27;s state still warm.
-                    result = await timer.DelayAsync(ms);
-                }
-
-                // An expired timeout reports -ETIME, which is this call&#x27;s SUCCESS - so the check
-                // is Expired(), not result &gt;= 0. Anything else is an errno.
-                conn.Write(response.AsSpan(0, Format(response, ms, result)));
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            ms = Math.Clamp(ms, 0, maxDelayMs);
+
+            int result;
+            if (useTaskDelay)
+            {
+                // The deadline goes to the thread-pool timer queue, and the continuation runs on
+                // the timer&#x27;s thread: the handler carries on from there, off the reactor.
+                await Task.Delay(ms);
+                result = RingTimer.ETime;
+            }
+            else
+            {
+                // The wait rides this reactor&#x27;s ring and resumes on this thread, with the
+                // connection&#x27;s state still warm.
+                result = await timer.DelayAsync(ms);
+            }
+
+            // An expired timeout reports -ETIME, which is this call&#x27;s SUCCESS - so the check
+            // is Expired(), not result &gt;= 0. Anything else is an errno.
+            conn.Write(response.AsSpan(0, Format(response, ms, result)));
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
@@ -3556,57 +3506,50 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
-        {
-            HttpClientPool upstream = r.GetService&lt;HttpClientPool&gt;()!;
+        HttpClientPool upstream = r.GetService&lt;HttpClientPool&gt;()!;
 
-            while (true)
+        while (true)
+        {
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            string path = &quot;/&quot;;
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                string path = &quot;/&quot;;
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
+                    if (TryReadTarget(item.AsSpan(), out ReadOnlySpan&lt;byte&gt; target))
                     {
-                        if (TryReadTarget(item.AsSpan(), out ReadOnlySpan&lt;byte&gt; target))
-                        {
-                            path = Encoding.ASCII.GetString(target);
-                        }
-                        conn.ReturnBuffer(in item);
+                        path = Encoding.ASCII.GetString(target);
                     }
+                    conn.ReturnBuffer(in item);
                 }
-
-                try
-                {
-                    // Encrypted on the way out, decrypted on the way back, and neither shows up
-                    // here: the pool hands back the same HttpClientResponse a cleartext origin
-                    // would have produced.
-                    using HttpClientResponse response = await upstream.GetAsync(path);
-
-                    conn.Write(Encoding.ASCII.GetBytes(
-                        $&quot;HTTP/1.1 200 OK\r\nContent-Length: {response.Body.Length}\r\n\r\n&quot;));
-                    conn.Write(response.Body.Span);
-                }
-                catch (Exception e)
-                {
-                    // A refused certificate arrives here like any other upstream failure - the
-                    // handshake is part of opening the connection, so the pool reports it the same
-                    // way it reports a dead origin.
-                    byte[] message = Encoding.ASCII.GetBytes($&quot;upstream: {e.Message}&quot;);
-                    conn.Write(Encoding.ASCII.GetBytes(
-                        $&quot;HTTP/1.1 502 Bad Gateway\r\nContent-Length: {message.Length}\r\n\r\n&quot;));
-                    conn.Write(message);
-                }
-
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            try
+            {
+                // Encrypted on the way out, decrypted on the way back, and neither shows up
+                // here: the pool hands back the same HttpClientResponse a cleartext origin
+                // would have produced.
+                using HttpClientResponse response = await upstream.GetAsync(path);
+
+                conn.Write(Encoding.ASCII.GetBytes(
+                    $&quot;HTTP/1.1 200 OK\r\nContent-Length: {response.Body.Length}\r\n\r\n&quot;));
+                conn.Write(response.Body.Span);
+            }
+            catch (Exception e)
+            {
+                // A refused certificate arrives here like any other upstream failure - the
+                // handshake is part of opening the connection, so the pool reports it the same
+                // way it reports a dead origin.
+                byte[] message = Encoding.ASCII.GetBytes($&quot;upstream: {e.Message}&quot;);
+                conn.Write(Encoding.ASCII.GetBytes(
+                    $&quot;HTTP/1.1 502 Bad Gateway\r\nContent-Length: {message.Length}\r\n\r\n&quot;));
+                conn.Write(message);
+            }
+
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
@@ -3734,7 +3677,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             reader.Complete();
-            conn.DecRef();
         }
     };
 
@@ -3818,36 +3760,30 @@ for (int i = 0; i &lt; threads.Length; i++)
     // Nothing is shared between them, so nothing is locked.
     var reactor = new Reactor(i, config);
 
-    // The handler. It runs on the reactor thread and every await resumes right back on it.
+    // The handler. It runs on the reactor thread and every await resumes right back on it. When it returns, or
+    // throws, the reactor lets go of the connection: a FIN to a peer still there, and the object back to its pool.
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        while (true)
         {
-            while (true)
+            // io_uring recv. The continuation resumes inline on this thread - no thread pool.
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            // ioxide hands you raw bytes and stays out of HTTP. This sample doesn&#x27;t parse the
+            // request at all - it just returns every received buffer to the ring.
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                // io_uring recv. The continuation resumes inline on this thread - no thread pool.
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                // ioxide hands you raw bytes and stays out of HTTP. This sample doesn&#x27;t parse the
-                // request at all - it just returns every received buffer to the ring.
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        conn.ReturnBuffer(in item);
-                    }
+                    conn.ReturnBuffer(in item);
                 }
-
-                // Stage into the connection&#x27;s write slab, then one io_uring send.
-                conn.Write(response);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;   // peer went away
             }
-        }
-        finally
-        {
-            conn.DecRef();   // hand the connection object back to the reactor&#x27;s pool
+
+            // Stage into the connection&#x27;s write slab, then one io_uring send.
+            conn.Write(response);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;   // peer went away
         }
     };
 
@@ -3942,29 +3878,22 @@ for (int i = 0; i &lt; threads.Length; i++)
     // handler written against the shared ring runs unmodified here.
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        conn.ReturnBuffer(in item);
-                    }
+                    conn.ReturnBuffer(in item);
                 }
-
-                conn.Write(response);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            conn.Write(response);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
@@ -4156,7 +4085,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -4378,7 +4306,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -4538,7 +4465,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -4761,7 +4687,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -4974,7 +4899,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -5054,20 +4978,13 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        // The connection owns the read loop from here: it parses frames, dispatches each
+        // request once its stream ends, and flushes the batch in one write.
+        await new Http2Connection(conn).RunAsync(_ =&gt; new Http2Response
         {
-            // The connection owns the read loop from here: it parses frames, dispatches each
-            // request once its stream ends, and flushes the batch in one write.
-            await new Http2Connection(conn).RunAsync(_ =&gt; new Http2Response
-            {
-                Status = 200,
-                Body = body,
-            });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+            Status = 200,
+            Body = body,
+        });
     };
 
     threads[i] = new Thread(reactor.Run) { Name = $&quot;reactor-{i}&quot; };
@@ -5153,38 +5070,31 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        await new Http2Connection(conn).RunAsync(async (request, writer) =&gt;
         {
-            await new Http2Connection(conn).RunAsync(async (request, writer) =&gt;
+            bool endless = request.Path.Span.SequenceEqual(&quot;/feed&quot;u8);
+
+            // Headers first and once. No content-length: the length is not known yet, and for
+            // /feed never will be - END_STREAM is what marks the end instead.
+            var response = new Http2Response { Status = 200 };
+            response.Headers.Add(&quot;content-type&quot;u8.ToArray(),
+                endless ? &quot;text/event-stream&quot;u8.ToArray() : &quot;text/plain&quot;u8.ToArray());
+            writer.WriteHeaders(response);
+
+            for (int n = 0; endless || n &lt; chunkCount; n++)
             {
-                bool endless = request.Path.Span.SequenceEqual(&quot;/feed&quot;u8);
+                chunk.CopyTo(writer.GetSpan(chunk.Length));
+                writer.Advance(chunk.Length);
 
-                // Headers first and once. No content-length: the length is not known yet, and for
-                // /feed never will be - END_STREAM is what marks the end instead.
-                var response = new Http2Response { Status = 200 };
-                response.Headers.Add(&quot;content-type&quot;u8.ToArray(),
-                    endless ? &quot;text/event-stream&quot;u8.ToArray() : &quot;text/plain&quot;u8.ToArray());
-                writer.WriteHeaders(response);
-
-                for (int n = 0; endless || n &lt; chunkCount; n++)
+                // Waits when either window is exhausted, and resumes on the WINDOW_UPDATE.
+                // IsCompleted: the peer is gone. Nothing written from here reaches anyone, and every flush
+                // returns at once - a loop that ignored it would never give this reactor back.
+                if ((await writer.FlushAsync()).IsCompleted)
                 {
-                    chunk.CopyTo(writer.GetSpan(chunk.Length));
-                    writer.Advance(chunk.Length);
-
-                    // Waits when either window is exhausted, and resumes on the WINDOW_UPDATE.
-                    // IsCompleted: the peer is gone. Nothing written from here reaches anyone, and every flush
-                    // returns at once - a loop that ignored it would never give this reactor back.
-                    if ((await writer.FlushAsync()).IsCompleted)
-                    {
-                        return;
-                    }
+                    return;
                 }
-            });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+            }
+        });
     };
 
     threads[i] = new Thread(reactor.Run) { Name = $&quot;reactor-{i}&quot; };
@@ -5261,38 +5171,31 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        // Taking the body reader is the whole point: the handler runs at the headers and the body
+        // follows through it. A handler without one would find the body whole in request.Body.
+        await new Http2Connection(conn, http2).RunAsync(async (_, body) =&gt;
         {
-            // Taking the body reader is the whole point: the handler runs at the headers and the body
-            // follows through it. A handler without one would find the body whole in request.Body.
-            await new Http2Connection(conn, http2).RunAsync(async (_, body) =&gt;
+            long total = 0;
+            while (true)
             {
-                long total = 0;
-                while (true)
+                // Empty means end of body. What the reads return is handed back to the peer
+                // as credit, a quarter of the window at a time, which is what lets more
+                // arrive - and the memory a chunk points at is recycled by the NEXT read,
+                // so anything worth keeping has to be copied out here.
+                ReadOnlyMemory&lt;byte&gt; chunk = await body.ReadAsync();
+                if (chunk.IsEmpty)
                 {
-                    // Empty means end of body. What the reads return is handed back to the peer
-                    // as credit, a quarter of the window at a time, which is what lets more
-                    // arrive - and the memory a chunk points at is recycled by the NEXT read,
-                    // so anything worth keeping has to be copied out here.
-                    ReadOnlyMemory&lt;byte&gt; chunk = await body.ReadAsync();
-                    if (chunk.IsEmpty)
-                    {
-                        break;
-                    }
-                    total += chunk.Length;
+                    break;
                 }
+                total += chunk.Length;
+            }
 
-                return new Http2Response
-                {
-                    Status = 200,
-                    Body = Encoding.ASCII.GetBytes($&quot;{total} bytes\n&quot;),
-                };
-            });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+            return new Http2Response
+            {
+                Status = 200,
+                Body = Encoding.ASCII.GetBytes($&quot;{total} bytes\n&quot;),
+            };
+        });
     };
 
     threads[i] = new Thread(reactor.Run) { Name = $&quot;reactor-{i}&quot; };
@@ -5362,62 +5265,55 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        // Both halves are opt-in and independent: the body reader turns the REQUEST direction on,
+        // the writer the RESPONSE direction.
+        await new Http2Connection(conn).RunAsync(async (request, body, writer) =&gt;
         {
-            // Both halves are opt-in and independent: the body reader turns the REQUEST direction on,
-            // the writer the RESPONSE direction.
-            await new Http2Connection(conn).RunAsync(async (request, body, writer) =&gt;
+            bool echo = request.Path.Span.SequenceEqual(&quot;/echo&quot;u8);
+
+            // No content-length: on /feed the length will never be known, and on /echo it is
+            // not known yet. END_STREAM is what marks the end instead.
+            var response = new Http2Response { Status = 200 };
+            response.Headers.Add(&quot;content-type&quot;u8.ToArray(), &quot;text/plain&quot;u8.ToArray());
+            writer.WriteHeaders(response);
+
+            if (echo)
             {
-                bool echo = request.Path.Span.SequenceEqual(&quot;/echo&quot;u8);
-
-                // No content-length: on /feed the length will never be known, and on /echo it is
-                // not known yet. END_STREAM is what marks the end instead.
-                var response = new Http2Response { Status = 200 };
-                response.Headers.Add(&quot;content-type&quot;u8.ToArray(), &quot;text/plain&quot;u8.ToArray());
-                writer.WriteHeaders(response);
-
-                if (echo)
-                {
-                    // Both directions at once. Nothing here holds more than one chunk: the read
-                    // credits the peer for what it hands back, and the flush waits for room on the
-                    // way out - so a fast uploader is paced by the slower of the two, not buffered.
-                    while (true)
-                    {
-                        ReadOnlyMemory&lt;byte&gt; incoming = await body.ReadAsync();
-                        if (incoming.IsEmpty)
-                        {
-                            break;
-                        }
-
-                        incoming.Span.CopyTo(writer.GetSpan(incoming.Length));
-                        writer.Advance(incoming.Length);
-                        // IsCompleted: the peer is gone. Nothing written from here reaches anyone, and every flush
-                        // returns at once - a loop that ignored it would never give this reactor back.
-                        if ((await writer.FlushAsync()).IsCompleted)
-                        {
-                            return;
-                        }
-                    }
-                    return;
-                }
-
-                // /feed: a response with no end at all. There is no final byte to wait for, which
-                // is the case a buffered API has no way to express.
+                // Both directions at once. Nothing here holds more than one chunk: the read
+                // credits the peer for what it hands back, and the flush waits for room on the
+                // way out - so a fast uploader is paced by the slower of the two, not buffered.
                 while (true)
                 {
-                    chunk.CopyTo(writer.GetSpan(chunk.Length));
-                    writer.Advance(chunk.Length);
+                    ReadOnlyMemory&lt;byte&gt; incoming = await body.ReadAsync();
+                    if (incoming.IsEmpty)
+                    {
+                        break;
+                    }
+
+                    incoming.Span.CopyTo(writer.GetSpan(incoming.Length));
+                    writer.Advance(incoming.Length);
+                    // IsCompleted: the peer is gone. Nothing written from here reaches anyone, and every flush
+                    // returns at once - a loop that ignored it would never give this reactor back.
                     if ((await writer.FlushAsync()).IsCompleted)
                     {
                         return;
                     }
                 }
-            });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+                return;
+            }
+
+            // /feed: a response with no end at all. There is no final byte to wait for, which
+            // is the case a buffered API has no way to express.
+            while (true)
+            {
+                chunk.CopyTo(writer.GetSpan(chunk.Length));
+                writer.Advance(chunk.Length);
+                if ((await writer.FlushAsync()).IsCompleted)
+                {
+                    return;
+                }
+            }
+        });
     };
 
     threads[i] = new Thread(reactor.Run) { Name = $&quot;reactor-{i}&quot; };
@@ -5536,7 +5432,6 @@ for (int id = 0; id &lt; threads.Length; id++)
             // The handler owns a ref on the connection - without this it never reaches zero and the
             // connection is never torn down. Completing the reader hands back what it still holds.
             pipe.Input.Complete();
-            conn.DecRef();
         }
     };
 
@@ -5626,33 +5521,27 @@ for (int id = 0; id &lt; threads.Length; id++)
 {
     var reactor = new Reactor(id, config);
 
+    // When the handler returns, or throws, the reactor lets go of the connection for it.
     reactor.QuicHandle = async (r, conn) =&gt;
     {
-        try
+        while (true)
         {
-            while (true)
+            QuicRecvSnapshot snapshot = await conn.ReadAsync();
+
+            // Each delivery names its stream, so echoing back on delivery.StreamId keeps every
+            // stream independent - which is exactly what a multi-stream protocol needs. The
+            // peer&#x27;s fin ends the echo too, so a finished stream gets a finished answer.
+            while (conn.TryGetDelivery(in snapshot, out QuicRecvRing.Delivery delivery))
             {
-                QuicRecvSnapshot snapshot = await conn.ReadAsync();
-
-                // Each delivery names its stream, so echoing back on delivery.StreamId keeps every
-                // stream independent - which is exactly what a multi-stream protocol needs. The
-                // peer&#x27;s fin ends the echo too, so a finished stream gets a finished answer.
-                while (conn.TryGetDelivery(in snapshot, out QuicRecvRing.Delivery delivery))
+                if (delivery.Kind == QuicStreamEvent.Data)
                 {
-                    if (delivery.Kind == QuicStreamEvent.Data)
-                    {
-                        conn.SendStream(delivery.StreamId, delivery.AsSpan(), fin: delivery.Fin);
-                    }
-                    conn.ReturnBuffer(in delivery);
+                    conn.SendStream(delivery.StreamId, delivery.AsSpan(), fin: delivery.Fin);
                 }
-
-                if (snapshot.IsClosed) return;
-                conn.ResetRead();
+                conn.ReturnBuffer(in delivery);
             }
-        }
-        finally
-        {
-            conn.DecRef();   // the handler&#x27;s ref - without it the connection is never recycled
+
+            if (snapshot.IsClosed) return;
+            conn.ResetRead();
         }
     };
 
@@ -5820,25 +5709,18 @@ for (int i = 0; i &lt; threads.Length; i++)
     // ---- plain HTTP/1.1 on tcp :8080 ---------------------------------------------------------
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                {
-                    if (item.HasBuffer) conn.ReturnBuffer(in item);
-                }
-
-                conn.Write(tcpResponse);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
+                if (item.HasBuffer) conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            conn.Write(tcpResponse);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
@@ -6086,7 +5968,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -6337,7 +6218,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -6611,45 +6491,38 @@ for (int id = 0; id &lt; threads.Length; id++)
     {
         HttpClientPool http = r.GetService&lt;HttpClientPool&gt;();
 
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            // This sample forwards a fixed path, so the request bytes are drained rather than
+            // parsed - the Proxy/* samples show real target extraction.
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                // This sample forwards a fixed path, so the request bytes are drained rather than
-                // parsed - the Proxy/* samples show real target extraction.
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                {
-                    if (item.HasBuffer) conn.ReturnBuffer(in item);
-                }
-
-                try
-                {
-                    // The response owns its bytes - dispose it when done.
-                    using HttpClientResponse response = await http.GetAsync(upstreamPath);
-
-                    conn.Write(Encoding.ASCII.GetBytes(
-                        $&quot;HTTP/1.1 {response.Status} OK\r\nContent-Length: {response.Body.Length}\r\n\r\n&quot;));
-                    conn.Write(response.Body.Span);   // bytes straight through, no decode
-                }
-                catch (Exception e)
-                {
-                    // A dead origin surfaces here rather than hanging: the pool bounds the acquire.
-                    byte[] message = Encoding.ASCII.GetBytes($&quot;upstream: {e.Message}&quot;);
-                    conn.Write(Encoding.ASCII.GetBytes(
-                        $&quot;HTTP/1.1 502 Bad Gateway\r\nContent-Length: {message.Length}\r\n\r\n&quot;));
-                    conn.Write(message);
-                }
-
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
+                if (item.HasBuffer) conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            try
+            {
+                // The response owns its bytes - dispose it when done.
+                using HttpClientResponse response = await http.GetAsync(upstreamPath);
+
+                conn.Write(Encoding.ASCII.GetBytes(
+                    $&quot;HTTP/1.1 {response.Status} OK\r\nContent-Length: {response.Body.Length}\r\n\r\n&quot;));
+                conn.Write(response.Body.Span);   // bytes straight through, no decode
+            }
+            catch (Exception e)
+            {
+                // A dead origin surfaces here rather than hanging: the pool bounds the acquire.
+                byte[] message = Encoding.ASCII.GetBytes($&quot;upstream: {e.Message}&quot;);
+                conn.Write(Encoding.ASCII.GetBytes(
+                    $&quot;HTTP/1.1 502 Bad Gateway\r\nContent-Length: {message.Length}\r\n\r\n&quot;));
+                conn.Write(message);
+            }
+
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
@@ -6740,62 +6613,55 @@ for (int id = 0; id &lt; threads.Length; id++)
     {
         Gateway gateway = r.GetService&lt;Gateway&gt;();
 
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            // Drain the recv, pulling the request target out on the way past. The buffers must
+            // go back to the ring, so read what you need before returning them.
+            string? target = null;
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                // Drain the recv, pulling the request target out on the way past. The buffers must
-                // go back to the ring, so read what you need before returning them.
-                string? target = null;
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        target ??= RequestTarget(item.AsSpan());
-                        conn.ReturnBuffer(in item);
-                    }
+                    target ??= RequestTarget(item.AsSpan());
+                    conn.ReturnBuffer(in item);
                 }
-
-                if (target is null)
-                {
-                    conn.Write(&quot;HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n&quot;u8);
-                }
-                else if (gateway.Match(target) is not Route route)
-                {
-                    conn.Write(&quot;HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n&quot;u8);
-                }
-                else
-                {
-                    try
-                    {
-                        // The same call as with one origin - only the pool it goes to changes.
-                        using HttpClientResponse response = await route.Pool.GetAsync(target);
-
-                        conn.Write(Encoding.ASCII.GetBytes(
-                            $&quot;HTTP/1.1 {response.Status} OK\r\nx-origin: {route.Origin.Name}\r\n&quot;
-                          + $&quot;Content-Length: {response.Body.Length}\r\n\r\n&quot;));
-                        conn.Write(response.Body.Span);   // bytes straight through, no decode
-                    }
-                    catch (Exception e)
-                    {
-                        // An origin that is down fails only its own routes; the other pools carry on.
-                        byte[] message = Encoding.ASCII.GetBytes($&quot;{route.Origin.Name}: {e.Message}&quot;);
-                        conn.Write(Encoding.ASCII.GetBytes(
-                            $&quot;HTTP/1.1 502 Bad Gateway\r\nContent-Length: {message.Length}\r\n\r\n&quot;));
-                        conn.Write(message);
-                    }
-                }
-
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            if (target is null)
+            {
+                conn.Write(&quot;HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n&quot;u8);
+            }
+            else if (gateway.Match(target) is not Route route)
+            {
+                conn.Write(&quot;HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n&quot;u8);
+            }
+            else
+            {
+                try
+                {
+                    // The same call as with one origin - only the pool it goes to changes.
+                    using HttpClientResponse response = await route.Pool.GetAsync(target);
+
+                    conn.Write(Encoding.ASCII.GetBytes(
+                        $&quot;HTTP/1.1 {response.Status} OK\r\nx-origin: {route.Origin.Name}\r\n&quot;
+                      + $&quot;Content-Length: {response.Body.Length}\r\n\r\n&quot;));
+                    conn.Write(response.Body.Span);   // bytes straight through, no decode
+                }
+                catch (Exception e)
+                {
+                    // An origin that is down fails only its own routes; the other pools carry on.
+                    byte[] message = Encoding.ASCII.GetBytes($&quot;{route.Origin.Name}: {e.Message}&quot;);
+                    conn.Write(Encoding.ASCII.GetBytes(
+                        $&quot;HTTP/1.1 502 Bad Gateway\r\nContent-Length: {message.Length}\r\n\r\n&quot;));
+                    conn.Write(message);
+                }
+            }
+
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
@@ -6981,7 +6847,6 @@ for (int id = 0; id &lt; threads.Length; id++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -7165,98 +7030,91 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =&gt;
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            // Taken after every read, not once for the connection: the reactor this runs on now, which with
+            // TcpOptions.Rebalance can be another one than before the read.
+            PgPool pg = PgPool.Current;
+
+            // Drain the recv, pulling the request target out on the way past. The buffers must
+            // go back to the ring, so read what you need before returning them.
+            string path = &quot;/&quot;;
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                // Taken after every read, not once for the connection: the reactor this runs on now, which with
-                // TcpOptions.Rebalance can be another one than before the read.
-                PgPool pg = PgPool.Current;
-
-                // Drain the recv, pulling the request target out on the way past. The buffers must
-                // go back to the ring, so read what you need before returning them.
-                string path = &quot;/&quot;;
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
+                    if (TryReadTarget(item.AsSpan(), out ReadOnlySpan&lt;byte&gt; target))
                     {
-                        if (TryReadTarget(item.AsSpan(), out ReadOnlySpan&lt;byte&gt; target))
-                        {
-                            path = Encoding.ASCII.GetString(target);
-                        }
-                        conn.ReturnBuffer(in item);
+                        path = Encoding.ASCII.GetString(target);
                     }
+                    conn.ReturnBuffer(in item);
                 }
-
-                try
-                {
-                    string responseBody;
-
-                    if (path.StartsWith(&quot;/add/&quot;, StringComparison.Ordinal))
-                    {
-                        // Parameterized (prepared): each distinct SQL text is Parse&#x27;d once per
-                        // connection, then Bind/Execute&#x27;d on reuse - the server plans it once.
-                        long n = long.TryParse(path[&quot;/add/&quot;.Length..], out long parsed) ? parsed : 41;
-                        PgResult result = await pg.QueryAsync(&quot;SELECT $1::bigint + 1&quot;, [PgParam.Int(n)]);
-                        responseBody = $&quot;{n}+1={result.Value}&quot;;
-                    }
-                    else if (path.StartsWith(&quot;/upper/&quot;, StringComparison.Ordinal))
-                    {
-                        // A text parameter rides the same prepared path - no SQL escaping, ever.
-                        PgResult result = await pg.QueryAsync(&quot;SELECT upper($1)&quot;, [PgParam.Text(path[&quot;/upper/&quot;.Length..])]);
-                        responseBody = $&quot;upper={result.Value}&quot;;
-                    }
-                    else if (path.StartsWith(&quot;/rows/&quot;, StringComparison.Ordinal))
-                    {
-                        // Multiple rows stream through the inline callback as they arrive - fields
-                        // read by column name, no materialized result set.
-                        long count = Math.Clamp(long.TryParse(path[&quot;/rows/&quot;.Length..], out long c) ? c : 5, 1, 100);
-                        var values = new StringBuilder();
-                        int rows = await pg.QueryRowsAsync(
-                            $&quot;SELECT n, n * n AS square FROM generate_series(1, {count}) AS n&quot;,
-                            row =&gt; values.Append(Encoding.ASCII.GetString(row.Field(&quot;n&quot;)))
-                                         .Append(&quot;^2=&quot;)
-                                         .Append(Encoding.ASCII.GetString(row.Field(&quot;square&quot;)))
-                                         .Append(&#x27; &#x27;));
-                        responseBody = $&quot;rows={rows}: {values}&quot;;
-                    }
-                    else
-                    {
-                        string sql = path switch
-                        {
-                            &quot;/sleep&quot; =&gt; &quot;SELECT 42 FROM pg_sleep(0.1)&quot;,
-                            &quot;/hang&quot;  =&gt; &quot;SELECT pg_sleep(10)&quot;,   // outlives PLAYGROUND_PG_TIMEOUT -&gt; torn down
-                            &quot;/err&quot;   =&gt; &quot;SELECT * FROM this_table_does_not_exist&quot;,
-                            _        =&gt; &quot;SELECT 42&quot;,
-                        };
-
-                        // io_uring send + recv to Postgres, on the same ring that accepted the
-                        // request. The continuation resumes inline, on this thread.
-                        PgResult result = await pg.QueryAsync(sql);
-                        responseBody = $&quot;db={result.Value}&quot;;
-                    }
-
-                    conn.Write(Encoding.ASCII.GetBytes(
-                        $&quot;HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {responseBody.Length}\r\n\r\n{responseBody}&quot;));
-                }
-                catch (PgException e)
-                {
-                    // A server error is just an exception. The connection goes back to the pool
-                    // usable - Postgres told us about a bad query, it didn&#x27;t break the socket.
-                    Console.Error.WriteLine($&quot;[pg] query failed: {e.Message}&quot;);
-                    conn.Write(&quot;HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n&quot;u8);
-                }
-
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            try
+            {
+                string responseBody;
+
+                if (path.StartsWith(&quot;/add/&quot;, StringComparison.Ordinal))
+                {
+                    // Parameterized (prepared): each distinct SQL text is Parse&#x27;d once per
+                    // connection, then Bind/Execute&#x27;d on reuse - the server plans it once.
+                    long n = long.TryParse(path[&quot;/add/&quot;.Length..], out long parsed) ? parsed : 41;
+                    PgResult result = await pg.QueryAsync(&quot;SELECT $1::bigint + 1&quot;, [PgParam.Int(n)]);
+                    responseBody = $&quot;{n}+1={result.Value}&quot;;
+                }
+                else if (path.StartsWith(&quot;/upper/&quot;, StringComparison.Ordinal))
+                {
+                    // A text parameter rides the same prepared path - no SQL escaping, ever.
+                    PgResult result = await pg.QueryAsync(&quot;SELECT upper($1)&quot;, [PgParam.Text(path[&quot;/upper/&quot;.Length..])]);
+                    responseBody = $&quot;upper={result.Value}&quot;;
+                }
+                else if (path.StartsWith(&quot;/rows/&quot;, StringComparison.Ordinal))
+                {
+                    // Multiple rows stream through the inline callback as they arrive - fields
+                    // read by column name, no materialized result set.
+                    long count = Math.Clamp(long.TryParse(path[&quot;/rows/&quot;.Length..], out long c) ? c : 5, 1, 100);
+                    var values = new StringBuilder();
+                    int rows = await pg.QueryRowsAsync(
+                        $&quot;SELECT n, n * n AS square FROM generate_series(1, {count}) AS n&quot;,
+                        row =&gt; values.Append(Encoding.ASCII.GetString(row.Field(&quot;n&quot;)))
+                                     .Append(&quot;^2=&quot;)
+                                     .Append(Encoding.ASCII.GetString(row.Field(&quot;square&quot;)))
+                                     .Append(&#x27; &#x27;));
+                    responseBody = $&quot;rows={rows}: {values}&quot;;
+                }
+                else
+                {
+                    string sql = path switch
+                    {
+                        &quot;/sleep&quot; =&gt; &quot;SELECT 42 FROM pg_sleep(0.1)&quot;,
+                        &quot;/hang&quot;  =&gt; &quot;SELECT pg_sleep(10)&quot;,   // outlives PLAYGROUND_PG_TIMEOUT -&gt; torn down
+                        &quot;/err&quot;   =&gt; &quot;SELECT * FROM this_table_does_not_exist&quot;,
+                        _        =&gt; &quot;SELECT 42&quot;,
+                    };
+
+                    // io_uring send + recv to Postgres, on the same ring that accepted the
+                    // request. The continuation resumes inline, on this thread.
+                    PgResult result = await pg.QueryAsync(sql);
+                    responseBody = $&quot;db={result.Value}&quot;;
+                }
+
+                conn.Write(Encoding.ASCII.GetBytes(
+                    $&quot;HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {responseBody.Length}\r\n\r\n{responseBody}&quot;));
+            }
+            catch (PgException e)
+            {
+                // A server error is just an exception. The connection goes back to the pool
+                // usable - Postgres told us about a bad query, it didn&#x27;t break the socket.
+                Console.Error.WriteLine($&quot;[pg] query failed: {e.Message}&quot;);
+                conn.Write(&quot;HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n&quot;u8);
+            }
+
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
@@ -7383,38 +7241,31 @@ for (int i = 0; i &lt; threads.Length; i++)
     {
         IDatabase db = (await r.GetService&lt;Task&lt;ConnectionMultiplexer&gt;&gt;()).GetDatabase();
 
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            string path = ReadPath(conn, snapshot);
+
+            try
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                string path = ReadPath(conn, snapshot);
-
-                try
+                string body = path switch
                 {
-                    string body = path switch
-                    {
-                        var p when p.StartsWith(&quot;/cache/&quot;, StringComparison.Ordinal)
-                                =&gt; await CacheAside(db, p[&quot;/cache/&quot;.Length..]),
-                        &quot;/incr&quot; =&gt; $&quot;counter = {await db.StringIncrementAsync(&quot;play:counter&quot;)}&quot;,
-                        // The hot path: a single GET per request. wrk this one.
-                        _       =&gt; $&quot;redis = {await db.StringGetAsync(&quot;play:bench&quot;)}&quot;,
-                    };
-                    WriteText(conn, &quot;200 OK&quot;, body);
-                }
-                catch (RedisException e)
-                {
-                    WriteText(conn, &quot;500 Internal Server Error&quot;, e.Message);
-                }
-
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
+                    var p when p.StartsWith(&quot;/cache/&quot;, StringComparison.Ordinal)
+                            =&gt; await CacheAside(db, p[&quot;/cache/&quot;.Length..]),
+                    &quot;/incr&quot; =&gt; $&quot;counter = {await db.StringIncrementAsync(&quot;play:counter&quot;)}&quot;,
+                    // The hot path: a single GET per request. wrk this one.
+                    _       =&gt; $&quot;redis = {await db.StringGetAsync(&quot;play:bench&quot;)}&quot;,
+                };
+                WriteText(conn, &quot;200 OK&quot;, body);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            catch (RedisException e)
+            {
+                WriteText(conn, &quot;500 Internal Server Error&quot;, e.Message);
+            }
+
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 
@@ -7648,7 +7499,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 

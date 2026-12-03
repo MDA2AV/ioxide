@@ -98,98 +98,91 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =>
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            // Taken after every read, not once for the connection: the reactor this runs on now, which with
+            // TcpOptions.Rebalance can be another one than before the read.
+            PgPool pg = PgPool.Current;
+
+            // Drain the recv, pulling the request target out on the way past. The buffers must
+            // go back to the ring, so read what you need before returning them.
+            string path = "/";
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                // Taken after every read, not once for the connection: the reactor this runs on now, which with
-                // TcpOptions.Rebalance can be another one than before the read.
-                PgPool pg = PgPool.Current;
-
-                // Drain the recv, pulling the request target out on the way past. The buffers must
-                // go back to the ring, so read what you need before returning them.
-                string path = "/";
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
+                    if (TryReadTarget(item.AsSpan(), out ReadOnlySpan<byte> target))
                     {
-                        if (TryReadTarget(item.AsSpan(), out ReadOnlySpan<byte> target))
-                        {
-                            path = Encoding.ASCII.GetString(target);
-                        }
-                        conn.ReturnBuffer(in item);
+                        path = Encoding.ASCII.GetString(target);
                     }
+                    conn.ReturnBuffer(in item);
                 }
-
-                try
-                {
-                    string responseBody;
-
-                    if (path.StartsWith("/add/", StringComparison.Ordinal))
-                    {
-                        // Parameterized (prepared): each distinct SQL text is Parse'd once per
-                        // connection, then Bind/Execute'd on reuse - the server plans it once.
-                        long n = long.TryParse(path["/add/".Length..], out long parsed) ? parsed : 41;
-                        PgResult result = await pg.QueryAsync("SELECT $1::bigint + 1", [PgParam.Int(n)]);
-                        responseBody = $"{n}+1={result.Value}";
-                    }
-                    else if (path.StartsWith("/upper/", StringComparison.Ordinal))
-                    {
-                        // A text parameter rides the same prepared path - no SQL escaping, ever.
-                        PgResult result = await pg.QueryAsync("SELECT upper($1)", [PgParam.Text(path["/upper/".Length..])]);
-                        responseBody = $"upper={result.Value}";
-                    }
-                    else if (path.StartsWith("/rows/", StringComparison.Ordinal))
-                    {
-                        // Multiple rows stream through the inline callback as they arrive - fields
-                        // read by column name, no materialized result set.
-                        long count = Math.Clamp(long.TryParse(path["/rows/".Length..], out long c) ? c : 5, 1, 100);
-                        var values = new StringBuilder();
-                        int rows = await pg.QueryRowsAsync(
-                            $"SELECT n, n * n AS square FROM generate_series(1, {count}) AS n",
-                            row => values.Append(Encoding.ASCII.GetString(row.Field("n")))
-                                         .Append("^2=")
-                                         .Append(Encoding.ASCII.GetString(row.Field("square")))
-                                         .Append(' '));
-                        responseBody = $"rows={rows}: {values}";
-                    }
-                    else
-                    {
-                        string sql = path switch
-                        {
-                            "/sleep" => "SELECT 42 FROM pg_sleep(0.1)",
-                            "/hang"  => "SELECT pg_sleep(10)",   // outlives PLAYGROUND_PG_TIMEOUT -> torn down
-                            "/err"   => "SELECT * FROM this_table_does_not_exist",
-                            _        => "SELECT 42",
-                        };
-
-                        // io_uring send + recv to Postgres, on the same ring that accepted the
-                        // request. The continuation resumes inline, on this thread.
-                        PgResult result = await pg.QueryAsync(sql);
-                        responseBody = $"db={result.Value}";
-                    }
-
-                    conn.Write(Encoding.ASCII.GetBytes(
-                        $"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {responseBody.Length}\r\n\r\n{responseBody}"));
-                }
-                catch (PgException e)
-                {
-                    // A server error is just an exception. The connection goes back to the pool
-                    // usable - Postgres told us about a bad query, it didn't break the socket.
-                    Console.Error.WriteLine($"[pg] query failed: {e.Message}");
-                    conn.Write("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"u8);
-                }
-
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            try
+            {
+                string responseBody;
+
+                if (path.StartsWith("/add/", StringComparison.Ordinal))
+                {
+                    // Parameterized (prepared): each distinct SQL text is Parse'd once per
+                    // connection, then Bind/Execute'd on reuse - the server plans it once.
+                    long n = long.TryParse(path["/add/".Length..], out long parsed) ? parsed : 41;
+                    PgResult result = await pg.QueryAsync("SELECT $1::bigint + 1", [PgParam.Int(n)]);
+                    responseBody = $"{n}+1={result.Value}";
+                }
+                else if (path.StartsWith("/upper/", StringComparison.Ordinal))
+                {
+                    // A text parameter rides the same prepared path - no SQL escaping, ever.
+                    PgResult result = await pg.QueryAsync("SELECT upper($1)", [PgParam.Text(path["/upper/".Length..])]);
+                    responseBody = $"upper={result.Value}";
+                }
+                else if (path.StartsWith("/rows/", StringComparison.Ordinal))
+                {
+                    // Multiple rows stream through the inline callback as they arrive - fields
+                    // read by column name, no materialized result set.
+                    long count = Math.Clamp(long.TryParse(path["/rows/".Length..], out long c) ? c : 5, 1, 100);
+                    var values = new StringBuilder();
+                    int rows = await pg.QueryRowsAsync(
+                        $"SELECT n, n * n AS square FROM generate_series(1, {count}) AS n",
+                        row => values.Append(Encoding.ASCII.GetString(row.Field("n")))
+                                     .Append("^2=")
+                                     .Append(Encoding.ASCII.GetString(row.Field("square")))
+                                     .Append(' '));
+                    responseBody = $"rows={rows}: {values}";
+                }
+                else
+                {
+                    string sql = path switch
+                    {
+                        "/sleep" => "SELECT 42 FROM pg_sleep(0.1)",
+                        "/hang"  => "SELECT pg_sleep(10)",   // outlives PLAYGROUND_PG_TIMEOUT -> torn down
+                        "/err"   => "SELECT * FROM this_table_does_not_exist",
+                        _        => "SELECT 42",
+                    };
+
+                    // io_uring send + recv to Postgres, on the same ring that accepted the
+                    // request. The continuation resumes inline, on this thread.
+                    PgResult result = await pg.QueryAsync(sql);
+                    responseBody = $"db={result.Value}";
+                }
+
+                conn.Write(Encoding.ASCII.GetBytes(
+                    $"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {responseBody.Length}\r\n\r\n{responseBody}"));
+            }
+            catch (PgException e)
+            {
+                // A server error is just an exception. The connection goes back to the pool
+                // usable - Postgres told us about a bad query, it didn't break the socket.
+                Console.Error.WriteLine($"[pg] query failed: {e.Message}");
+                conn.Write("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"u8);
+            }
+
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 

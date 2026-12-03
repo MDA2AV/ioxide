@@ -607,7 +607,6 @@ internal static class KtlsHandoffEdgeTests
             finally
             {
                 session?.Dispose();
-                connection.DecRef();
             }
         }, r => TlsService.Start(r, options));
     }
@@ -850,7 +849,6 @@ internal static class KtlsHandoffEdgeTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 

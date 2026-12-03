@@ -74,6 +74,14 @@ public sealed unsafe partial class Reactor : IRingHost
     /// accepted it. Under <see cref="TcpOptions.Rebalance"/> that need not be the one it is on later
     /// (<see cref="TcpConnection.Reactor"/>).
     /// </summary>
+    /// <remarks>
+    /// The returned task is the handler's hold on the connection. When it ends, returned or thrown, the reactor lets go
+    /// of the connection for it: a FIN to a peer still connected, and the connection recycled once the peer closes. So
+    /// it must not end while anything still uses the connection, its pipes or its streams: await that first. What the
+    /// handler posted to the connection's reactor before it ended runs before the release. A thrown exception is logged.
+    /// A handler that called the now obsolete <see cref="TcpConnection.DecRef"/> early holds its connection, and its FIN,
+    /// until it returns.
+    /// </remarks>
     public Func<Reactor, TcpConnection, Task> TcpHandle = null!;
 
     /// <summary>
@@ -107,6 +115,13 @@ public sealed unsafe partial class Reactor : IRingHost
     /// Null: no handler is launched (raw engine mode, e.g. a custom <see cref="QuicConnection"/>
     /// subclass consuming its own events).
     /// </summary>
+    /// <remarks>
+    /// The returned task is the handler's hold on the connection: when it ends, returned or thrown, the reactor lets go
+    /// of it for the handler, so it must not end while anything still uses the connection: return the task that serves
+    /// it (an HTTP/3 connection's <c>RunAsync</c>), not one that ends before it. Until it ends, a request owed an
+    /// answer keeps the keep-alive pinging. <see cref="QuicConnection.DecRef"/> does nothing here. A thrown exception
+    /// is logged.
+    /// </remarks>
     public Func<Reactor, QuicConnection, Task>? QuicHandle;
 
     public void SubmitConnect(int fd, nint sockaddr, int sockaddrLen, IRingCompletion completion)

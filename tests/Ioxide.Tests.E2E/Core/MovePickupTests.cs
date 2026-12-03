@@ -104,15 +104,15 @@ internal static class MovePickupTests
                 Assert.Equal("0alive", MoveFleet.Exchange(next, "alive"));
             }, skip);
 
-            // The half-close is queued where the connection was, under the place it had there: the taker queues it again,
-            // and makes it once it has told the flush's waiter.
+            // The handler ends while the end of its send is on its way: its release goes to where the connection lands, and
+            // the half-close waits there until the flush's waiter has been told.
             runner.Test($"move pickup: let go of while the end of its send is on its way: told, then the end ({mode})", () =>
             {
                 using var errors = new ErrWatch();
                 var flushing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var flushed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var ended = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                using var fleet = new MoveFleet(2, conn => BigThenRead(conn, flushing, flushed, ended), config());
+                var end = new TaskCompletionSource();   // inline: the handler ends on the thread that completes it
+                using var fleet = new MoveFleet(2, conn => BigThenEnd(conn, flushing, flushed, end.Task), config());
                 (Socket client, TcpConnection conn) = fleet.Connect();
                 client.Send("go"u8);
                 Assert.True(flushing.Task.Wait(5_000), "the handler never flushed");
@@ -124,15 +124,14 @@ internal static class MovePickupTests
                     AssertBytes(client, null, Big);
                     Moves.WaitFor(conn, Moves.Given);
                     Assert.True(Moves.FlushOutstandingOf(conn), "the flush's waiter was told already, so this proves nothing");
-                    conn.DecRef();   // its half-close waits for the flush
-                    Thread.Sleep(300);   // past a tick of the reactor it left, which finds no place for it there
+                    end.SetResult();   // the handler ends here, its flush in flight
+                    Thread.Sleep(300);   // past a tick of the reactor it left
                 }
 
                 Assert.True(flushed.Task.Wait(EndsWithinMs), "whoever waits for the flush was never told");
                 Assert.Equal(1, flushed.Task.Result);
                 Assert.Equal(0, client.Receive(new byte[16]));   // the half-close
                 client.Dispose();
-                Assert.True(ended.Task.Wait(EndsWithinMs), "the handler never ended");
                 MoveFleet.AwaitLive(fleet.A, 0);
                 MoveFleet.AwaitLive(fleet.B, 0);
                 errors.AssertNone();
@@ -445,6 +444,21 @@ internal static class MovePickupTests
 
     // Reads "go", flushes a lot while a read waits, and reports where the flush's waiter was told and whether the read
     // that waited found the connection closed. Anything else it answers once, with the digit of its reactor.
+    // Asks for a big send, and ends with it in flight once end completes, where end was completed.
+    private static async Task BigThenEnd(TcpConnection conn, TaskCompletionSource flushing, TaskCompletionSource<int> flushed, Task end)
+    {
+        if (await MoveFleet.ReadText(conn) != "go")
+        {
+            return;
+        }
+        _ = MoveFleet.ReadText(conn);   // parked to the end
+        conn.Write(new byte[Big]);
+        _ = conn.FlushAsync().AsTask().ContinueWith(_ => flushed.SetResult(Reactor.Current?.ShardIndex ?? -1),
+            TaskContinuationOptions.ExecuteSynchronously);
+        flushing.SetResult();
+        await end;
+    }
+
     private static async Task BigThenRead(TcpConnection conn, TaskCompletionSource flushing, TaskCompletionSource<int> flushed,
         TaskCompletionSource<bool> ended)
     {
@@ -472,10 +486,6 @@ internal static class MovePickupTests
         {
             flushed.TrySetException(e);
             ended.TrySetException(e);
-        }
-        finally
-        {
-            conn.DecRef();
         }
     }
 
@@ -542,15 +552,8 @@ internal static class MovePickupTests
 
     private static async Task ReadOnly(TcpConnection conn)
     {
-        try
+        while ((await MoveFleet.ReadText(conn)).Length > 0)
         {
-            while ((await MoveFleet.ReadText(conn)).Length > 0)
-            {
-            }
-        }
-        finally
-        {
-            conn.DecRef();
         }
     }
 

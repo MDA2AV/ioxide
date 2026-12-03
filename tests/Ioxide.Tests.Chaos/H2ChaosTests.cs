@@ -15,18 +15,11 @@ internal static class H2ChaosTests
     private static int StartH2c(Http2Options? options = null, ConcurrentQueue<int>? seen = null)
         => TestServer.Start(async (_, conn) =>
     {
-        try
+        await new Http2Connection(conn, options).RunAsync(request =>
         {
-            await new Http2Connection(conn, options).RunAsync(request =>
-            {
-                seen?.Enqueue(request.StreamId);
-                return Http2Response.Text("ok");
-            });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+            seen?.Enqueue(request.StreamId);
+            return Http2Response.Text("ok");
+        });
     });
 
     private static void AssertServes(int port)
@@ -219,24 +212,17 @@ internal static class H2ChaosTests
             const int ToMax = int.MaxValue - 65535;
             int port = TestServer.Start(static async (_, conn) =>
             {
-                try
-                {
-                    await new Http2Connection(conn).RunAsync(
-                        static async (_, body, writer) =>
+                await new Http2Connection(conn).RunAsync(
+                    static async (_, body, writer) =>
+                    {
+                        writer.WriteHeaders(new Http2Response { Status = 200 });
+                        await writer.FlushAsync();
+                        while (!(await body.ReadAsync()).IsEmpty)
                         {
-                            writer.WriteHeaders(new Http2Response { Status = 200 });
-                            await writer.FlushAsync();
-                            while (!(await body.ReadAsync()).IsEmpty)
-                            {
-                            }
-                            "ok"u8.CopyTo(writer.GetSpan(2));
-                            writer.Advance(2);
-                        });
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                        }
+                        "ok"u8.CopyTo(writer.GetSpan(2));
+                        writer.Advance(2);
+                    });
             });
 
             // The response's headers come first, so its window exists before the WINDOW_UPDATE lands.
@@ -427,16 +413,9 @@ internal static class H2ChaosTests
             byte[] big = new byte[Download];
             int port = TestServer.Start(async (_, conn) =>
             {
-                try
-                {
-                    await new Http2Connection(conn).RunAsync(request => request.Path.Span.SequenceEqual("/download"u8)
-                        ? new Http2Response { Status = 200, Body = big }
-                        : Http2Response.Text(request.Body.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                await new Http2Connection(conn).RunAsync(request => request.Path.Span.SequenceEqual("/download"u8)
+                    ? new Http2Response { Status = 200, Body = big }
+                    : Http2Response.Text(request.Body.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)));
             });
 
             using var client = new H2cClient(port, timeoutMs: 30_000);

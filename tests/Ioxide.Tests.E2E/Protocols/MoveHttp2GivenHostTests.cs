@@ -49,15 +49,8 @@ internal static class MoveHttp2GivenHostTests
     {
         using var fleet = new MoveFleet(2, async conn =>
         {
-            try
-            {
-                await new Http2Connection(new Around(new TcpConnectionDualPipe(conn)), conn.RingHost)
-                    .RunAsync(_ => Http2Response.Text($"{Reactor.Current?.ShardIndex}"));
-            }
-            finally
-            {
-                conn.DecRef();
-            }
+            await new Http2Connection(new Around(new TcpConnectionDualPipe(conn)), conn.RingHost)
+                .RunAsync(_ => Http2Response.Text($"{Reactor.Current?.ShardIndex}"));
         });
         using HttpClient client = H2Client(fleet.Port, tls: false);
         string first = Get(client, "/");
@@ -92,7 +85,6 @@ internal static class MoveHttp2GivenHostTests
             finally
             {
                 ending?.Invoke(conn);   // before the connection can be recycled, which clears what it knew
-                conn.DecRef();
             }
         }, config);
     }

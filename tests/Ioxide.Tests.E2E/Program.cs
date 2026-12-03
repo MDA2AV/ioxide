@@ -32,6 +32,7 @@ internal static class Program
         TcpSweepTests.Register(runner);
         SlotTests.Register(runner);
         PooledReturnTests.Register(runner);
+        HandlerRefTests.Register(runner);
         MoveTests.Register(runner);
         MoveHostTests.Register(runner);
         MoveEndTests.Register(runner);

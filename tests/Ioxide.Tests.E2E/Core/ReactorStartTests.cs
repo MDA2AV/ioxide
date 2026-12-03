@@ -641,7 +641,6 @@ internal static class ReactorStartTests
                 {
                     TcpHandle = static (_, connection) =>
                     {
-                        connection.DecRef();
                         return Task.CompletedTask;
                     },
                     OnStart = r =>

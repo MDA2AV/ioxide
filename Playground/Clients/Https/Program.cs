@@ -111,57 +111,50 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =>
     {
-        try
-        {
-            HttpClientPool upstream = r.GetService<HttpClientPool>()!;
+        HttpClientPool upstream = r.GetService<HttpClientPool>()!;
 
-            while (true)
+        while (true)
+        {
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            string path = "/";
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                string path = "/";
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
+                    if (TryReadTarget(item.AsSpan(), out ReadOnlySpan<byte> target))
                     {
-                        if (TryReadTarget(item.AsSpan(), out ReadOnlySpan<byte> target))
-                        {
-                            path = Encoding.ASCII.GetString(target);
-                        }
-                        conn.ReturnBuffer(in item);
+                        path = Encoding.ASCII.GetString(target);
                     }
+                    conn.ReturnBuffer(in item);
                 }
-
-                try
-                {
-                    // Encrypted on the way out, decrypted on the way back, and neither shows up
-                    // here: the pool hands back the same HttpClientResponse a cleartext origin
-                    // would have produced.
-                    using HttpClientResponse response = await upstream.GetAsync(path);
-
-                    conn.Write(Encoding.ASCII.GetBytes(
-                        $"HTTP/1.1 200 OK\r\nContent-Length: {response.Body.Length}\r\n\r\n"));
-                    conn.Write(response.Body.Span);
-                }
-                catch (Exception e)
-                {
-                    // A refused certificate arrives here like any other upstream failure - the
-                    // handshake is part of opening the connection, so the pool reports it the same
-                    // way it reports a dead origin.
-                    byte[] message = Encoding.ASCII.GetBytes($"upstream: {e.Message}");
-                    conn.Write(Encoding.ASCII.GetBytes(
-                        $"HTTP/1.1 502 Bad Gateway\r\nContent-Length: {message.Length}\r\n\r\n"));
-                    conn.Write(message);
-                }
-
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            try
+            {
+                // Encrypted on the way out, decrypted on the way back, and neither shows up
+                // here: the pool hands back the same HttpClientResponse a cleartext origin
+                // would have produced.
+                using HttpClientResponse response = await upstream.GetAsync(path);
+
+                conn.Write(Encoding.ASCII.GetBytes(
+                    $"HTTP/1.1 200 OK\r\nContent-Length: {response.Body.Length}\r\n\r\n"));
+                conn.Write(response.Body.Span);
+            }
+            catch (Exception e)
+            {
+                // A refused certificate arrives here like any other upstream failure - the
+                // handshake is part of opening the connection, so the pool reports it the same
+                // way it reports a dead origin.
+                byte[] message = Encoding.ASCII.GetBytes($"upstream: {e.Message}");
+                conn.Write(Encoding.ASCII.GetBytes(
+                    $"HTTP/1.1 502 Bad Gateway\r\nContent-Length: {message.Length}\r\n\r\n"));
+                conn.Write(message);
+            }
+
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 

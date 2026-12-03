@@ -201,10 +201,6 @@ internal static class SegmentedIovLimitTests
             {
                 flushed.TrySetResult($"threw {e.GetType().Name}: {e.Message}");
             }
-            finally
-            {
-                conn.DecRef();
-            }
         }, new ServerConfig { RecvBufferSize = 4096, RecvSlots = 64, Tcp = tcp }).Port;
 
         using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveTimeout = 20_000 };
@@ -273,10 +269,6 @@ internal static class SegmentedIovLimitTests
             {
                 threw.TrySetResult($"the handler threw {e.GetType().Name}: {e.Message}");
             }
-            finally
-            {
-                conn.DecRef();
-            }
         }, new ServerConfig { RecvBufferSize = 4096, RecvSlots = 64, Tcp = tcp }).Port;
 
         using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveTimeout = 20_000 };
@@ -320,10 +312,6 @@ internal static class SegmentedIovLimitTests
             catch (Exception e)
             {
                 flushed.TrySetResult($"threw {e.GetType().Name}: {e.Message}");
-            }
-            finally
-            {
-                conn.DecRef();
             }
         }, new ServerConfig { RecvBufferSize = 4096, RecvSlots = 64, Tcp = tcp }).Port;
 
@@ -389,22 +377,15 @@ internal static class SegmentedIovLimitTests
 
         using var fleet = new MoveFleet(3, async conn =>
         {
-            try
+            while (true)
             {
-                while (true)
+                string ask = await MoveFleet.ReadText(conn);
+                if (ask.Length == 0)
                 {
-                    string ask = await MoveFleet.ReadText(conn);
-                    if (ask.Length == 0)
-                    {
-                        return;
-                    }
-                    conn.Write(Pattern(size, int.Parse(ask)));
-                    await conn.FlushAsync();
+                    return;
                 }
-            }
-            finally
-            {
-                conn.DecRef();
+                conn.Write(Pattern(size, int.Parse(ask)));
+                await conn.FlushAsync();
             }
         }, MoveFleet.Shared(tcp));
 
@@ -538,15 +519,8 @@ internal static class SegmentedIovLimitTests
     // Waits in reads, and leaves the writing to the test.
     private static async Task ReadOnly(TcpConnection conn)
     {
-        try
+        while ((await MoveFleet.ReadText(conn)).Length > 0)
         {
-            while ((await MoveFleet.ReadText(conn)).Length > 0)
-            {
-            }
-        }
-        finally
-        {
-            conn.DecRef();
         }
     }
 

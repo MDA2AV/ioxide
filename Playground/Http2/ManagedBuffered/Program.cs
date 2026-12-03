@@ -71,20 +71,13 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async (r, conn) =>
     {
-        try
+        // The connection owns the read loop from here: it parses frames, dispatches each
+        // request once its stream ends, and flushes the batch in one write.
+        await new Http2Connection(conn).RunAsync(_ => new Http2Response
         {
-            // The connection owns the read loop from here: it parses frames, dispatches each
-            // request once its stream ends, and flushes the batch in one write.
-            await new Http2Connection(conn).RunAsync(_ => new Http2Response
-            {
-                Status = 200,
-                Body = body,
-            });
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+            Status = 200,
+            Body = body,
+        });
     };
 
     threads[i] = new Thread(reactor.Run) { Name = $"reactor-{i}" };

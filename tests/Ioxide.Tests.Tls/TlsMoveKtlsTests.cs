@@ -49,42 +49,35 @@ internal static class TlsMoveKtlsTests
             var services = new TlsService[3];
             using var fleet = new MoveFleet(3, async conn =>
             {
-                try
+                TlsSession session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
+                await using var pipe = new TlsConnectionDualPipe(conn, session);
+                Task writing = Task.Run(async () =>
                 {
-                    TlsSession session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
-                    await using var pipe = new TlsConnectionDualPipe(conn, session);
-                    Task writing = Task.Run(async () =>
+                    for (int at = 0; at < Total; at += 1024)
                     {
-                        for (int at = 0; at < Total; at += 1024)
+                        Span<byte> span = pipe.Output.GetSpan(1024)[..1024];
+                        for (int i = 0; i < span.Length; i++)
                         {
-                            Span<byte> span = pipe.Output.GetSpan(1024)[..1024];
-                            for (int i = 0; i < span.Length; i++)
-                            {
-                                span[i] = (byte)((at + i) % 251);
-                            }
-                            pipe.Output.Advance(1024);
-                            if ((await pipe.Output.FlushAsync()).IsCompleted)
-                            {
-                                return;
-                            }
-                            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                            span[i] = (byte)((at + i) % 251);
                         }
-                    });
-                    while (true)
-                    {
-                        ReadResult read = await pipe.Input.ReadAsync();
-                        pipe.Input.AdvanceTo(read.Buffer.End);
-                        if (read.IsCompleted)
+                        pipe.Output.Advance(1024);
+                        if ((await pipe.Output.FlushAsync()).IsCompleted)
                         {
-                            break;
+                            return;
                         }
+                        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
                     }
-                    await writing;
-                }
-                finally
+                });
+                while (true)
                 {
-                    conn.DecRef();
+                    ReadResult read = await pipe.Input.ReadAsync();
+                    pipe.Input.AdvanceTo(read.Buffer.End);
+                    if (read.IsCompleted)
+                    {
+                        break;
+                    }
                 }
+                await writing;
             }, null, (i, reactor) => services[i] = TlsService.Start(reactor, options()));
 
             using var shuffle = new Moves.Shuffle(fleet.Reactors);
@@ -132,55 +125,48 @@ internal static class TlsMoveKtlsTests
             var services = new TlsService[3];
             using var fleet = new MoveFleet(3, async conn =>
             {
+                TlsSession session;
                 try
                 {
-                    TlsSession session;
-                    try
+                    session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
+                }
+                catch (IOException)
+                {
+                    return;
+                }
+                await using var pipe = new TlsConnectionDualPipe(conn, session);
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                long echoed = 0;
+                try
+                {
+                    while (true)
                     {
-                        session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
-                    }
-                    catch (IOException)
-                    {
-                        return;
-                    }
-                    await using var pipe = new TlsConnectionDualPipe(conn, session);
-                    await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-                    long echoed = 0;
-                    try
-                    {
-                        while (true)
+                        ReadResult read = await pipe.Input.ReadAsync().ConfigureAwait(false);
+                        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);   // off the reactor it completed on
+                        foreach (ReadOnlyMemory<byte> segment in read.Buffer)
                         {
-                            ReadResult read = await pipe.Input.ReadAsync().ConfigureAwait(false);
-                            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);   // off the reactor it completed on
-                            foreach (ReadOnlyMemory<byte> segment in read.Buffer)
+                            pipe.Output.Write(segment.Span);
+                        }
+                        echoed += read.Buffer.Length;
+                        pipe.Input.AdvanceTo(read.Buffer.End);
+                        FlushResult flushed = await pipe.Output.FlushAsync().ConfigureAwait(false);
+                        await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                        if (read.IsCompleted || flushed.IsCompleted)
+                        {
+                            if (echoed < 200_000)
                             {
-                                pipe.Output.Write(segment.Span);
+                                ends.Enqueue($"after {echoed} bytes: read completed {read.IsCompleted}, flush completed {flushed.IsCompleted}, closed {conn.IsClosed}, overflowed {conn.RecvOverflowed}, session closed {session.Closed}");
                             }
-                            echoed += read.Buffer.Length;
-                            pipe.Input.AdvanceTo(read.Buffer.End);
-                            FlushResult flushed = await pipe.Output.FlushAsync().ConfigureAwait(false);
-                            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-                            if (read.IsCompleted || flushed.IsCompleted)
-                            {
-                                if (echoed < 200_000)
-                                {
-                                    ends.Enqueue($"after {echoed} bytes: read completed {read.IsCompleted}, flush completed {flushed.IsCompleted}, closed {conn.IsClosed}, overflowed {conn.RecvOverflowed}, session closed {session.Closed}");
-                                }
-                                break;
-                            }
+                            break;
                         }
                     }
-                    catch (Exception e)
-                    {
-                        ends.Enqueue($"after {echoed} bytes: {e.GetType().Name}: {e.Message} at {e.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}");
-                        throw;
-                    }
-                    await new ReactorSwitch(conn.RingHost);   // the pipe is disposed where the connection is, as from anywhere
                 }
-                finally
+                catch (Exception e)
                 {
-                    conn.DecRef();
+                    ends.Enqueue($"after {echoed} bytes: {e.GetType().Name}: {e.Message} at {e.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}");
+                    throw;
                 }
+                await new ReactorSwitch(conn.RingHost);   // the pipe is disposed where the connection is, as from anywhere
             }, null, (i, reactor) => services[i] = TlsService.Start(reactor, options()));
             using var shuffle = moving ? new Moves.Shuffle(fleet.Reactors) : null;
 
@@ -401,10 +387,6 @@ internal static class TlsMoveKtlsTests
             catch (InvalidOperationException)
             {
                 // a read after the test disposed the pipe
-            }
-            finally
-            {
-                conn.DecRef();
             }
         }, null, (i, reactor) => services[i] = TlsService.Start(reactor, options()));
     }

@@ -43,16 +43,9 @@ internal static class MoveWrappedHttp2Tests
                 }
                 using var fleet = new MoveFleet(4, async conn =>
                 {
-                    try
-                    {
-                        IDuplexPipe pipe = new TcpConnectionDualPipe(conn);
-                        if (wrapped) pipe = new Around(pipe);
-                        await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
-                    }
-                    finally
-                    {
-                        conn.DecRef();
-                    }
+                    IDuplexPipe pipe = new TcpConnectionDualPipe(conn);
+                    if (wrapped) pipe = new Around(pipe);
+                    await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
                 });
                 using HttpClient client = new(new SocketsHttpHandler())
                 {

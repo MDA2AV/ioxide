@@ -38,14 +38,7 @@ internal static class LetGoChaosTests
 
     private static async Task Http2(Reactor _, TcpConnection conn)
     {
-        try
-        {
-            await new Http2Connection(conn).RunAsync(_ => Http2Response.Text("ok"));
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+        await new Http2Connection(conn).RunAsync(_ => Http2Response.Text("ok"));
     }
 
     private static bool H2Answers(int port) => LetGoDriver.Answers(() =>

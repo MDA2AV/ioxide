@@ -141,7 +141,7 @@ public sealed unsafe partial class Reactor
         { } address => address.ToString(),
     };
 
-    // How long a stop waits for its handlers to let go of their connections and for its ring ops to end.
+    // How long a stop waits for its handlers to return and for its ring ops to end.
     private const int StopDrainMs = 1_000;
 
     // The stop's first pass closes everything; the passes after it run as usual until nothing is held or the deadline.

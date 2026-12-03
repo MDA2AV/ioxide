@@ -384,7 +384,6 @@ internal static class TlsPipeTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -437,7 +436,6 @@ internal static class TlsPipeTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -480,7 +478,6 @@ internal static class TlsPipeTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -537,7 +534,6 @@ internal static class TlsPipeTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -594,7 +590,6 @@ internal static class TlsPipeTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -655,7 +650,6 @@ internal static class TlsPipeTests
             {
                 session?.Dispose();
             }
-            connection.DecRef();
         }
     }
 
@@ -718,7 +712,6 @@ internal static class TlsPipeTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
 
                 if (answered)
                 {
@@ -766,7 +759,6 @@ internal static class TlsPipeTests
                 {
                     report.TrySetResult((parked, next.IsCompletedSuccessfully && next.Result, connection.IsClosed));
                 }
-                connection.DecRef();
             }
         };
 
@@ -921,7 +913,6 @@ internal static class TlsPipeTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 
@@ -964,7 +955,6 @@ internal static class TlsPipeTests
             {
                 session?.Dispose();
             }
-            connection.DecRef();
         }
     }
 
@@ -1018,7 +1008,6 @@ internal static class TlsPipeTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 }

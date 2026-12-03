@@ -28,51 +28,44 @@ internal static class PgSweepTests
     {
         PgPool pool = r.GetService<PgPool>();
 
-        try
+        RecvSnapshot snapshot = await conn.ReadAsync();
+        string path = Wire.ReadPath(conn, snapshot);
+
+        string body;
+        if (path == "/timeout")
         {
-            RecvSnapshot snapshot = await conn.ReadAsync();
-            string path = Wire.ReadPath(conn, snapshot);
-
-            string body;
-            if (path == "/timeout")
+            // Both open before the first pick, so the sleep lands on index 0 with a live connection after it.
+            var timer = new RingTimer(r);
+            while (pool.ConnectionCount < 2)
             {
-                // Both open before the first pick, so the sleep lands on index 0 with a live connection after it.
-                var timer = new RingTimer(r);
-                while (pool.ConnectionCount < 2)
-                {
-                    await timer.DelayAsync(10);
-                }
-
-                try
-                {
-                    await pool.QueryAsync("SELECT pg_sleep(30)");
-                    body = "the sleep returned";
-                }
-                catch (PgException e) when (e.Message.Contains("timed out"))
-                {
-                    // Still listed here only if this runs inline in the sweep, before it removes the connection.
-                    int listed = pool.ConnectionCount;
-                    ValueTask<PgResult> first = pool.QueryAsync("SELECT 1");
-                    ValueTask<PgResult> second = pool.QueryAsync("SELECT 2");
-                    body = $"listed={listed} first={await Outcome(first)} second={await Outcome(second)}";
-                }
-            }
-            else if (path == "/select")
-            {
-                body = (await pool.QueryAsync("SELECT 42")).Value ?? "";
-            }
-            else
-            {
-                return;   // the harness's listen probe: it must not pick, or the sleep moves off index 0
+                await timer.DelayAsync(10);
             }
 
-            Wire.Write(conn, 200, body);
-            await conn.FlushAsync();
+            try
+            {
+                await pool.QueryAsync("SELECT pg_sleep(30)");
+                body = "the sleep returned";
+            }
+            catch (PgException e) when (e.Message.Contains("timed out"))
+            {
+                // Still listed here only if this runs inline in the sweep, before it removes the connection.
+                int listed = pool.ConnectionCount;
+                ValueTask<PgResult> first = pool.QueryAsync("SELECT 1");
+                ValueTask<PgResult> second = pool.QueryAsync("SELECT 2");
+                body = $"listed={listed} first={await Outcome(first)} second={await Outcome(second)}";
+            }
         }
-        finally
+        else if (path == "/select")
         {
-            conn.DecRef();
+            body = (await pool.QueryAsync("SELECT 42")).Value ?? "";
         }
+        else
+        {
+            return;   // the harness's listen probe: it must not pick, or the sleep moves off index 0
+        }
+
+        Wire.Write(conn, 200, body);
+        await conn.FlushAsync();
     }
 
     private static async Task<string> Outcome(ValueTask<PgResult> query)

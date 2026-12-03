@@ -89,7 +89,6 @@ internal static class LineEchoHandlers
             {
                 session?.Dispose();
             }
-            connection.DecRef();
         }
     }
 
@@ -174,7 +173,6 @@ internal static class LineEchoHandlers
         finally
         {
             session?.Dispose();
-            connection.DecRef();
         }
     }
 

@@ -77,36 +77,30 @@ for (int i = 0; i < threads.Length; i++)
     // Nothing is shared between them, so nothing is locked.
     var reactor = new Reactor(i, config);
 
-    // The handler. It runs on the reactor thread and every await resumes right back on it.
+    // The handler. It runs on the reactor thread and every await resumes right back on it. When it returns, or
+    // throws, the reactor lets go of the connection: a FIN to a peer still there, and the object back to its pool.
     reactor.TcpHandle = async (r, conn) =>
     {
-        try
+        while (true)
         {
-            while (true)
+            // io_uring recv. The continuation resumes inline on this thread - no thread pool.
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            // ioxide hands you raw bytes and stays out of HTTP. This sample doesn't parse the
+            // request at all - it just returns every received buffer to the ring.
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                // io_uring recv. The continuation resumes inline on this thread - no thread pool.
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                // ioxide hands you raw bytes and stays out of HTTP. This sample doesn't parse the
-                // request at all - it just returns every received buffer to the ring.
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        conn.ReturnBuffer(in item);
-                    }
+                    conn.ReturnBuffer(in item);
                 }
-
-                // Stage into the connection's write slab, then one io_uring send.
-                conn.Write(response);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;   // peer went away
             }
-        }
-        finally
-        {
-            conn.DecRef();   // hand the connection object back to the reactor's pool
+
+            // Stage into the connection's write slab, then one io_uring send.
+            conn.Write(response);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;   // peer went away
         }
     };
 

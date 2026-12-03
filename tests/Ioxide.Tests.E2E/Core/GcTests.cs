@@ -163,7 +163,6 @@ internal static class GcTests
         }
         finally
         {
-            conn.DecRef();
             if (served)
             {
                 Interlocked.Increment(ref run.HandlersEnded);
@@ -204,7 +203,6 @@ internal static class GcTests
         {
             pipe.Input.Complete();
             pipe.Output.Complete();
-            conn.DecRef();
             if (served)
             {
                 Interlocked.Increment(ref run.HandlersEnded);
