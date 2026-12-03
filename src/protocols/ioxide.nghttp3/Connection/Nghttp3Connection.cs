@@ -23,6 +23,11 @@ namespace ioxide.nghttp3;
 /// header lists, body buffer) are pooled per connection and recycled when the handler's
 /// valid-until-return contract ends.
 ///
+/// A request nghttp3 finds malformed (RFC 9114 4.1.2) closes the whole connection with
+/// H3_MESSAGE_ERROR, and every request on it ends with it. nghttp3 treats every error it returns from
+/// reading a stream as a connection error, and allows nothing after it but deleting the connection.
+/// RFC 9114 section 8 allows treating a stream error as a connection error.
+///
 /// File layout: this file owns state, the run loop and pooling; PushToEngine (ingress into nghttp3),
 /// RunBuffered and Streamed (dispatch, per response mode), RequestBody (the streamed request body),
 /// Egress (queue/pump/pack) and Callbacks (the unmanaged shim entry points) live in the sibling partials.

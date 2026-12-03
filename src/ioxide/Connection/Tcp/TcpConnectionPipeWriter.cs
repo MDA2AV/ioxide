@@ -21,7 +21,6 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     };
 
     private bool _completed;
-    private bool _cancelRequested;
     private long _unflushed;
 
     public TcpConnectionPipeWriter(TcpConnection connection)
@@ -49,14 +48,12 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
         _unflushed += bytes;
     }
 
+    /// <summary>
+    /// Sends what was written. <paramref name="cancellationToken"/> is ignored: to end a wait, abort the connection
+    /// (<see cref="CancelPendingFlush"/> or <see cref="TcpConnection.Abort()"/>).
+    /// </summary>
     public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
     {
-        if (_cancelRequested)
-        {
-            _cancelRequested = false;
-            return new ValueTask<FlushResult>(new FlushResult(isCanceled: true, isCompleted: _completed || _conn.IsClosed));
-        }
-
         _unflushed = 0;
 
         if (_conn.TryFlushOrPark(this))
@@ -77,18 +74,19 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     // for a send, on the releasing thread for a flush its connection closed under.
     void IFlushListener.OnFlushDone()
     {
-        bool canceled = _cancelRequested;
-        _cancelRequested = false;
-
         // IsCompleted must include a closed connection, exactly as both synchronous paths above
         // report it. This one did not, so a flush that PARKED on a real send and was then released
         // by teardown told the caller the pipe was still open - and a caller doing the ordinary
         // "write until IsCompleted" loop kept producing against a peer that had gone, which is the
         // unbounded growth TcpConnection.DropStaged warns about.
-        _core.SetResult(new FlushResult(canceled, _completed || _conn.IsClosed));
+        _core.SetResult(new FlushResult(isCanceled: false, _completed || _conn.IsClosed));
     }
 
-    public override void CancelPendingFlush() => _cancelRequested = true;
+    /// <summary>
+    /// Aborts the connection (<see cref="TcpConnection.Abort()"/>): a flush waiting on it ends with the connection closed.
+    /// A writer kept past its connection's life aborts nothing.
+    /// </summary>
+    public override void CancelPendingFlush() => _conn.Abort(_generation);
 
     public override void Complete(Exception? exception = null) => _completed = true;
 

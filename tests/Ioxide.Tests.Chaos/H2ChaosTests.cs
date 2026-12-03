@@ -383,7 +383,6 @@ internal static class H2ChaosTests
 
         runner.Test("h2c: a request body past MaxRequestBytes is reset with ENHANCE_YOUR_CALM, unseen by the handler", () =>
         {
-            // The reference the nghttp2 binding is held to by its twin in Nghttp2ChaosTests.
             const int Cap = 1024 * 1024;
             const long Oversized = 16L * Cap;
             var seen = new ConcurrentQueue<int>();

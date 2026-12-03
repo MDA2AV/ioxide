@@ -23,7 +23,7 @@ public sealed unsafe partial class Reactor
 
     /// <summary>How many reactors share this server's ports (<see cref="ServerConfig.ReactorCount"/>).</summary>
     public int ShardCount => _config.ReactorCount;
-    private Ring _ring = null!;   // created on the reactor thread (DEFER_TASKRUN requires same-thread setup+enter)
+    private Ring _ring = null!;   // created on the reactor thread (DEFER_TASKRUN requires same-thread setup+enter); null for good if the kernel refuses it
 
     /// <summary>Whether the kernel is holding completions the CQ had no room for. Reactor thread only.</summary>
     internal bool CqOverflowed => _ring.CqOverflowed;

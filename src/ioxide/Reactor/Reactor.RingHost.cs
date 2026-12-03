@@ -89,14 +89,24 @@ public sealed unsafe partial class Reactor : IRingHost
     /// <see cref="Stop"/> - a kernel that refuses to create the ring included. It runs before the
     /// teardown, which drains nothing: once it returns, the clients started on the reactor stop, its
     /// listeners close and its connections are aborted, and the ring and what nothing holds are freed.
+    /// From then on it is a stopped reactor, whatever the fault, a refused ring included. When the
+    /// ring is what was refused, a ring op is refused while this runs already: there is no ring to take it.
     /// A connection still open stays allocated until the process exits, its descriptor and the
     /// receive memory it can reach included, since no completion will let it go. Handle it to log,
-    /// restart, or bring the process down deliberately.
+    /// to start a new <see cref="Reactor"/> in this one's place (a reactor runs once), or to bring the
+    /// process down deliberately.
     /// </summary>
     /// <remarks>
     /// Without a handler the exception propagates out of <see cref="Run"/>, which on a bare
-    /// <c>new Thread(reactor.Run)</c> terminates the process. Which of the two is right is the
-    /// host's call: losing one shard of N silently is as bad as taking the server down unasked.
+    /// <c>new Thread(reactor.Run)</c> terminates the process; caught around <see cref="Run"/>, it
+    /// leaves a stopped reactor too. Which of the two is right is the host's call: losing one shard
+    /// of N silently is as bad as taking the server down unasked.
+    ///
+    /// A throw from the host's code the reactor calls doesn't come here: a posted callback's, a ticker's, a stopper's, a
+    /// connection or datagram handler's and a ring op's completion's (<see cref="IRingCompletion.Complete"/>, and what it
+    /// resumes inline) are each caught and written to stderr, and the reactor goes on. One exception: a continuation hung
+    /// by hand on a connection's <see cref="TcpConnection.ReadAsync"/> or <see cref="TcpConnection.FlushAsync"/> runs
+    /// inside the dispatch of the receive or the send, and one that throws ends the reactor here.
     /// </remarks>
     public Action<Reactor, Exception>? OnFault;
 
@@ -220,8 +230,35 @@ public sealed unsafe partial class Reactor : IRingHost
 
         while (_remoteOps.TryDequeue(out RemoteOp op))
         {
-            ThreadPool.UnsafeQueueUserWorkItem(static completion => completion.Complete(-ECANCELED), op.Completion, preferLocal: false);
+            ThreadPool.UnsafeQueueUserWorkItem(static cancelled => cancelled.Reactor.CompleteClientOp(cancelled.Completion, -ECANCELED),
+                (Reactor: this, op.Completion), preferLocal: false);
         }
+    }
+
+    // A completion is its client's code, and so is the continuation it resumes inline. One that throws is reported, as a
+    // post that throws is, and whatever called it goes on: the dispatch, with the rest of its batch, where the throw would
+    // end the reactor and every connection on it; a stop, which it would make a fault; the thread pool, where it would end
+    // the process. Out of line on purpose, reached from the dispatchers by a tail jump: inlined there, the chain it inlines
+    // (a RingOpSource down to the awaiting state machine) made them save more registers on every completion, a receive's
+    // included. The JIT of .NET 10 and 11 inlines no method with a catch anyway; this keeps it so if a later one does.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CompleteClientOp(IRingCompletion completion, int result)
+    {
+        try
+        {
+            completion.Complete(result);
+        }
+        catch (Exception e)
+        {
+            ReportCompletionThrew(e);
+        }
+    }
+
+    // A call of its own: the message's builder, a local of CompleteClientOp's, would be zeroed on every completion.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReportCompletionThrew(Exception e)
+    {
+        Console.Error.WriteLine($"[r{_id}] ring op completion threw: {e}");
     }
 
     // The stop's: each op still in the table ends through its own completion, as a cancelled one does while running.
@@ -267,7 +304,7 @@ public sealed unsafe partial class Reactor : IRingHost
             // Handed over before the stop and taken after it: submitted now, it could miss the stop's one cancel.
             if (_stopRequested)
             {
-                op.Completion.Complete(-ECANCELED);
+                CompleteClientOp(op.Completion, -ECANCELED);
             }
             // The only place the two submissions have to be told apart, and off the hot path:
             // once per cross-thread handover, not once per op.

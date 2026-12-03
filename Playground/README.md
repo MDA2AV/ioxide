@@ -63,7 +63,6 @@ HTTP/1.1 framed by hand.
 | [`Tls.Ktls`](Tls/Ktls/Program.cs) | 224 | **Full kernel TLS** - both directions in the kernel. Experimental: a TLS 1.3 KeyUpdate cannot be read through `IORING_OP_RECV`. | `ioxide` |
 | [`Tls.OpenSslPipes`](Tls/OpenSslPipes/Program.cs) | 185 | The default backend through an `IDuplexPipe`. | `ioxide` |
 | [`Tls.KtlsPipes`](Tls/KtlsPipes/Program.cs) | 183 | Full kTLS through an `IDuplexPipe`. Its serve loop is byte-identical to `Tls/OpenSslPipes` - over a pipe the backend is invisible. | `ioxide` |
-| [`Tls.SslStream`](Tls/SslStream/Program.cs) | 126 | The BCL `SslStream` over `TcpConnectionStream` - portable userspace TLS, the comparison point. | `ioxide` |
 | [`Tls.MultiPort`](Tls/MultiPort/Program.cs) | 175 | Plaintext on `:8080`, TLS on `:8081`, ONE pipe serve loop for both doors - multi-port made concrete. | `ioxide` |
 | [`Tls.Sni`](Tls/Sni/Program.cs) | 169 | One port, several hosts, a certificate each, chosen by the name in the handshake. | `ioxide` |
 | [`Tls.MtlsOpenSslPipes`](Tls/MtlsOpenSslPipes/Program.cs) | 218 | The client presents a certificate too, and the handler is told which peer it got. | `ioxide` |
@@ -71,23 +70,18 @@ HTTP/1.1 framed by hand.
 
 ## HTTP/2
 
-Two interchangeable stacks: `ioxide.http2` is pure C# (framing, HPACK, flow control), `ioxide.nghttp2`
-binds the reference implementation. A sample named `Managed*` uses the first, `Nghttp2*` the second;
-the handler code is the same either way.
+`ioxide.http2` is pure C#: framing, HPACK and flow control, with no native code. The `Managed*`
+samples are its body modes; the rest put the same HTTP/2 code over TLS, SNI and `SslStream`.
 
 | Project | Lines | Shows | Packages |
 | --- | --- | --- | --- |
 | [`Http2.ManagedBuffered`](Http2/ManagedBuffered/Program.cs) | 91 | h2c with **zero native code** - framing, HPACK and flow control in C#. The one to read first. | `ioxide.http2` |
-| [`Http2.Nghttp2Buffered`](Http2/Nghttp2Buffered/Program.cs) | 91 | The same server on nghttp2. Drop-in for the above, and the parity check for it. | `ioxide.nghttp2` |
 | [`Http2.ManagedStreamedRequest`](Http2/ManagedStreamedRequest/Program.cs) | 114 | The request body arrives a chunk at a time: the handler runs once the headers are in, while the upload is still coming. | `ioxide.http2` |
 | [`Http2.ManagedStreamedResponse`](Http2/ManagedStreamedResponse/Program.cs) | 121 | The response body pushed as it is produced - each flush becomes a DATA frame. | `ioxide.http2` |
 | [`Http2.ManagedStreamedBoth`](Http2/ManagedStreamedBoth/Program.cs) | 129 | Both directions streamed in one handler. | `ioxide.http2` |
-| [`Http2.Nghttp2Response`](Http2/Nghttp2Response/Program.cs) | 98 | The streamed response on the reference implementation. | `ioxide.nghttp2` |
-| [`Http2.Nghttp2StreamedRequest`](Http2/Nghttp2StreamedRequest/Program.cs) | 112 | The streamed request body on the reference implementation. | `ioxide.nghttp2` |
 | [`Http2.Tls`](Http2/Tls/Program.cs) | 233 | h2 **and** http/1.1 on one port, chosen by ALPN. The HTTP/2 code is unchanged - only the pipe differs. | `ioxide.http2` |
 | [`Http2.Sni`](Http2/Sni/Program.cs) | 166 | A certificate per host name under h2, and why the handshake name and `:authority` are not the same question. | `ioxide.http2` |
 | [`Http2.Rotate`](Http2/Rotate/Program.cs) | 246 | Renewing a certificate on a running server: one `TlsService` per reactor, so every one of them has to be rotated. | `ioxide.http2` |
-| [`Http2.SslStream`](Http2/SslStream/Program.cs) | 126 | The same HTTP/2 over the BCL `SslStream`, via a ten-line `Stream`-to-`IDuplexPipe` adapter. | `ioxide.http2` |
 
 ## HTTP/3
 

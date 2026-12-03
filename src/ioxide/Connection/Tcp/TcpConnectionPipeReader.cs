@@ -63,7 +63,6 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
     };
 
     private bool _completed;
-    private bool _cancelRequested;
     private bool _connectionClosed;
 
     // Closed by a receive-queue overflow, which dropped data: an error, never the clean end a peer's close is.
@@ -84,22 +83,20 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
     /// </summary>
     public bool IsValid() => _conn.Generation == _generation;
 
+    /// <summary>
+    /// What the connection has received, or a wait for more. <paramref name="cancellationToken"/> is ignored: to end a
+    /// wait, abort the connection (<see cref="CancelPendingRead"/> or <see cref="TcpConnection.Abort()"/>).
+    /// </summary>
     public override ValueTask<ReadResult> ReadAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfCompleted();
-
-        if (_cancelRequested)
-        {
-            _cancelRequested = false;
-            return new ValueTask<ReadResult>(BuildResult(isCanceled: true));
-        }
 
         // Unexamined bytes (or a closed connection) complete synchronously.
         if (_heldBytes > _examined || _connectionClosed)
         {
             return LostToOverflow
                 ? ValueTask.FromException<ReadResult>(TcpConnection.RecvOverflowError())
-                : new ValueTask<ReadResult>(BuildResult(isCanceled: false));
+                : new ValueTask<ReadResult>(BuildResult());
         }
 
         // Everything held was examined - wait for new bytes. A park resets the core first (OnParking),
@@ -111,15 +108,13 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
                 return new ValueTask<ReadResult>(this, _core.Version);
             }
 
-            if (Ingest(snapshot) || _connectionClosed || _cancelRequested)
+            if (Ingest(snapshot) || _connectionClosed)
             {
                 if (LostToOverflow)
                 {
                     return ValueTask.FromException<ReadResult>(TcpConnection.RecvOverflowError());
                 }
-                bool canceled = _cancelRequested;
-                _cancelRequested = false;
-                return new ValueTask<ReadResult>(BuildResult(canceled));
+                return new ValueTask<ReadResult>(BuildResult());
             }
             // Spurious wake with nothing new: arm again.
         }
@@ -142,7 +137,7 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
     // a recv, on the closing thread for a close.
     void IRecvListener.OnRecvReady(RecvSnapshot snapshot)
     {
-        if (!Ingest(snapshot) && !_connectionClosed && !_cancelRequested)
+        if (!Ingest(snapshot) && !_connectionClosed)
         {
             // Nothing new: re-arm without completing the caller.
             _reparking = true;
@@ -155,7 +150,7 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
                         return;
                     }
 
-                    if (Ingest(snapshot) || _connectionClosed || _cancelRequested)
+                    if (Ingest(snapshot) || _connectionClosed)
                     {
                         break;
                     }
@@ -173,9 +168,7 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
             return;
         }
 
-        bool canceled = _cancelRequested;
-        _cancelRequested = false;
-        _core.SetResult(BuildResult(canceled));
+        _core.SetResult(BuildResult());
     }
 
     // Drain a snapshot into the chain. Returns true if any bytes were added.
@@ -216,25 +209,18 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
         return any;
     }
 
-    private ReadResult BuildResult(bool isCanceled)
+    private ReadResult BuildResult()
     {
         _lastSequence = _head == null
             ? default
             : new ReadOnlySequence<byte>(_head, _headConsumed, _tail!, _tail!.Memory.Length);
 
-        return new ReadResult(_lastSequence, isCanceled, _connectionClosed);
+        return new ReadResult(_lastSequence, isCanceled: false, _connectionClosed);
     }
 
     public override bool TryRead(out ReadResult result)
     {
         ThrowIfCompleted();
-
-        if (_cancelRequested)
-        {
-            _cancelRequested = false;
-            result = BuildResult(isCanceled: true);
-            return true;
-        }
 
         if (_heldBytes > _examined || _connectionClosed)
         {
@@ -242,7 +228,7 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
             {
                 throw TcpConnection.RecvOverflowError();
             }
-            result = BuildResult(isCanceled: false);
+            result = BuildResult();
             return true;
         }
 
@@ -335,7 +321,11 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
         _examined = Math.Min(examinedBytes - consumedBytes, _heldBytes);
     }
 
-    public override void CancelPendingRead() => _cancelRequested = true;
+    /// <summary>
+    /// Aborts the connection (<see cref="TcpConnection.Abort()"/>): a read waiting on it ends with the connection closed.
+    /// A reader kept past its connection's life aborts nothing.
+    /// </summary>
+    public override void CancelPendingRead() => _conn.Abort(_generation);
 
     public override void Complete(Exception? exception = null)
     {

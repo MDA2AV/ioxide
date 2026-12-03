@@ -350,13 +350,13 @@ internal static class OffReactorFlushTests
         });
     }
 
-    // Completed, at once or through the thread pool, nothing left staged that nothing would ever send, and the cancel
-    // reported by the flush it was for.
+    // Completed, at once or through the thread pool, nothing left staged that nothing would ever send, and a cancel,
+    // which aborts a connection the stop has ended already, changes none of it.
     private static void AssertFlushedAfterTheStop((string Flushed, long Staged, string Canceled) after)
     {
         Assert.True(after.Flushed is "completed" or "completed at once", $"the flush after the stop: {after.Flushed}");
         Assert.True(after.Staged == 0, $"{after.Staged} bytes still staged after the flush, which nothing will ever send");
-        Assert.True(after.Canceled is "canceled, completed" or "canceled, completed at once", $"the flush after the cancel: {after.Canceled}");
+        Assert.True(after.Canceled is "completed" or "completed at once", $"the flush after the cancel: {after.Canceled}");
     }
 
     // The handler leaves the reactor, waits on its own thread until the reactor has stopped, then writes and flushes there.
@@ -460,7 +460,7 @@ internal static class OffReactorFlushTests
                 string flushed = FlushOutcome(pipe.Output.FlushAsync());
                 long staged = pipe.Output.UnflushedBytes;
 
-                // A cancel asked for before a flush is that flush's to report, the reactor stopped or not.
+                // A cancel aborts the connection; the stopped reactor drops it, as the stop ended the connection.
                 pipe.Output.CancelPendingFlush();
                 outcome.TrySetResult((flushed, staged, FlushOutcome(pipe.Output.FlushAsync())));
             }

@@ -23,7 +23,6 @@ internal static class MoveStreamTests
             ("raw", Raw),
             ("memories", Memories),
             ("pipes", Pipes),
-            ("a stream", Streamed),
             ("on the thread pool", OnPool),
             ("reading and writing at once", Duplex),
         ];
@@ -211,24 +210,6 @@ internal static class MoveStreamTests
         finally
         {
             pipe.Input.Complete();
-        }
-    }
-
-    private static async Task Streamed(TcpConnection conn)
-    {
-        var stream = new TcpConnectionStream(conn);
-        try
-        {
-            var buffer = new byte[3_000];
-            int n;
-            while ((n = await stream.ReadAsync(buffer)) > 0)
-            {
-                await stream.WriteAsync(buffer.AsMemory(0, n));
-            }
-        }
-        finally
-        {
-            stream.Dispose();
         }
     }
 

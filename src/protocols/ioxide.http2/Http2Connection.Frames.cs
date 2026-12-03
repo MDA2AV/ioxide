@@ -103,7 +103,7 @@ public sealed partial class Http2Connection
             case FrameType.Ping:         HandlePing(header, payload); break;
             case FrameType.RstStream:    HandleRstStream(header, payload); break;
             case FrameType.Priority:     HandlePriority(header, payload); break;
-            case FrameType.GoAway:       _failed = true; break;
+            case FrameType.GoAway:       HandleGoAway(header, payload); break;
 
             // RFC 9113 8.4: a server never receives a push, so a client that sends one is broken.
             case FrameType.PushPromise:  GoAway(Http2Error.ProtocolError); break;
@@ -235,6 +235,16 @@ public sealed partial class Http2Connection
 
         if (!open)
         {
+            if (_peerGoingAway)
+            {
+                // A stream opened after the client's GOAWAY would hold open a connection that is closing. Its block
+                // is decoded aside, as HPACK must be, and it is reset with REFUSED_STREAM, which tells the client
+                // that nothing of it was processed, so it may send it again on another connection (RFC 9113 8.7).
+                _discardBlock.StreamId = header.StreamId;
+                DiscardHeaderBlock(header, block);
+                return;
+            }
+
             if (_streams.Count >= _options.MaxConcurrentStreams)
             {
                 // Past the limit we advertised. The block still has to be DECODED - HPACK is one
@@ -872,6 +882,38 @@ public sealed partial class Http2Connection
         new FrameHeader(8, FrameType.Ping, FrameFlags.Ack, 0).Write(frame);
         payload.CopyTo(frame[FrameHeader.Size..]);
         Stage(frame);
+    }
+
+    /// <summary>
+    /// The client's GOAWAY. Its last stream id is about streams the server opened, which this one never does,
+    /// so the client's own are untouched. With NO_ERROR it is a graceful shutdown (RFC 9113 6.8), the client
+    /// waiting for the streams it has open: they are served to their end, a stream it opens after it is
+    /// refused, and the connection closes once the last is done (<see cref="CloseIfDrained"/>). Any other code
+    /// reports a connection error, after which the client must close the connection (5.4.1): it reads no more
+    /// answers, and what went wrong may be state both sides keep, HPACK or a window, so the connection ends
+    /// here, as it always did. A later GOAWAY with an error code ends a graceful close the same way.
+    /// </summary>
+    private void HandleGoAway(in FrameHeader header, ReadOnlySpan<byte> payload)
+    {
+        // RFC 9113 6.8: the connection's, and its last stream id and error code are not optional (4.2).
+        if (header.StreamId != 0)
+        {
+            GoAway(Http2Error.ProtocolError);
+            return;
+        }
+        if (payload.Length < 8)
+        {
+            GoAway(Http2Error.FrameSizeError);
+            return;
+        }
+
+        if (BinaryPrimitives.ReadUInt32BigEndian(payload[4..]) != Http2Error.NoError)
+        {
+            _failed = true;
+            return;
+        }
+
+        _peerGoingAway = true;
     }
 
     private void HandleRstStream(in FrameHeader header, ReadOnlySpan<byte> payload)

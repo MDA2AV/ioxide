@@ -194,4 +194,31 @@ public sealed unsafe partial class Reactor
         shutdown(conn.ClientFd, SHUT_RDWR);
         conn.MarkClosed();
     }
+
+    /// <summary>
+    /// <see cref="TcpConnection.Abort()"/> on the reactor serving the connection: it ends as one whose time is up does.
+    /// A connection in another life, or not this reactor's, is left alone.
+    /// </summary>
+    internal void TcpAbort(TcpConnection conn, int generation)
+    {
+        int slot = conn.Slot;
+        if (conn.Generation != generation || (uint)slot >= (uint)_slots.Length || _slots[slot] != conn || conn.SweepClosed)
+        {
+            return;
+        }
+
+        // What was flushed before the abort goes out ahead of its FIN: a flush asked for from another thread can still be
+        // in the flush queue, and a send waits in the ring until the pass submits it.
+        DrainFlushQ();
+        while (_ring.SubmitAndWait(0) > 0)
+        {
+        }
+
+        TcpSweepClose(conn);
+        if (conn.UseZc && conn.FlushSubmitted)
+        {
+            ResetPeer(conn.ClientFd);   // a zero-copy send's buffer stays the kernel's until the peer takes it: the reset frees it
+        }
+        CloseCondemnedStarved();   // a recv parked on -ENOBUFS has no completion for the shutdown to end
+    }
 }

@@ -39,13 +39,11 @@
 
   <main class="doc">
     <h1>TLS</h1>
-    <p class="lead">ioxide gives you two ways to serve TLS, with a deliberate trade-off between
-    them. <b><code>ioxide.tls</code></b> is the native path: the handshake runs over the ring,
-    BoringSSL (bundled in the package) does the record crypto in both directions by default, and
-    kernel TLS transmit offload is one flag away for the deployments that can use it. <b>SslStream</b> over
-    <code>TcpConnectionStream</code> is the portable path: fully managed, full-featured, and a bit
-    slower. Both terminate on a <a href="multiport.html">dedicated port</a> and need nothing from
-    the core engine beyond what is already public - and both ship <b>inside the <code>ioxide</code>
+    <p class="lead">ioxide serves TLS with <b><code>ioxide.tls</code></b>: the handshake runs over
+    the ring, BoringSSL (bundled in the package) does the record crypto in both directions by
+    default, and kernel TLS transmit offload is one flag away for the deployments that can use it.
+    It terminates on a <a href="multiport.html">dedicated port</a>, needs nothing from the core
+    engine beyond what is already public, and ships <b>inside the <code>ioxide</code>
     package</b>. The namespace is still <code>ioxide.tls</code>, but there is no separate
     PackageReference to add.</p>
 
@@ -53,14 +51,12 @@
     hand-off work is in <a href="dev-tls.html">ioxide.tls internals</a>.</div>
 
     <table>
-      <tr><th></th><th><code>ioxide.tls</code></th><th>SslStream + <code>TcpConnectionStream</code></th></tr>
-      <tr><td>crypto</td><td>BoringSSL, bundled; kernel TX offload opt-in</td><td>fully managed</td></tr>
-      <tr><td>copies</td><td>one staged copy; zero-copy send under kTLS TX</td><td>buffered both ways</td></tr>
-      <tr><td>TLS versions</td><td>1.2 and 1.3 (1.3 only under kTLS)</td><td>1.2 and 1.3</td></tr>
-      <tr><td>features</td><td>ALPN; resumption in the default mode (tickets are per-reactor)</td><td>client certs, resumption, everything</td></tr>
-      <tr><td>dependency</td><td>none - BoringSSL ships in the package (<code>tls</code> module only for kTLS)</td><td>none - portable</td></tr>
-      <tr><td>throughput</td><td>baseline</td><td>~0.65&times; (measured)</td></tr>
-      <tr><td>role</td><td><b>fast path</b></td><td><b>compatibility path</b></td></tr>
+      <tr><th></th><th><code>ioxide.tls</code></th></tr>
+      <tr><td>crypto</td><td>BoringSSL, bundled; kernel TX offload opt-in</td></tr>
+      <tr><td>copies</td><td>one staged copy; zero-copy send under kTLS TX</td></tr>
+      <tr><td>TLS versions</td><td>1.2 and 1.3 (1.3 only under kTLS)</td></tr>
+      <tr><td>features</td><td>ALPN; client certificates (<code>ClientCaPath</code>, <code>RequireClientCertificate</code>); resumption in the default mode (tickets are per-reactor)</td></tr>
+      <tr><td>dependency</td><td>none - BoringSSL ships in the package (<code>tls</code> module only for kTLS)</td></tr>
     </table>
 
     <h2>kTLS: the model</h2>
@@ -187,6 +183,12 @@ reactor.OnStart = r =&gt; TlsService.Start(r, options);</code></pre>
     (<code>SSL_CTX_set_num_tickets(0)</code>): a ticket would consume a record sequence number after
     the handshake and desync the hand-off, which assumes the first application record is sequence
     zero.</p>
+    <p>The kernel takes only an established socket. A client whose FIN is in by the time its
+    Finished has been read - one that sends its request and half-closes - is refused
+    <code>TCP_ULP</code>; that connection keeps BoringSSL in both directions, and its session reports
+    <code>KernelTx</code> false. Whether it is answered is as in BoringSSL mode: the reactor ends a
+    connection when it reads the peer's FIN, so only an answer flushed before that goes out, which a
+    handler answering in the turn that brought the request does.</p>
 
     <h2>ALPN: choosing the protocol</h2>
     <p><code>TlsOptions.Alpn</code> is an <b>ordered list, most preferred first</b>. RFC 7301 carries
@@ -204,7 +206,7 @@ if (tls.NegotiatedAlpn == "h2")
     // The pipe decrypts as it is read, so the HTTP/2 code below is
     // byte-for-byte the h2c version.
     await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
-    await new Nghttp2Connection(pipe).RunAsync(request =&gt; new Nghttp2Response
+    await new Http2Connection(pipe).RunAsync(request =&gt; new Http2Response
     {
         Status = 200,
         Body   = body,
@@ -217,12 +219,11 @@ if (tls.NegotiatedAlpn == "h2")
     <p><code>TlsConnectionDualPipe</code> is what makes the branch cheap. It is an
     <code>IDuplexPipe</code> whose reader decrypts on the way in and whose writer delegates to the
     connection's - so a protocol implementation that takes a pipe never learns whether TLS is
-    involved. <code>Nghttp2Connection</code>, <code>Http2Connection</code> and a
-    <code>Stream</code>-based <code>SslStream</code> path are all the same code with a different
-    constructor argument. Both HTTP/2 servers are on the
+    involved. <code>Http2Connection</code> runs the same code over the ring or over this pipe, with a
+    different constructor argument. Both are on the
     <a href="../index.html">examples browser</a>, and
     <a href="https://github.com/MDA2AV/ioxide/tree/main/Playground/Http2">Playground/Http2</a> has
-    the four variants in full.</p>
+    them in full.</p>
 
     <h2>kTLS: receive, and the one limitation</h2>
     <p>The transmit side is kernel-offloaded; the <b>receive side is userspace</b>. Each inbound
@@ -260,8 +261,11 @@ if (tls.NegotiatedAlpn == "h2")
     while userspace decrypted. That asymmetry is now something you opt into, because it is not free
     and it was not faster. Handlers should write through
     <code>TlsSession.Write(connection, plaintext)</code>, which is correct in both modes - a bare
-    <code>connection.Write</code> is only safe with kTLS on, and puts <b>cleartext on the wire</b>
-    without it.</p>
+    <code>connection.Write</code> is only right where the kernel encrypts. That is the session's
+    <code>KernelTx</code>, not the option's: a client whose FIN came in with its Finished is served by
+    BoringSSL even with the option on. Anywhere BoringSSL encrypts, the connection's own writes
+    (<code>Write</code>, <code>GetSpan</code>, <code>ReadFileAsync</code>) throw rather than put
+    <b>cleartext on the wire</b>.</p>
     <table>
       <tr><th></th><th><code>KernelTx = true</code></th><th>default (BoringSSL)</th></tr>
       <tr><td><code>tls</code> kernel module</td><td>required</td><td>not needed</td></tr>
@@ -304,50 +308,10 @@ if (tls.NegotiatedAlpn == "h2")
     cannot show. The remaining gap to plaintext is the AES-GCM work itself, which no TLS
     implementation avoids.</p>
 
-    <h2>SslStream over TcpConnectionStream</h2>
-    <p>When you want TLS without the kernel module, or you need TLS 1.2 clients, client
-    certificates, or session resumption, use the BCL's <code>SslStream</code> over a
-    <code>TcpConnectionStream</code>. <code>TcpConnectionStream</code> is a general-purpose
-    <code>Stream</code> over a connection (in the core engine), so this path needs nothing from
-    <code>ioxide.tls</code> at all:</p>
-<pre><code class="language-csharp">reactor.TcpHandle = async (r, conn) =&gt;
-{
-    var ssl = new SslStream(new TcpConnectionStream(conn), leaveInnerStreamOpen: false);
-    await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
-    {
-        ServerCertificate    = cert,
-        ApplicationProtocols = [SslApplicationProtocol.Http11],
-        EnabledSslProtocols  = SslProtocols.Tls12 | SslProtocols.Tls13,
-    });
-
-    var buffer = new byte[8192];
-    while (true)
-    {
-        int n = await ssl.ReadAsync(buffer);   // SslStream decrypts
-        if (n == 0) break;
-        await ssl.WriteAsync(response);        // SslStream encrypts
-    }
-    ssl.Dispose();
-};</code></pre>
-    <p><b>It stays on the reactor.</b> <code>TcpConnectionStream</code> is built on the same
-    <code>RunContinuationsAsynchronously = false</code> value-task sources as the rest of the
-    engine, and <code>SslStream</code> uses <code>ConfigureAwait(false)</code> and does its crypto
-    inline - so for request/response traffic the whole thing resumes inline on the reactor thread,
-    handshake included. (Measured: zero thread-pool hops across millions of requests.) The one case
-    that would hop is genuinely concurrent read+write on a single <code>SslStream</code> - a
-    full-duplex pattern like WebSockets - where its internal lock parks one side on the pool.
-    Plain HTTP never does that.</p>
-    <p><b>The trade-off is throughput.</b> <code>SslStream</code> buffers and copies on both sides
-    and does all crypto in managed code, so it runs around 0.65&times; the throughput of kTLS on
-    the same workload. In return you get TLS 1.2 and 1.3, client certificates, resumption, and zero
-    native dependencies - portable to any OS. The <code>TcpConnectionStream</code> bridge itself is
-    allocation-free and is not the bottleneck; the cost is <code>SslStream</code>'s own.</p>
-
     <h2>Which to use</h2>
-    <p>Three options, not two - and the middle one is new. It used to be that wanting TLS 1.2 or
-    resumption meant leaving the ring for <code>SslStream</code>. It no longer does: the default
-    gives both on the ring-native path. Client certificates remain the exception - the ring-native
-    path does not do mTLS, so that still means <code>SslStream</code>.</p>
+    <p><code>ioxide.tls</code> has two modes. TLS 1.2 and resumption come with the default; client
+    certificates work in both (<code>ClientCaPath</code> or <code>ClientCaPem</code>, and
+    <code>RequireClientCertificate</code>).</p>
     <ul>
       <li><b>kTLS</b> (<code>KernelTx = true</code> is the deployable hybrid - kernel TX,
       BoringSSL RX; add <code>KernelRx = true</code> for both directions, which is experimental)
@@ -358,18 +322,14 @@ if (tls.NegotiatedAlpn == "h2")
       that lacks one; TLS 1.2 available, any ciphersuite, resumption back, and no
       handshake-alignment constraint. Cheaper than kTLS at every size here - see the table above. Sample:
       <a href="https://github.com/MDA2AV/ioxide/tree/main/Playground/Tls/OpenSsl">Tls/OpenSsl</a>.</li>
-      <li><b>SslStream</b> over <code>TcpConnectionStream</code> &rarr; now only for what BoringSSL
-      itself cannot give you, or when you want the BCL's stack specifically. It is the slowest of the
-      three, because every byte is encrypted in userspace <em>and</em> copied through a
-      <code>Stream</code>.</li>
     </ul>
-    <p>Serving from an <code>IDuplexPipe</code> makes the first two indistinguishable in your code:
+    <p>Serving from an <code>IDuplexPipe</code> makes the two indistinguishable in your code:
     <code>TlsConnectionDualPipe</code> picks its halves from the session, so the same handler runs
     on either backend with no branch. That is what
     <a href="https://github.com/MDA2AV/ioxide/tree/main/Playground/Tls/Pipes">Tls/Pipes</a>
     demonstrates - one handler, two backends, one flag between them.</p>
-    <p>All of them ride a dedicated port via <a href="multiport.html">multi-port</a>, so you can
-    serve plaintext on one port and any TLS path on another from the same reactors.</p>
+    <p>Both ride a dedicated port via <a href="multiport.html">multi-port</a>, so you can
+    serve plaintext on one port and TLS on another from the same reactors.</p>
 
     <h2>Kernel decryption, and why it is off</h2>
     <p><code>TlsOptions.KernelRx</code> hands inbound records to the kernel as well, after which an
@@ -380,7 +340,9 @@ if (tls.NegotiatedAlpn == "h2")
       <li>The handoff must land on a record boundary. Whatever the handshake already pulled off the
       socket is invisible to the kernel, so the record sequence it starts at has to account for it -
       and a <em>partial</em> record left behind cannot be accounted for at all, because those bytes
-      are gone. That connection silently keeps the userspace reader.</li>
+      are gone. The handshake waits for the rest of that record, for about a second and up to
+      1 MiB; past either, or once the client's FIN is in, the connection silently keeps the
+      userspace reader.</li>
       <li>A non-application-data record - a TLS 1.3 <code>KeyUpdate</code>, or an alert - is only
       retrievable through <code>recvmsg</code> with a control message. The TCP hot path uses
       <code>IORING_OP_RECV</code>, which carries none, so the kernel refuses the read and the

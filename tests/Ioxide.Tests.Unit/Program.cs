@@ -30,15 +30,9 @@ internal static class Program
         Http2TrailerTests.Register(runner);
         Http2PseudoHeaderTests.Register(runner);
         Http2ContentLengthTests.Register(runner);
-        Nghttp2StreamCloseTests.Register(runner);
         Http2HeaderListTests.Register(runner);
-        Nghttp2HeaderListTests.Register(runner);
-        Nghttp2OversizedResponseTests.Register(runner);
-        Nghttp2NullAnswerTests.Register(runner);
         Http2RequestHeaderTests.Register(runner);
         Http2RequestReuseTests.Register(runner);
-        Nghttp2RequestReuseTests.Register(runner);
-        Nghttp2HasBodyTests.Register(runner);
         Http2StreamedBodyTests.Register(runner);
         Http2FlowControlTests.Register(runner);
         Http2ReceiveWindowTests.Register(runner);
@@ -46,8 +40,6 @@ internal static class Program
         Http2BufferedCreditTests.Register(runner);
         Http2EarlyAnswerTests.Register(runner);
         Http2EarlyAnswerGuardTests.Register(runner);
-        Nghttp2ResetResponseTests.Register(runner);
-        Nghttp2EarlyAnswerTests.Register(runner);
         Http2PeerClosedFlushTests.Register(runner);
         Http2StreamResetTests.Register(runner);
         Http2ControlFrameTests.Register(runner);
@@ -58,6 +50,7 @@ internal static class Program
         Http2MalformedTrailerTests.Register(runner);
         Http2FieldValidityTests.Register(runner);
         HpackEncodeTests.Register(runner);
+        Http2PeerGoAwayTests.Register(runner);
         Http2HpackDecodeTests.Register(runner);
         QpackStaticEncodeTests.Register(runner);
         AlpnSelectTests.Register(runner);
@@ -73,6 +66,7 @@ internal static class Program
         RecvQueueExtendTests.Register(runner);
         StoppedPostTests.Register(runner);
         StoppedReturnTests.Register(runner);
+        LateReturnTests.Register(runner);
         HttpClientGrowthTests.Register(runner);
         FlushArmOrderTests.Register(runner);
 

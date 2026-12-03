@@ -145,7 +145,7 @@ for pass in $(seq "$PASSES"); do
     cell h1-ktls-tx   $B/Tls/KtlsTx/bin/Release/net11.0/Playground.Tls.KtlsTx     8444 h1s "$body"
     cell h1-ktls      $B/Tls/Ktls/bin/Release/net11.0/Playground.Tls.Ktls         8445 h1s "$body"
 
-    cell h2-plaintext $B/Http2/Nghttp2/bin/Release/net11.0/Playground.Http2.Nghttp2 8081 h2c "$body"
+    cell h2-plaintext $B/Http2/ManagedBuffered/bin/Release/net11.0/Playground.Http2.ManagedBuffered 8081 h2c "$body"
     cell h2-openssl   $B/Http2/Tls/bin/Release/net11.0/Playground.Http2.Tls         8446 h2  "$body" PLAYGROUND_KTLS_TX=0 PLAYGROUND_KTLS_RX=0
     cell h2-ktls-tx   $B/Http2/Tls/bin/Release/net11.0/Playground.Http2.Tls         8447 h2  "$body" PLAYGROUND_KTLS_TX=1 PLAYGROUND_KTLS_RX=0
     cell h2-ktls      $B/Http2/Tls/bin/Release/net11.0/Playground.Http2.Tls         8448 h2  "$body" PLAYGROUND_KTLS_TX=1 PLAYGROUND_KTLS_RX=1
