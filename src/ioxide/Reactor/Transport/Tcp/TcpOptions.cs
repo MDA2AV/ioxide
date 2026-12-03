@@ -171,12 +171,12 @@ public sealed record TcpOptions
     /// <item>Flushes need none of this. One asked for on any thread, also while a read of the connection waits, as a
     /// broadcast to its websocket or a timer of the reactor it was accepted on asks for one, is sent by the reactor serving
     /// the connection by then: one asked for while the connection is between two reactors, by the reactor it comes to.</item>
-    /// <item>An HTTP/2 stack over a pipe of another kind than ioxide's, such as an <c>SslStream</c>'s, has its connection
-    /// pinned. It can't see the connection, so it stays on the reactor it began on, the busy one a move leaves: each read
-    /// is completed on the connection's reactor and goes on on the stack's, and a peer that sends faster than that reactor
-    /// reads fills the connection's recv queue (<see cref="RecvQueueEntries"/>), which resets it with all its streams. Such
-    /// a stack also ends with the reactor it began on. Given the connection or one of ioxide's two pipes, the stacks follow
-    /// their connection.</item>
+    /// <item>An HTTP/2 stack over a pipe of another kind than ioxide's, such as one the application wraps around ours,
+    /// has its connection pinned. It can't see the connection, so it stays on the reactor it began on, the busy one a
+    /// move leaves: each read is completed on the connection's reactor and goes on on the stack's, and a peer that
+    /// sends faster than that reactor reads fills the connection's recv queue (<see cref="RecvQueueEntries"/>), which
+    /// resets it with all its streams. Such a stack also ends with the reactor it began on. Given the connection or one
+    /// of ioxide's two pipes, the stacks follow their connection.</item>
     /// </list>
     /// A TLS handshake, and a connection served by Kestrel, stay where they are.
     ///

@@ -95,8 +95,6 @@ deliberately does not.
   from what the slab must hold when it is sent, so there is no BoringSSL+slab cell. Runs **one
   saturated reactor**: an earlier four-reactor version reported an 11% win where the
   single-reactor method measures 22%.
-- **`h2-matrix.sh`** - nghttp2 versus the pure-C# HTTP/2, with and without TLS, on one load
-  generator, interleaved so drift hits both arms equally.
 - **`redis-matrix.sh`** - StackExchange.Redis over the ioxide transport against StackExchange.Redis
   on its own sockets, through `Clients/RedisStackExchange`, whose transport knob is the only
   difference. Both arms are pinned to the same CPUs, so StackExchange.Redis's own threads cannot
@@ -111,21 +109,12 @@ deliberately does not.
   `wrk` - and its numbers compare only with each other, never with `wrk`'s:
   `bash bench/ab.sh origin/main HEAD Tls/OpenSslPipes`.
 
-## A caution the HTTP/2 matrix earned
+## A caution about h2load
 
-Measured here at 2 reactors, 64 connections, 32 streams, a 2-byte body, the pure-C# server runs
-2.7x nghttp2 cleartext and 2.5x over TLS, at about a third of the CPU per request. TLS costs
-**both** the same 0.05us per request - identical absolute cost from the same TLS library - so it only
-looks like a bigger hit on the faster server.
-
-That ordering narrows as reactors rise and connections-per-reactor falls (2.76x at 2 reactors,
-1.48x at 16), and a 2-byte body measures framing and HPACK rather than moving data, so it should
-not be read as a general claim.
-
-The reason this section exists: a previously documented run of the same comparison used
-`h2load -n 300000`, which **completes in 190 milliseconds** - connection setup and ramp, never
-steady state - and reported the two as equal. Prefer `-D` over `-n`, and check the reported
-duration before believing a throughput number.
+A previously documented comparison of two HTTP/2 servers used `h2load -n 300000`, which
+**completes in 190 milliseconds** - connection setup and ramp, never steady state - and reported
+the two as equal. Prefer `-D` over `-n`, and check the reported duration before believing a
+throughput number.
 
 Numbers are hardware-specific. Compare runs on one machine; never commit them as truth.
 

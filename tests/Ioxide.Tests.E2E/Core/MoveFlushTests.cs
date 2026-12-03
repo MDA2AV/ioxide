@@ -95,34 +95,6 @@ internal static class MoveFlushTests
             AssertSent(client, said);
         });
 
-        runner.Test("move flush: one through a stream, from another thread while its connection is between two reactors, is sent", () =>
-        {
-            var streams = new ConcurrentDictionary<TcpConnection, TcpConnectionStream>();
-            using var fleet = new MoveFleet(2, async conn =>
-            {
-                var stream = streams[conn] = new TcpConnectionStream(conn);
-                try
-                {
-                    while (await stream.ReadAsync(new byte[16]) > 0)
-                    {
-                    }
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
-            });
-            (Socket client, TcpConnection conn) = fleet.Connect();
-            Task said;
-            using (InTransit(conn, fleet.B))
-            {
-                TcpConnectionStream stream = streams[conn];
-                said = Task.Run(async () => await stream.WriteAsync("push"u8.ToArray()));
-                AwaitAskedFor(conn);
-            }
-            AssertSent(client, said);
-        });
-
         runner.Test("move flush: after one from another thread while its connection is between two reactors, it can be flushed again", () =>
         {
             using var fleet = new MoveFleet(2, ReadOnly);
