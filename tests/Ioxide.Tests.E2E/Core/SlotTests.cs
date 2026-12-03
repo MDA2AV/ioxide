@@ -93,7 +93,7 @@ internal static class SlotTests
         {
             var failed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 if (await EchoOnce(conn) != 0)
                 {
@@ -122,7 +122,7 @@ internal static class SlotTests
         {
             var holding = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 if (await EchoOnce(conn) != 0)
                 {
@@ -163,7 +163,7 @@ internal static class SlotTests
             {
                 const int Held = 70_000;
                 int lowest = int.MaxValue;
-                (int port, Reactor _, Thread _) = TestServer.StartConfigured(async (_, conn) =>
+                (int port, Reactor _, Thread _) = TestServer.StartConfigured(async conn =>
                 {
                     InterlockedMin(ref lowest, SlotOf(conn));
                     while (true)
@@ -228,7 +228,7 @@ internal static class SlotTests
             runner.Test($"slots: under churn, each client gets its own answer ({name})", () =>
             {
                 const int Threads = 16, PerThread = 150;
-                (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async (_, conn) =>
+                (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async conn =>
                 {
                     while (true)
                     {
@@ -293,7 +293,7 @@ internal static class SlotTests
 
     private static ServerConfig Shared(TcpOptions tcp) => new() { Tcp = tcp, RecvSlots = 1024, RecvBufferSize = 4096 };
 
-    private static async Task Echo(Reactor reactor, TcpConnection conn)
+    private static async Task Echo(TcpConnection conn)
     {
         while (await EchoOnce(conn) != 0)
         {

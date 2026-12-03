@@ -62,7 +62,7 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         while (true)
         {
@@ -75,10 +75,10 @@ for (int i = 0; i < threads.Length; i++)
 
             // Ordinary thread-pool work, awaited from a reactor handler, then home again.
             string json = await Task.Run(static () => JsonSerializer.Serialize("hello world"));
-            await new ReactorSwitch(r);
+            await new ReactorSwitch(conn.RingHost);
 
             // We should be back on the reactor here. If not, say so once.
-            if (!r.OnReactorThread && Interlocked.Exchange(ref offReactorSeen, 1) == 0)
+            if (!conn.RingHost.OnReactorThread && Interlocked.Exchange(ref offReactorSeen, 1) == 0)
             {
                 Console.WriteLine("[taskrun] continuation resumed OFF the reactor");
             }

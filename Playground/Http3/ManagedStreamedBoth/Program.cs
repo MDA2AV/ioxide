@@ -85,7 +85,7 @@ for (int i = 0; i < threads.Length; i++)
     var reactor = new Reactor(i, config);
 
     // The handler takes both halves: the body reader to read the request, the writer to answer it.
-    reactor.QuicHandle = (r, conn) =>
+    reactor.QuicHandle = conn =>
         new Http3Connection(conn).RunAsync(async (request, body, writer) =>
         {
             bool endless = request.Path.Span.SequenceEqual("/feed"u8);

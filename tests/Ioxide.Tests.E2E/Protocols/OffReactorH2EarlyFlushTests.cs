@@ -112,7 +112,7 @@ internal static class OffReactorH2EarlyFlushTests
     private static void ServeOne(FlushTiming timing)
     {
         var pipes = new ConcurrentQueue<ProbePipe>();
-        int port = TestServer.Start(async (reactor, conn) =>
+        int port = TestServer.Start(async conn =>
         {
             var pipe = new ProbePipe(new TcpConnectionDualPipe(conn), conn, timing);
             pipes.Enqueue(pipe);
@@ -186,7 +186,7 @@ internal static class OffReactorH2EarlyFlushTests
     private static void ServeHostless(int connections)
     {
         var pipes = new ConcurrentQueue<ProbePipe>();
-        int port = TestServer.Start(async (reactor, conn) =>
+        int port = TestServer.Start(async conn =>
         {
             var pipe = new ProbePipe(new TcpConnectionDualPipe(conn), conn, FlushTiming.AfterAwait);
             pipes.Enqueue(pipe);

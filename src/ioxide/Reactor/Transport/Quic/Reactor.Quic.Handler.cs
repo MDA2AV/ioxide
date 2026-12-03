@@ -12,7 +12,7 @@ public sealed partial class Reactor
     {
         try
         {
-            await QuicHandle!(this, conn);
+            await QuicHandle!(conn);
         }
         catch (Exception e)
         {

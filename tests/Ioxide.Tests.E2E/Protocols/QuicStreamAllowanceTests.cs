@@ -289,8 +289,8 @@ internal static class QuicStreamAllowanceTests
 
     // Echo every data delivery back on its stream, fin included - the server shape whose sent fin,
     // once acked, is what lets ngtcp2 close the stream and the shim hand the allowance back.
-    private static Func<Reactor, QuicConnection, Task> EchoServer(ServerObservations obs)
-        => async (_, conn) =>
+    private static Func<QuicConnection, Task> EchoServer(ServerObservations obs)
+        => async conn =>
         {
             Interlocked.Increment(ref obs.Connections);
             while (true)
@@ -313,8 +313,8 @@ internal static class QuicStreamAllowanceTests
         };
 
     // Uni streams cannot be answered; drain them and record each stream id whose FIN arrived.
-    private static Func<Reactor, QuicConnection, Task> UniDrainServer(ServerObservations obs)
-        => async (_, conn) =>
+    private static Func<QuicConnection, Task> UniDrainServer(ServerObservations obs)
+        => async conn =>
         {
             Interlocked.Increment(ref obs.Connections);
             while (true)

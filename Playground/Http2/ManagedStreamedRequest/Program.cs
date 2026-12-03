@@ -71,7 +71,7 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         // Taking the body reader is the whole point: the handler runs at the headers and the body
         // follows through it. A handler without one would find the body whole in request.Body.

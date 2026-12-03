@@ -57,9 +57,10 @@ internal static class TlsAbortTests
     }
 
     // Echoes what the client sends through a TlsConnectionDualPipe until the connection ends; each pipe is kept.
-    private static Func<Reactor, TcpConnection, Task> EchoHandler(ConcurrentQueue<(TcpConnection, TlsConnectionDualPipe)> pipes, SemaphoreSlim ended)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> EchoHandler(ConcurrentQueue<(TcpConnection, TlsConnectionDualPipe)> pipes, SemaphoreSlim ended)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try

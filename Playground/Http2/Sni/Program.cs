@@ -122,7 +122,7 @@ for (int i = 0; i < threads.Length; i++)
     // ten names costs what serving one does.
     reactor.OnStart = r => TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         TlsSession? tls = null;
 
@@ -130,7 +130,7 @@ for (int i = 0; i < threads.Length; i++)
         {
             // The certificate is chosen inside this call, from the name the client sent. Nothing
             // after it changes: the HTTP/2 code below is what the h2c sample runs.
-            tls = await r.GetService<TlsService>()!.AcceptAsync(conn);
+            tls = await conn.Reactor.GetService<TlsService>()!.AcceptAsync(conn);
 
             await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
 

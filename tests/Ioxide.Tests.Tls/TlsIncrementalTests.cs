@@ -117,8 +117,9 @@ internal static class TlsIncrementalTests
     }
 
     // The first connection to complete a handshake is the upload; every later one echoes lines.
-    private static Func<Reactor, TcpConnection, Task> Handler(Upload upload) => async (reactor, conn) =>
+    private static Func<TcpConnection, Task> Handler(Upload upload) => async conn =>
     {
+        Reactor reactor = conn.Reactor;
         TlsSession? session = null;
         TlsConnectionDualPipe? pipe = null;
         try

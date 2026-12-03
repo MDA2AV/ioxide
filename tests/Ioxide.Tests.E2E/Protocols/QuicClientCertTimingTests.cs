@@ -56,7 +56,7 @@ internal static class QuicClientCertTimingTests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: (_, conn) =>
+                quicHandle: conn =>
                 {
                     var qc = conn as QuicEngineConnection;
 

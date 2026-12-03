@@ -285,8 +285,9 @@ internal static class HttpClientTests
             onStart: reactor => HttpClientPool.Start(reactor, options)).Port;
     }
 
-    private static async Task ProxyHandler(Reactor reactor, TcpConnection connection)
+    private static async Task ProxyHandler(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         HttpClientPool upstream = reactor.GetService<HttpClientPool>()!;
 
         while (true)
@@ -396,7 +397,7 @@ internal static class HttpClientTests
             $"HTTP/1.1 200 OK\r\n{extraHeaders}Content-Length: {body.Length}\r\n\r\n{body}"));
 
     // The origin: raw byte responses, so the client meets shapes a normal handler wouldn't emit.
-    private static async Task OriginHandler(Reactor reactor, TcpConnection connection)
+    private static async Task OriginHandler(TcpConnection connection)
     {
         while (true)
         {

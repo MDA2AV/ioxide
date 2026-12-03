@@ -117,12 +117,12 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.OnStart = r => TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         TlsSession? tls = null;
         try
         {
-            tls = await r.GetService<TlsService>().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);
 
             // From here down, nothing knows or cares which backend is in use.
             await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);

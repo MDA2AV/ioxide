@@ -122,7 +122,7 @@ internal static class SendWaitAllTests
 
     // Answers one request with this connection's op_flags and send, and whether an earlier
     // connection already used its TcpConnection. The readiness probe only connects, so it gets nothing.
-    private static Func<Reactor, TcpConnection, Task> ReportSend(HashSet<TcpConnection> seen) => async (_, conn) =>
+    private static Func<TcpConnection, Task> ReportSend(HashSet<TcpConnection> seen) => async conn =>
     {
         bool pooled;
         lock (seen)
@@ -138,7 +138,7 @@ internal static class SendWaitAllTests
         }
     };
 
-    private static Func<Reactor, TcpConnection, Task> Respond(byte[] body) => async (_, conn) =>
+    private static Func<TcpConnection, Task> Respond(byte[] body) => async conn =>
     {
         if (await Asked(conn))
         {

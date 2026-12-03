@@ -25,7 +25,7 @@ public sealed class MoveFleet : IDisposable
     {
         config ??= Shared();
         config = config with { Tcp = moves ? Movable(config.Tcp!) : config.Tcp! with { Rebalance = false } };
-        (Port, Reactors, Threads) = TestServer.StartFleet(reactors, async (_, conn) =>
+        (Port, Reactors, Threads) = TestServer.StartFleet(reactors, async conn =>
         {
             _accepted.Add(conn);
             try

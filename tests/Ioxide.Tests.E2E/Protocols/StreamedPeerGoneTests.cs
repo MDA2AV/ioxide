@@ -132,8 +132,9 @@ internal static class StreamedPeerGoneTests
     }
 
     private static int StartH2(EndlessServer server)
-        => TestServer.Start(async (reactor, conn) =>
+        => TestServer.Start(async conn =>
         {
+            Reactor reactor = conn.Reactor;
             var serve = server.For(reactor);
             await new Http2Connection(conn).RunAsync((request, writer) => serve(Path(request.Path),
                 body =>
@@ -149,8 +150,9 @@ internal static class StreamedPeerGoneTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (reactor, conn) =>
+            quicHandle: conn =>
             {
+                Reactor reactor = conn.Reactor;
                 var serve = server.For(reactor);
                 return native
                     ? new Nghttp3Connection(conn).RunAsync((request, _, writer) => serve(Path(request.Path),

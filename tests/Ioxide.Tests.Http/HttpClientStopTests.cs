@@ -80,7 +80,7 @@ internal static class HttpClientStopTests
             HttpClientPool pool = null!;
             (int port, Reactor reactor, Thread thread) = StartReactor(
                 r => pool = HttpClientPool.Start(r, new HttpClientOptions { Port = (ushort)origin.Port, PoolSize = 1 }),
-                async (_, connection) =>
+                async connection =>
                 {
                     if (await SentSomething(connection))
                     {
@@ -185,9 +185,9 @@ internal static class HttpClientStopTests
     }
 
     private static (int Port, Reactor Reactor, Thread Thread) StartReactor(Action<Reactor> onStart,
-        Func<Reactor, TcpConnection, Task>? handle = null)
+        Func<TcpConnection, Task>? handle = null)
         => TestServer.StartConfigured(
-            handle ?? ((_, connection) => Task.CompletedTask),
+            handle ?? (connection => Task.CompletedTask),
             new ServerConfig
             {
                 RecvBufferSize = 4096,

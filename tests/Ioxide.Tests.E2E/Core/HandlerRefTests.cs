@@ -245,7 +245,7 @@ internal static class HandlerRefTests
 
     private static (int Port, Reactor Reactor) Start(Func<TcpConnection, Task> handle)
     {
-        (int port, Reactor reactor, _) = TestServer.StartConfigured((_, conn) => handle(conn), new ServerConfig
+        (int port, Reactor reactor, _) = TestServer.StartConfigured(conn => handle(conn), new ServerConfig
         {
             RecvBufferSize = 1024,
             RecvSlots = 64,

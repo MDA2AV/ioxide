@@ -168,7 +168,7 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (_, connection) =>
+    reactor.QuicHandle = connection =>
         new Http3Connection(connection).RunAsync(_ =>
         {
             // What the SERVER believes it published. The client's view is the certificate it just

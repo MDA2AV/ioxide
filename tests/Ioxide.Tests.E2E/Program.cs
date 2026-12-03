@@ -43,6 +43,7 @@ internal static class Program
         MoveSendTests.Register(runner);
         MovePickupTests.Register(runner);
         RebalanceTests.Register(runner);
+        MoveClientTests.Register(runner);
         PipeReaderContractTests.Register(runner);
         WriteContractTests.Register(runner);
         AdapterEndTests.Register(runner);

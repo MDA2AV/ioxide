@@ -236,7 +236,7 @@ internal static class RotationLifecycleTests
             var options = new TlsOptions { CertificatePath = cert, KeyPath = key };
 
             int port = TestServer.StartSharded(reactors,
-                (_, r, conn) => Handlers.TlsSendFirst(r, conn),
+                (_, r, conn) => Handlers.TlsSendFirst(conn),
                 (shard, r) => services[shard] = TlsService.Start(r, options));
 
             services[0].ReplaceCertificates(new TlsCertificate
@@ -265,7 +265,7 @@ internal static class RotationLifecycleTests
             var services = new TlsService[reactors];
 
             int port = TestServer.StartSharded(reactors,
-                (_, r, conn) => Handlers.TlsSendFirst(r, conn),
+                (_, r, conn) => Handlers.TlsSendFirst(conn),
                 (shard, r) => services[shard] = TlsService.Start(r, new TlsOptions { CertificatePath = cert, KeyPath = key }));
 
             services[0].ReplaceCertificates(new TlsCertificate
@@ -301,7 +301,7 @@ internal static class RotationLifecycleTests
             var options = new TlsOptions { CertificatePath = cert, KeyPath = key };
 
             int port = TestServer.StartSharded(reactors,
-                (_, r, conn) => Handlers.TlsSendFirst(r, conn),
+                (_, r, conn) => Handlers.TlsSendFirst(conn),
                 (shard, r) => services[shard] = TlsService.Start(r, options));
 
             foreach (TlsService service in services)

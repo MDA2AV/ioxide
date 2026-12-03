@@ -193,7 +193,7 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.OnStart = r => Volatile.Write(ref services[id], TlsService.Start(r, tlsOptions));
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         TlsSession? tls = null;
 
@@ -201,7 +201,7 @@ for (int i = 0; i < threads.Length; i++)
         {
             // Whichever generation is published at this instant. A connection that is already up
             // keeps what it handshook with.
-            tls = await r.GetService<TlsService>()!.AcceptAsync(conn);
+            tls = await conn.Reactor.GetService<TlsService>()!.AcceptAsync(conn);
 
             await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
 

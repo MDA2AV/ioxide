@@ -29,7 +29,7 @@ internal static class H3Tests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static req => Nghttp3Response.Text($"hello {Encoding.ASCII.GetString(req.Path.Span)} via {Encoding.ASCII.GetString(req.Method.Span)}")));
 
             using var client = new H3TestClient("127.0.0.1", udpPort);
@@ -51,7 +51,7 @@ internal static class H3Tests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static async (_, reader) =>
                     {
                         long total = 0;
@@ -103,7 +103,7 @@ internal static class H3Tests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static async (_, _, writer) =>
                     {
                         writer.WriteHeaders(new Nghttp3Response { Status = 200 });
@@ -142,7 +142,7 @@ internal static class H3Tests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static async (_, _, writer) =>
                     {
                         writer.WriteHeaders(new Nghttp3Response { Status = 200 });
@@ -171,7 +171,7 @@ internal static class H3Tests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static async req =>
                     {
                         // Dispatch fired at end-of-stream: the body is complete before we run.
@@ -208,7 +208,7 @@ internal static class H3Tests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: (_, conn) => new Nghttp3Connection(conn, options).RunAsync(
+                quicHandle: conn => new Nghttp3Connection(conn, options).RunAsync(
                     static req =>
                     {
                         // Byte-level cookie lookup - no strings, and it sees cookie field lines
@@ -240,7 +240,7 @@ internal static class H3Tests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static req =>
                     {
                         var pairs = new List<string>();
@@ -272,7 +272,7 @@ internal static class H3Tests
             (_, int udpPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) =>
+                quicHandle: static conn =>
                 {
                     Nghttp3Connection h3 = new(conn);
                     return h3.RunAsync(req =>
@@ -319,7 +319,7 @@ internal static class H3Tests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(_ => new ClosedStreamProbe(engine)),
-            quicHandle: (reactor, conn) => serve(conn, async (path, streamId) =>
+            quicHandle: conn => serve(conn, async (path, streamId) =>
             {
                 if (!path.Span.SequenceEqual("/slow"u8))
                 {
@@ -327,7 +327,7 @@ internal static class H3Tests
                 }
 
                 HashSet<long> closed = ((ClosedStreamProbe)conn).Closed;
-                var timer = new RingTimer(reactor);
+                var timer = new RingTimer(conn.Reactor);
                 for (int i = 0; i < 1_000 && !closed.Contains(streamId); i++)
                 {
                     await timer.DelayAsync(10);

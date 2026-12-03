@@ -319,7 +319,7 @@ internal static class QuicTests
 
         var opened = new TaskCompletionSource<(ushort, Reactor)>(TaskCreationOptions.RunContinuationsAsynchronously);
         TestServer.StartQuicClientHost(
-            tcpHandle: static (_, _) => Task.CompletedTask,
+            tcpHandle: static _ => Task.CompletedTask,
             onStart: reactor =>
             {
                 reactor.QuicEnsureClientTransport();
@@ -378,7 +378,7 @@ internal static class QuicTests
 
         var opened = new TaskCompletionSource<ClientOpens>(TaskCreationOptions.RunContinuationsAsynchronously);
         TestServer.StartQuicClientHost(
-            tcpHandle: static (_, _) => Task.CompletedTask,
+            tcpHandle: static _ => Task.CompletedTask,
             onStart: reactor =>
             {
                 Exception? failed;

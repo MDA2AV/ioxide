@@ -64,7 +64,7 @@ internal static class HttpClientHttp10Tests
     private static string KeptAlive(string body)
         => $"HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: {body.Length}\r\n\r\n{body}";
 
-    private static async Task OriginHandler(Reactor reactor, TcpConnection connection)
+    private static async Task OriginHandler(TcpConnection connection)
     {
         int number = 0;
         while (true)

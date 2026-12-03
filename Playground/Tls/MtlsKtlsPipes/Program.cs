@@ -143,12 +143,12 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.OnStart = r => TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         TlsSession? tls = null;
         try
         {
-            tls = await r.GetService<TlsService>().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);
 
             // Who connected. Null means the peer offered no certificate, which only happens when
             // RequireClientCertificate is off - a certificate that failed to verify never reaches

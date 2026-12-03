@@ -21,7 +21,7 @@ internal static class HttpClientIdleCloseTests
         runner.Test("httpclient h1: the sweep replaces a pooled connection the origin closed while idle", () =>
         {
             var origin = new NumberingOrigin(closeAfterResponse: true);
-            int originPort = TestServer.Start((_, connection) => origin.ServeAsync(connection));
+            int originPort = TestServer.Start(connection => origin.ServeAsync(connection));
             int proxy = StartProxy(originPort, tls: null);
 
             (_, string first) = Client.Get(proxy, "/first");
@@ -44,7 +44,7 @@ internal static class HttpClientIdleCloseTests
             // A sweep that discarded every idle connection would pass the test above by
             // reconnecting each time; only this one notices.
             var origin = new NumberingOrigin(closeAfterResponse: false);
-            int originPort = TestServer.Start((_, connection) => origin.ServeAsync(connection));
+            int originPort = TestServer.Start(connection => origin.ServeAsync(connection));
             int proxy = StartProxy(originPort, tls: null);
 
             (_, string first) = Client.Get(proxy, "/first");
@@ -85,7 +85,7 @@ internal static class HttpClientIdleCloseTests
         runner.Test("httpclient h1: a pooled connection idle past IdleTimeoutMs is closed and reopened", () =>
         {
             var origin = new NumberingOrigin(closeAfterResponse: false);
-            int originPort = TestServer.Start((_, connection) => origin.ServeAsync(connection));
+            int originPort = TestServer.Start(connection => origin.ServeAsync(connection));
             int proxy = StartProxy(originPort, tls: null, options => options with { IdleTimeoutMs = 500 });
 
             (_, string first) = Client.Get(proxy, "/first");

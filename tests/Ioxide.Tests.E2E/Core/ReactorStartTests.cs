@@ -639,7 +639,7 @@ internal static class ReactorStartTests
                     Tcp = new TcpOptions { Port = (ushort)port, WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 64 },
                 })
                 {
-                    TcpHandle = static (_, connection) =>
+                    TcpHandle = static connection =>
                     {
                         return Task.CompletedTask;
                     },

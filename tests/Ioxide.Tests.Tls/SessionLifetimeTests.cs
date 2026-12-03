@@ -64,7 +64,7 @@ internal static class SessionLifetimeTests
             (string certPath, string keyPath) = TestCert.Ensure();
             var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath };
             var reuse = new Reuse();
-            int port = TestServer.Start((r, conn) => ReuseHandler(r, conn, reuse), r => TlsService.Start(r, options));
+            int port = TestServer.Start(conn => ReuseHandler(conn.Reactor, conn, reuse), r => TlsService.Start(r, options));
 
             // The probe's descriptor must be free before the first accept: freed after it, the second accept would take it.
             Assert.True(reuse.ProbeGone.Wait(10_000), "the harness's readiness probe never reached the handler");
@@ -143,8 +143,9 @@ internal static class SessionLifetimeTests
         }
     }
 
-    private static async Task ProbeHandler(Reactor r, TcpConnection conn)
+    private static async Task ProbeHandler(TcpConnection conn)
     {
+        Reactor r = conn.Reactor;
         TlsSession? tls = null;
         var carry = new List<byte>();
         try

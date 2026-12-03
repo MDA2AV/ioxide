@@ -199,7 +199,9 @@ public void Dispose()
     <p>One unit of file-serving capacity: a <code>RingOpSource</code> plus a native read buffer. It reads
     any descriptor (typically an <code>AssetCache</code> fd) at an offset, resumed inline.
     <code>CreatePool</code> builds a per-reactor <code>RingPool&lt;AssetReader&gt;</code> so concurrent
-    requests don't serialize on one in-flight read. One <code>ReadAsync</code> returns up to
+    requests don't serialize on one in-flight read; handlers rent with
+    <code>RingPool&lt;AssetReader&gt;.RentAsync()</code>, which takes the readers of the reactor it runs
+    on. One <code>ReadAsync</code> returns up to
     <code>Capacity</code> bytes at the given offset; for a file larger than the buffer the caller loops
     at advancing offsets until the whole file is sent (so big files aren't truncated).</p>
 <p class="src"><b>AssetReader.cs</b> · one positional read on the ring, resumed inline</p>

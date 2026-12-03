@@ -39,7 +39,7 @@ internal static class AdapterEndTests
     /// </summary>
     private static string ServeAndComplete(bool flushFirst)
     {
-        int port = TestServer.StartConfigured(async (_, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
             IDuplexPipe pipe = new TcpConnectionDualPipe(conn);
             try

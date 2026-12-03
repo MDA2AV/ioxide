@@ -60,7 +60,7 @@ internal static class ZeroCopySendTests
         var writing = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
         var flushed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        (int port, _, _) = TestServer.StartConfigured(async (_, conn) =>
+        (int port, _, _) = TestServer.StartConfigured(async conn =>
         {
             if (await Asked(conn))
             {
@@ -150,7 +150,7 @@ internal static class ZeroCopySendTests
 
     // Answers one request with the send this connection was accepted with, and whether an earlier
     // connection already used its TcpConnection. The readiness probe only connects, so it gets nothing.
-    private static Func<Reactor, TcpConnection, Task> ReportSend(HashSet<TcpConnection> seen) => async (_, conn) =>
+    private static Func<TcpConnection, Task> ReportSend(HashSet<TcpConnection> seen) => async conn =>
     {
         bool pooled;
         lock (seen)

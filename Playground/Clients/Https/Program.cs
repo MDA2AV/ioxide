@@ -109,9 +109,9 @@ for (int i = 0; i < threads.Length; i++)
         });
     };
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
-        HttpClientPool upstream = r.GetService<HttpClientPool>()!;
+        HttpClientPool upstream = conn.Reactor.GetService<HttpClientPool>()!;
 
         while (true)
         {

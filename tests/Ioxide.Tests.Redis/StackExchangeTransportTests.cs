@@ -56,7 +56,7 @@ internal static class StackExchangeTransportTests
             options.ClientName = $"ioxide-stop-{run}";
             Task<ConnectionMultiplexer> connecting = null!;
             (_, Reactor reactor, Thread thread) = TestServer.StartConfigured(
-                (_, connection) => Task.CompletedTask, new ServerConfig { Tcp = new TcpOptions() },
+                connection => Task.CompletedTask, new ServerConfig { Tcp = new TcpOptions() },
                 r => connecting = IoxideRedis.ConnectAsync(r, options));
             Assert.True(connecting.Wait(10_000), "the multiplexer never connected");
             using ConnectionMultiplexer mux = connecting.Result;
@@ -74,7 +74,7 @@ internal static class StackExchangeTransportTests
         runner.Test("redis over SE.Redis: a connect through the tunnel of a stopped reactor is refused with ObjectDisposedException and leaves no socket open", () =>
         {
             (_, Reactor reactor, Thread thread) = TestServer.StartConfigured(
-                (_, connection) => Task.CompletedTask, new ServerConfig { Tcp = new TcpOptions() });
+                connection => Task.CompletedTask, new ServerConfig { Tcp = new TcpOptions() });
             reactor.Stop();
             Assert.True(thread.Join(10_000), "the reactor did not stop");
 
@@ -110,7 +110,7 @@ internal static class StackExchangeTransportTests
 
     private static string Get((string Host, int Port) redis, string run, string path)
     {
-        int port = TestServer.Start((r, conn) => Handle(r, conn, redis, run),
+        int port = TestServer.Start(conn => Handle(conn.Reactor, conn, redis, run),
             r => r.AddService(IoxideRedis.ConnectAsync(r, Options(redis))));
         (int status, string body) = Client.Get(port, path);
         Assert.Equal(200, status);

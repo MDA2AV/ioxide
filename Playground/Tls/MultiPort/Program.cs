@@ -85,7 +85,7 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.OnStart = r => TlsService.Start(r, tlsOptions);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         TlsSession? tls = null;
         try
@@ -93,7 +93,7 @@ for (int i = 0; i < threads.Length; i++)
             // Which door? This branch is the entire difference between the two.
             if (conn.ListenerPort == tlsPort)
             {
-                tls = await r.GetService<TlsService>().AcceptAsync(conn);
+                tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);
                 await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
                 await ServeAsync(pipe, response);
             }

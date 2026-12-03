@@ -17,12 +17,13 @@ internal static class TestOrigins
     /// CRLF) and body, after <paramref name="delayMs"/> on the ring. Connections are numbered once they
     /// carry a request, so TestServer's readiness probe is not counted.
     /// </summary>
-    public static Func<Reactor, TcpConnection, Task> Route(Func<OriginRequest, (int Status, string Fields, string Body)> route,
+    public static Func<TcpConnection, Task> Route(Func<OriginRequest, (int Status, string Fields, string Body)> route,
         int delayMs = 0)
     {
         int numbered = 0;
-        return async (reactor, connection) =>
+        return async connection =>
         {
+            Reactor reactor = connection.Reactor;
             int number = 0;
             while (true)
             {

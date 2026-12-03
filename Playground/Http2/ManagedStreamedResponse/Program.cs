@@ -86,7 +86,7 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         await new Http2Connection(conn).RunAsync(async (request, writer) =>
         {

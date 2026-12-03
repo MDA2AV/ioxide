@@ -199,11 +199,11 @@ internal static class PooledReturnTests
         };
         if (rebalance)
         {
-            (int fleetPort, Reactor[] reactors, _) = TestServer.StartFleet(2, (_, conn) => Handle(conn, rig), config with { Tcp = MoveFleet.Movable(config.Tcp!) });
+            (int fleetPort, Reactor[] reactors, _) = TestServer.StartFleet(2, conn => Handle(conn, rig), config with { Tcp = MoveFleet.Movable(config.Tcp!) });
             return (fleetPort, reactors[0]);
         }
 
-        (int port, Reactor reactor, _) = TestServer.StartConfigured((_, conn) => Handle(conn, rig), config);
+        (int port, Reactor reactor, _) = TestServer.StartConfigured(conn => Handle(conn, rig), config);
 
         // The harness's listen probe goes into the pool first, so both lives take its object.
         Assert.True(SpinWait.SpinUntil(() => PoolOf(reactor).Count == 1, GraceMs), "the listen probe's connection never reached the pool");

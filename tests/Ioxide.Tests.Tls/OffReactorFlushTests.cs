@@ -422,11 +422,12 @@ internal static class OffReactorFlushTests
         return ended.Result.IsCanceled ? $"canceled, {ending}" : ending;
     }
 
-    private static Func<Reactor, TcpConnection, Task> StoppedFlushHandler(
+    private static Func<TcpConnection, Task> StoppedFlushHandler(
         Type writer, TaskCompletionSource offReactor, ManualResetEventSlim stopped,
         TaskCompletionSource<(string, long, string)> outcome)
-        => async (reactor, connection) =>
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -482,9 +483,10 @@ internal static class OffReactorFlushTests
             }
         };
 
-    private static Func<Reactor, TcpConnection, Task> QueuedFlushHandler(TaskCompletionSource<string> outcome)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> QueuedFlushHandler(TaskCompletionSource<string> outcome)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -570,9 +572,10 @@ internal static class OffReactorFlushTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_pending")]
     private static extern ref int PendingOf(TcpConnection connection);
 
-    private static Func<Reactor, TcpConnection, Task> DecryptOffReactorHandler(SemaphoreSlim send, int rounds, TaskCompletionSource<int> outcome)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> DecryptOffReactorHandler(SemaphoreSlim send, int rounds, TaskCompletionSource<int> outcome)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -627,10 +630,11 @@ internal static class OffReactorFlushTests
             }
         };
 
-    private static Func<Reactor, TcpConnection, Task> StoppedReadHandler(
+    private static Func<TcpConnection, Task> StoppedReadHandler(
         TaskCompletionSource offReactor, ManualResetEventSlim stopped, TaskCompletionSource<string> outcome)
-        => async (reactor, connection) =>
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -680,9 +684,10 @@ internal static class OffReactorFlushTests
             }
         };
 
-    private static Func<Reactor, TcpConnection, Task> DisposeOffReactorHandler(byte[] payload, ConcurrentQueue<string> faults)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> DisposeOffReactorHandler(byte[] payload, ConcurrentQueue<string> faults)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -726,8 +731,9 @@ internal static class OffReactorFlushTests
             }
         };
 
-    private static async Task ReadOffReactorHandler(Reactor reactor, TcpConnection connection)
+    private static async Task ReadOffReactorHandler(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? session = null;
         TlsConnectionDualPipe? pipe = null;
         try
@@ -790,10 +796,11 @@ internal static class OffReactorFlushTests
         }
     }
 
-    private static Func<Reactor, TcpConnection, Task> AllocationHandler(
+    private static Func<TcpConnection, Task> AllocationHandler(
         int flushes, TaskCompletionSource<(double OnReactor, double OffCaller, double OffReactor)> report)
-        => async (reactor, connection) =>
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -878,9 +885,10 @@ internal static class OffReactorFlushTests
             }
         };
 
-    private static Func<Reactor, TcpConnection, Task> CompleteHandler(byte[] payload, ConcurrentQueue<string> faults)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> CompleteHandler(byte[] payload, ConcurrentQueue<string> faults)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -932,9 +940,10 @@ internal static class OffReactorFlushTests
             }
         };
 
-    private static Func<Reactor, TcpConnection, Task> SessionWriteHandler(TaskCompletionSource<string> outcome)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> SessionWriteHandler(TaskCompletionSource<string> outcome)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             try
             {
@@ -975,10 +984,11 @@ internal static class OffReactorFlushTests
             }
         };
 
-    private static Func<Reactor, TcpConnection, Task> Handler(
+    private static Func<TcpConnection, Task> Handler(
         ConcurrentQueue<string> faults, TaskCompletionSource handlerDone, int total, int chunk)
-        => async (reactor, connection) =>
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             TaskCompletionSource? writerDone = null;

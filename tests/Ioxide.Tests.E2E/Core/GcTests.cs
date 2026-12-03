@@ -34,8 +34,8 @@ internal static class GcTests
         runner.Test("gc: forced compacting collections during 40 echo transfers and parked reads leave every byte and every handler intact", () =>
         {
             var run = new Run();
-            int rawPort = TestServer.StartConfigured((_, conn) => RawEcho(conn, run), Config()).Port;
-            int pipedPort = TestServer.StartConfigured((_, conn) => PipedEcho(conn, run), Config()).Port;
+            int rawPort = TestServer.StartConfigured(conn => RawEcho(conn, run), Config()).Port;
+            int pipedPort = TestServer.StartConfigured(conn => PipedEcho(conn, run), Config()).Port;
 
             var parked = new List<Socket>();
             var transfers = new List<Thread>();

@@ -88,7 +88,7 @@ internal static class H3BodyLimitTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (_, conn) => serve(conn, body => Volatile.Write(ref served, body)));
+            quicHandle: conn => serve(conn, body => Volatile.Write(ref served, body)));
 
         using var client = new RawH3Client("127.0.0.1", udpPort);
         client.Connect();

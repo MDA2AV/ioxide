@@ -81,7 +81,7 @@ internal static class RecvBufferReclaimTests
             // The leaky shape, on purpose: read (which pulls a buffer into the reader's chain),
             // answer, and return without Complete() and without advancing. Every connection walks
             // off with at least one buffer.
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
 
@@ -108,7 +108,7 @@ internal static class RecvBufferReclaimTests
             // holds nothing, completed after a second one registered, evicted the LIVE holder and
             // put the original leak straight back - silently, because the common path has one
             // reader and never notices.
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var first = new TcpConnectionPipeReader(conn);
                 var second = new TcpConnectionPipeReader(conn);   // now the registered holder
@@ -135,7 +135,7 @@ internal static class RecvBufferReclaimTests
             // leak reintroduced by the fix for it. TlsConnectionDualPipe.DisposeAsync produces this
             // shape on the kTLS RX column, and so does any handler that completes its reader without
             // waiting for the read it left parked.
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
 
@@ -162,7 +162,7 @@ internal static class RecvBufferReclaimTests
             // The control. Same shape, same tiny group, but the handler completes its reader - the
             // path that already worked. If this ever fails, the group is being drained by something
             // other than the defect under test and the assertion above proves nothing.
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
                 try

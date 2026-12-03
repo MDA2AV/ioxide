@@ -188,8 +188,9 @@ internal static class TruncationTests
         RegisterKernelRx(runner, ktls);
     }
 
-    private static async Task ReadUntilPeerClosesHandler(Reactor reactor, TcpConnection connection)
+    private static async Task ReadUntilPeerClosesHandler(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? session = null;
         TlsConnectionDualPipe? pipe = null;
         try
@@ -371,10 +372,11 @@ internal static class TruncationTests
     /// socket's ULP on a connection the peer has already FINed fails with ENOTCONN and the
     /// handshake is lost.
     /// </summary>
-    private static Func<Reactor, TcpConnection, Task> EndingHandler(
+    private static Func<TcpConnection, Task> EndingHandler(
         ConcurrentDictionary<string, TaskCompletionSource<Ending>> reports)
-        => async (reactor, connection) =>
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             var ending = new Ending();
@@ -546,8 +548,9 @@ internal static class TruncationTests
     }
 
     // Serves one request and closes, so the SERVER is the side that ends the stream.
-    private static async Task AnswerThenCloseHandler(Reactor reactor, TcpConnection connection)
+    private static async Task AnswerThenCloseHandler(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? session = null;
         TlsConnectionDualPipe? pipe = null;
         try
@@ -580,9 +583,10 @@ internal static class TruncationTests
 
     // Answers, sends close_notify, then holds its FIN until the client hangs up.
     // Raw, not TlsConnectionDualPipe: disposing that pipe's reader closes the connection.
-    private static Func<Reactor, TcpConnection, Task> CloseNotifyThenHoldHandler(TaskCompletionSource<bool> kernelTx)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> CloseNotifyThenHoldHandler(TaskCompletionSource<bool> kernelTx)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             try
             {

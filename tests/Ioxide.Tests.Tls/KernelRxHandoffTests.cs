@@ -185,8 +185,9 @@ internal static class KernelRxHandoffTests
         }
     }
 
-    private static async Task HandshakeOnly(Reactor reactor, TcpConnection connection)
+    private static async Task HandshakeOnly(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? session = null;
         try
         {
@@ -228,7 +229,7 @@ internal static class KernelRxHandoffTests
         ServerConfig? config = null)
     {
         var report = new TaskCompletionSource<Outcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Func<Reactor, TcpConnection, Task> handler = Handler(report, lateHandshake);
+        Func<TcpConnection, Task> handler = Handler(report, lateHandshake);
         Action<Reactor> start = r => TlsService.Start(r, options);
         int port = config is not null
             ? TestServer.StartConfigured(handler, config, start).Port
@@ -304,9 +305,10 @@ internal static class KernelRxHandoffTests
 
     private static byte Expected(int index) => (byte)(index * 7 + 13);
 
-    private static Func<Reactor, TcpConnection, Task> Handler(TaskCompletionSource<Outcome> report, bool lateHandshake)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> Handler(TaskCompletionSource<Outcome> report, bool lateHandshake)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try

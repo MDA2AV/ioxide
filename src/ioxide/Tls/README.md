@@ -13,11 +13,11 @@ reactor.OnStart = r => TlsService.Start(r, new TlsOptions
     KeyPath = "/certs/server.key",
 });
 
-reactor.Handle = async (r, conn) =>
+reactor.TcpHandle = async conn =>
 {
     TlsSession? tls = null;
     if (conn.ListenerPort == 8443)
-        tls = await r.GetService<TlsService>().AcceptAsync(conn);   // handshake (+ kTLS handoff if opted in)
+        tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);   // handshake (+ kTLS handoff if opted in)
 
     // The first request can arrive with the handshake's final flight:
     if (tls != null) Feed(tls.DrainPlaintext());

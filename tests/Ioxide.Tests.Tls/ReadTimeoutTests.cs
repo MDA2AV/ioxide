@@ -92,8 +92,9 @@ internal static class ReadTimeoutTests
         }
     }
 
-    private static async Task BusyHandler(Reactor reactor, TcpConnection connection)
+    private static async Task BusyHandler(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? session = null;
         TlsConnectionDualPipe? pipe = null;
         try
@@ -121,9 +122,10 @@ internal static class ReadTimeoutTests
         }
     }
 
-    private static Func<Reactor, TcpConnection, Task> WaitingHandler(TaskCompletionSource<bool> woke)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> WaitingHandler(TaskCompletionSource<bool> woke)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -146,9 +148,10 @@ internal static class ReadTimeoutTests
         };
 
     // Writes more than the peer will take, gives up on the flush after 300 ms and lets go mid-send.
-    private static Func<Reactor, TcpConnection, Task> LetGoMidFlush(int total, bool parkRead)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> LetGoMidFlush(int total, bool parkRead)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try
@@ -205,7 +208,7 @@ internal static class ReadTimeoutTests
         }
     }
 
-    private static int StartWith(bool kernelRx, Func<Reactor, TcpConnection, Task> handle, int readTimeoutMs = ReadTimeoutMs)
+    private static int StartWith(bool kernelRx, Func<TcpConnection, Task> handle, int readTimeoutMs = ReadTimeoutMs)
     {
         (string certPath, string keyPath) = TestCert.Ensure();
         var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelRx = kernelRx, KernelTx = kernelRx };

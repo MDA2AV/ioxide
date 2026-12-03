@@ -60,7 +60,7 @@ internal static class BufferRingPageTests
             var starts = new List<(string Ring, nint Start)>();
             for (int i = 0; i < Rings; i++)
             {
-                TestServer.StartConfigured(static (_, conn) =>
+                TestServer.StartConfigured(static conn =>
                 {
                     return Task.CompletedTask;
                 }, new ServerConfig
@@ -137,7 +137,7 @@ internal static class BufferRingPageTests
 
     // Records the ring of each connection that asks, answers so the client knows, and holds the
     // connection, and so its ring, until the client leaves. The readiness probe never asks.
-    private static Func<Reactor, TcpConnection, Task> RecordRing(List<(string Ring, nint Start)> starts) => async (_, conn) =>
+    private static Func<TcpConnection, Task> RecordRing(List<(string Ring, nint Start)> starts) => async conn =>
     {
         bool recorded = false;
         while (true)

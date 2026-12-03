@@ -66,7 +66,7 @@ internal static class Nghttp3ManyFieldsTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (_, conn) => run(new Nghttp3Connection(conn)));
+            quicHandle: conn => run(new Nghttp3Connection(conn)));
         return udpPort;
     }
 

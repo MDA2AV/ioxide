@@ -69,7 +69,7 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         // The connection owns the read loop from here: it parses frames, dispatches each
         // request once its stream ends, and flushes the batch in one write.

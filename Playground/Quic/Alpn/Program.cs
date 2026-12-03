@@ -87,7 +87,7 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = async (r, conn) =>
+    reactor.QuicHandle = async conn =>
     {
         // Peek only - the items stay queued for whichever branch takes over.
         await conn.ReadAsync();

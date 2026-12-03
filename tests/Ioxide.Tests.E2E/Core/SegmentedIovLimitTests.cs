@@ -177,7 +177,7 @@ internal static class SegmentedIovLimitTests
         byte[] body = Pattern(size);
         var flushed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        int port = TestServer.StartConfigured(async (_, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
             try
             {
@@ -250,7 +250,7 @@ internal static class SegmentedIovLimitTests
         byte[][] responses = [Pattern(Spilled, 1), "hello"u8.ToArray(), Pattern(Spilled, 2)];
         var threw = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        int port = TestServer.StartConfigured(async (_, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
             try
             {
@@ -296,7 +296,7 @@ internal static class SegmentedIovLimitTests
         byte[] body = Pattern(size, 11);
         var connection = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
         var flushed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        int port = TestServer.StartConfigured(async (_, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
             try
             {

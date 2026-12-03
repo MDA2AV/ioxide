@@ -143,7 +143,7 @@ internal static class H3BodyModeTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (_, conn) => serve(conn));
+            quicHandle: conn => serve(conn));
 
         using var client = new H3TestClient("127.0.0.1", udpPort);
         client.Connect();

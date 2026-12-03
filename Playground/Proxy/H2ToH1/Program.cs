@@ -140,14 +140,14 @@ for (int i = 0; i < threads.Length; i++)
         });
     };
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
-        HttpClientPool client = r.GetService<HttpClientPool>();
+        HttpClientPool client = conn.Reactor.GetService<HttpClientPool>();
         TlsSession? tls = null;
 
         try
         {
-            tls = await r.GetService<TlsService>().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);
 
             // The pipe decrypts as it is read, so everything below is the cleartext sample -
             // and the pipe resumes inline on this reactor, so the upstream call below does too.

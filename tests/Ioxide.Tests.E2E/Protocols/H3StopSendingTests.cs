@@ -47,7 +47,7 @@ internal static class H3StopSendingTests
     private static string BufferedOutcome(bool native)
     {
         var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        int udpPort = Start((_, conn) => native
+        int udpPort = Start(conn => native
             ? new Nghttp3Connection(conn).RunAsync(request =>
             {
                 outcome.TrySetResult($"got {request.Body.Length}");
@@ -96,7 +96,7 @@ internal static class H3StopSendingTests
             }
         }
 
-        int udpPort = Start((_, conn) => native
+        int udpPort = Start(conn => native
             ? new Nghttp3Connection(conn).RunAsync(async (_, reader, writer) =>
             {
                 writer.WriteHeaders(new Nghttp3Response { Status = 200 });
@@ -127,14 +127,14 @@ internal static class H3StopSendingTests
         var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        int udpPort = Start((reactor, conn) => native
+        int udpPort = Start(conn => native
             ? new Nghttp3Connection(conn).RunAsync(async (_, _, writer) =>
             {
                 writer.WriteHeaders(new Nghttp3Response { Status = 200 });
                 await writer.FlushAsync();
                 started.TrySetResult();
                 await stopped.Task;
-                await new ReactorSwitch(reactor);
+                await new ReactorSwitch(conn.Reactor);
                 for (int flushes = 0; flushes < limit; flushes++)
                 {
                     writer.Write("chunk"u8);
@@ -152,7 +152,7 @@ internal static class H3StopSendingTests
                 await writer.FlushAsync();
                 started.TrySetResult();
                 await stopped.Task;
-                await new ReactorSwitch(reactor);
+                await new ReactorSwitch(conn.Reactor);
                 for (int flushes = 0; flushes < limit; flushes++)
                 {
                     writer.Write("chunk"u8);
@@ -186,7 +186,7 @@ internal static class H3StopSendingTests
         var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         byte[] chunk = new byte[64 * 1024];
 
-        int udpPort = Start((_, conn) => native
+        int udpPort = Start(conn => native
             ? new Nghttp3Connection(conn).RunAsync(async (_, _, writer) =>
             {
                 writer.WriteHeaders(new Nghttp3Response { Status = 200 });
@@ -242,7 +242,7 @@ internal static class H3StopSendingTests
         return outcome.Task.Result;
     }
 
-    private static int Start(Func<Reactor, QuicConnection, Task> handle)
+    private static int Start(Func<QuicConnection, Task> handle)
     {
         (string certPath, string keyPath) = TestCert.Ensure();
         var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8, alpn: ["h3"]));

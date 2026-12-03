@@ -133,8 +133,9 @@ internal static class Http2PeerGoAwayWireTests
                 Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 64, RecvQueueEntries = 64, ReadTimeoutMs = 10_000 },
             };
 
-            (int port, _, _) = TestServer.StartConfigured(async (reactor, conn) =>
+            (int port, _, _) = TestServer.StartConfigured(async conn =>
             {
+                Reactor reactor = conn.Reactor;
                 var timer = new RingTimer(reactor);
                 bool served = false;   // the harness's readiness probe connects too, and asks nothing
                 Func<Http2Request, ValueTask<Http2Response>> handler = async _ =>

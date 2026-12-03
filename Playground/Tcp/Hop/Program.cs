@@ -60,7 +60,7 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         while (true)
         {
@@ -68,7 +68,7 @@ for (int i = 0; i < threads.Length; i++)
 
             // Off to the thread pool and back: everything after the switch runs on the reactor.
             await Task.Yield();
-            await new ReactorSwitch(r);
+            await new ReactorSwitch(conn.RingHost);
 
             while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {

@@ -410,7 +410,7 @@ internal static class EarlyAnswerTests
     }
 
     private static int StartH2(Func<Http2Connection, Task> serve)
-        => TestServer.Start(async (_, conn) =>
+        => TestServer.Start(async conn =>
         {
             await serve(new Http2Connection(conn));
         });
@@ -424,7 +424,7 @@ internal static class EarlyAnswerTests
         (string certPath, string keyPath) = TestCert.Ensure();
         var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8, alpn: ["h3"]));
         (_, int udpPort) = TestServer.StartDatagram(onDatagram: null, quicFactory: engine.CreateFactory(),
-            quicHandle: (_, conn) => serve(conn));
+            quicHandle: conn => serve(conn));
         return udpPort;
     }
 

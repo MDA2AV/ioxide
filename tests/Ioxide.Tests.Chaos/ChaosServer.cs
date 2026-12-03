@@ -37,13 +37,13 @@ public static class ChaosServer
 
     /// <summary>The big-response handler on its own, so a test can start it under a custom config
     /// (e.g. a segmented write-overflow strategy).</summary>
-    public static Func<Reactor, TcpConnection, Task> Big(int bodyBytes)
+    public static Func<TcpConnection, Task> Big(int bodyBytes)
     {
         byte[] response = Build(200, new string('x', bodyBytes));
-        return (_, conn) => Serve(conn, response);
+        return conn => Serve(conn, response);
     }
 
-    public static Task Http(Reactor r, TcpConnection conn) => Serve(conn, Ok);
+    public static Task Http(TcpConnection conn) => Serve(conn, Ok);
 
     /// <summary>Answer every request with a fixed body - the sharding test has each reactor answer
     /// with its own shard index so the client can see the spread.</summary>

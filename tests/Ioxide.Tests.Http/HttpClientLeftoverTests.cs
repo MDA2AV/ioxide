@@ -61,7 +61,7 @@ internal static class HttpClientLeftoverTests
 
     private static string Fixed(string body) => $"HTTP/1.1 200 OK\r\nContent-Length: {body.Length}\r\n\r\n{body}";
 
-    private static async Task OriginHandler(Reactor reactor, TcpConnection connection)
+    private static async Task OriginHandler(TcpConnection connection)
     {
         int number = 0;
         while (true)

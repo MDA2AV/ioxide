@@ -241,7 +241,7 @@ internal static class TlsClientPostureTests
                 HandshakeTimeoutMs = 750,
             });
 
-            int port = TestServer.Start((reactor, connection) => DirectConnectHandler(reactor, connection, tarpit.Port, tls));
+            int port = TestServer.Start(connection => DirectConnectHandler(connection.Reactor, connection, tarpit.Port, tls));
 
             (int status, string body) = Client.Get(port, "/tarpit-direct", timeoutMs: 20_000);
             Assert.Equal(200, status);
@@ -429,8 +429,9 @@ internal static class TlsClientPostureTests
         return TestServer.Start(ProxyHandler, onStart: reactor => HttpClientPool.Start(reactor, options));
     }
 
-    private static async Task ProxyHandler(Reactor reactor, TcpConnection connection)
+    private static async Task ProxyHandler(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         HttpClientPool upstream = reactor.GetService<HttpClientPool>()!;
 
         while (true)

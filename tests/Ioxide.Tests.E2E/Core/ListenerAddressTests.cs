@@ -347,7 +347,7 @@ internal static class ListenerAddressTests
         var reactor = new Reactor(0, config)
         {
             OnDatagram = onDatagram ?? (static (Reactor r, in UdpDatagram d) => r.UdpSendTo(d.SocketFd, d.PeerAddr, d.PeerAddrLen, d.Payload)),
-            QuicHandle = static (_, conn) => new Nghttp3Connection(conn).RunAsync(static _ => Nghttp3Response.Text("ok")),
+            QuicHandle = static conn => new Nghttp3Connection(conn).RunAsync(static _ => Nghttp3Response.Text("ok")),
             OnStart = _ => started.TrySetResult(),
             OnFault = (_, e) => started.TrySetException(e),
         };

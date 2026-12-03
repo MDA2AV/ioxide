@@ -105,14 +105,14 @@ for (int id = 0; id < threads.Length; id++)
             origin.Options with { Tls = origin.Tls is null ? null : TlsClientContext.Create(origin.Tls) })))]));
     };
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
-        Gateway gateway = r.GetService<Gateway>();
+        Gateway gateway = conn.Reactor.GetService<Gateway>();
         TlsSession? tls = null;
 
         try
         {
-            tls = await r.GetService<TlsService>().AcceptAsync(conn);
+            tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);
 
             // From here down the connection is a pipe: plaintext in, plaintext out.
             await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);

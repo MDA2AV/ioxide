@@ -102,7 +102,7 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (_, connection) =>
+    reactor.QuicHandle = connection =>
         new Http3Connection(connection).RunAsync(_ =>
         {
             // The certificate was chosen during the handshake, before this ever runs. Routing a

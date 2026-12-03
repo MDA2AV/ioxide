@@ -73,8 +73,9 @@ internal static class H3HeldChunkTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: async (reactor, conn) =>
+            quicHandle: async conn =>
             {
+                var reactor = conn.Reactor;
                 bool first = Interlocked.Increment(ref holder.Connections) == 1;
                 var timer = new RingTimer(reactor);
                 if (native)

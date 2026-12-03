@@ -32,7 +32,7 @@ internal static class PgPreparedTests
     // Runs sql once per value on one connection, then counts that connection's server-side statements for it.
     private static string Run((string Host, int Port) pg, string sql, params string[] values)
     {
-        int port = TestServer.Start((r, conn) => Handle(r, conn, Options(pg), sql, values));
+        int port = TestServer.Start(conn => Handle(conn.Reactor, conn, Options(pg), sql, values));
         (int status, string body) = Client.Get(port, "/run");
         Assert.Equal(200, status);
         return body;

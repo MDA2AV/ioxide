@@ -72,13 +72,13 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         // One timer for the connection's whole life, re-armed per request. A timer carries ONE
         // wait at a time - one request's worth on HTTP/1.1; waiting on several deadlines at
         // once wants a timer each. The reactor is what it submits to, so the deadline rides the
         // ring this connection already lives on.
-        var timer = new RingTimer(r);
+        var timer = new RingTimer(conn.Reactor);
 
         // The body names the wait, so the response cannot be pre-encoded the way Tcp/Raw's is.
         // Per connection rather than per request, so it still allocates nothing per answer.

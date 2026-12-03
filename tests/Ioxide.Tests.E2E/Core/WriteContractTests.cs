@@ -117,7 +117,7 @@ internal static class WriteContractTests
         {
             var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var writer = new TcpConnectionPipeWriter(conn);
                 bool peerSent = false;
@@ -349,7 +349,7 @@ internal static class WriteContractTests
             int fd = (int)file.DangerousGetHandle();
             var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 bool peerSent = false;
                 try
@@ -582,7 +582,7 @@ internal static class WriteContractTests
     {
         var recorded = new TaskCompletionSource<List<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        int port = TestServer.StartConfigured(async (_, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
             var writer = new TcpConnectionPipeWriter(conn);
             var notes = new List<string>();

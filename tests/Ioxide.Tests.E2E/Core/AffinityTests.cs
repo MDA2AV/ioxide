@@ -20,8 +20,9 @@ internal static class AffinityTests
     {
         runner.Test("affinity: a reactor thread knows its reactor and carries no SynchronizationContext", () =>
         {
-            int port = TestServer.Start(async (r, conn) =>
+            int port = TestServer.Start(async conn =>
             {
+                Reactor r = conn.Reactor;
                 await conn.ReadAsync();
 
                 SynchronizationContext? context = SynchronizationContext.Current;
@@ -83,8 +84,9 @@ internal static class AffinityTests
         runner.Test("affinity: ReactorSwitch on the reactor continues at once", () =>
         {
             // Completed when already there, so a call site needs no check of its own.
-            int port = TestServer.Start(async (r, conn) =>
+            int port = TestServer.Start(async conn =>
             {
+                Reactor r = conn.Reactor;
                 await conn.ReadAsync();
                 ReactorSwitch hop = new ReactorSwitch(r).GetAwaiter();
                 Wire.Write(conn, 200, hop.IsCompleted && new ReactorSwitch(null).IsCompleted ? "inline" : "posted");
@@ -97,8 +99,9 @@ internal static class AffinityTests
 
         runner.Test("affinity: ReactorSwitch.Yield continues on the reactor, after the code running now", () =>
         {
-            int port = TestServer.Start(async (r, conn) =>
+            int port = TestServer.Start(async conn =>
             {
+                Reactor r = conn.Reactor;
                 await conn.ReadAsync();
                 var steps = new List<string>();
                 Task later = YieldThenNote(r, steps);
@@ -116,8 +119,9 @@ internal static class AffinityTests
         {
             // DrainPostQ wraps each callback: an unguarded throw would unwind Run() and take the
             // whole reactor with it - the #92 failure class.
-            int port = TestServer.Start(async (r, conn) =>
+            int port = TestServer.Start(async conn =>
             {
+                Reactor r = conn.Reactor;
                 RecvSnapshot snapshot = await conn.ReadAsync();
                 string path = Wire.ReadPath(conn, snapshot);
 
@@ -230,15 +234,17 @@ internal static class AffinityTests
 
         runner.Test("affinity: a RingPool renter woken by a return from another thread resumes on its reactor", () =>
         {
-            // The returner runs the renter's continuation, so without a way back it carried on there.
-            AssertOnReactorAfter(static async r =>
+            // The returner runs the renter's continuation, so without a way back it carried on there. One pool for the
+            // reactor, as a reactor has one: the server's listen probe runs this too, on the same reactor's thread.
+            RingPool<object>? pool = null;
+            AssertOnReactorAfter(async r =>
             {
-                var pool = new RingPool<object>();
-                pool.Return(new object());
-                object held = await pool.RentAsync();
+                pool ??= new RingPool<object>(r);
+                pool.Add(new object());
+                object held = await RingPool<object>.RentAsync();
 
-                ValueTask<object> waiting = pool.RentAsync();   // parks: the only item is held
-                ThreadPool.UnsafeQueueUserWorkItem(static s => s.Pool.Return(s.Held), (Pool: pool, Held: held), preferLocal: false);
+                ValueTask<object> waiting = RingPool<object>.RentAsync();   // parks: the only item is held
+                ThreadPool.UnsafeQueueUserWorkItem(static held => RingPool<object>.Return(held), held, preferLocal: false);
                 await waiting;
             });
         });
@@ -500,8 +506,9 @@ internal static class AffinityTests
     // captured, so it stays true regardless of how the harness starts reactors.
     private static void AssertOnReactorAfter(Func<Reactor, Task> work)
     {
-        int port = TestServer.Start(async (r, conn) =>
+        int port = TestServer.Start(async conn =>
         {
+            Reactor r = conn.Reactor;
             await conn.ReadAsync();
 
             string verdict;

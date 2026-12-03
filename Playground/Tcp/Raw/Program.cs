@@ -79,7 +79,7 @@ for (int i = 0; i < threads.Length; i++)
 
     // The handler. It runs on the reactor thread and every await resumes right back on it. When it returns, or
     // throws, the reactor lets go of the connection: a FIN to a peer still there, and the object back to its pool.
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         while (true)
         {

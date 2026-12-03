@@ -590,7 +590,7 @@ internal static class MoveEndTests
 
         runner.Test($"move end: a handler that fails after a move lets go of its connection where it is ({mode})", () =>
         {
-            (int port, Reactor[] reactors, _) = TestServer.StartFleet(2, async (_, conn) =>
+            (int port, Reactor[] reactors, _) = TestServer.StartFleet(2, async conn =>
             {
                 Accepted.Enqueue(conn);
                 await MoveFleet.ReadText(conn);

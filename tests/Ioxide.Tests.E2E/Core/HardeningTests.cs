@@ -33,7 +33,7 @@ internal static class HardeningTests
             bool ranToCompletion = false;
 
             TestServer.Start(
-                static (_, conn) => Task.CompletedTask,
+                static conn => Task.CompletedTask,
                 _ =>
                 {
                     Thread.Sleep(200);
@@ -51,7 +51,7 @@ internal static class HardeningTests
             // OnStart - so it only ever arrived in time because the probe happened to be slower.
             Assert.Throws<Exception>(
                 () => TestServer.Start(
-                    static (_, conn) => Task.CompletedTask,
+                    static conn => Task.CompletedTask,
                     _ =>
                     {
                         // Delayed on purpose. Thrown immediately it beats the probe on any machine
@@ -205,7 +205,7 @@ internal static class HardeningTests
         runner.Test("core: faulted handler releases the connection (#94)", () =>
         {
             (int port, _, _) = TestServer.StartConfigured(
-                async (_, _) =>
+                async _ =>
                 {
                     await Task.Yield();
                     throw new InvalidOperationException("boom (test)");
@@ -429,7 +429,7 @@ internal static class HardeningTests
         using var bConnected = new ManualResetEventSlim();
         int[] slots = [-1, -1];
 
-        (int port, _, _) = TestServer.StartConfigured(async (_, conn) =>
+        (int port, _, _) = TestServer.StartConfigured(async conn =>
         {
             bool isB = aStalled.IsSet;   // the harness's probe and A come first
             if (isB)
@@ -527,7 +527,7 @@ internal static class HardeningTests
 
         // WaitForListen's probe connection runs the handler too, so every number it is given counts.
         var handled = new System.Collections.Concurrent.ConcurrentQueue<int>();
-        int port = TestServer.Start(async (_, connection) =>
+        int port = TestServer.Start(async connection =>
         {
             handled.Enqueue(connection.ClientFd);
             await Task.CompletedTask;
@@ -600,7 +600,7 @@ internal static class HardeningTests
 
     // Echoes each slice and hands its buffer straight back, as a handler that copies out does. Records
     // the server fd of every connection that sent something, which leaves out the readiness probe.
-    private static Func<Reactor, TcpConnection, Task> EchoRecordingFd(List<int> fds) => async (_, conn) =>
+    private static Func<TcpConnection, Task> EchoRecordingFd(List<int> fds) => async conn =>
     {
         bool recorded = false;
         while (true)
@@ -633,8 +633,8 @@ internal static class HardeningTests
 
     // Reads once and holds the buffers until released, then drains until totalBytes arrived and
     // answers "done" - the starvation-then-recovery shape both #93 tests share.
-    private static Func<Reactor, TcpConnection, Task> HoldFirstThenDrain(TaskCompletionSource release, int totalBytes)
-        => async (_, conn) =>
+    private static Func<TcpConnection, Task> HoldFirstThenDrain(TaskCompletionSource release, int totalBytes)
+        => async conn =>
         {
             long got = 0;
             bool held = false;

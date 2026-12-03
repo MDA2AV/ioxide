@@ -156,7 +156,7 @@ internal static class H3NullAnswerTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (_, conn) => (stack, shape) switch
+            quicHandle: conn => (stack, shape) switch
             {
                 ("nghttp3", Shape.Synchronous) => new Nghttp3Connection(conn).RunAsync(request => IsNull(request.Path) ? null! : Nghttp3Response.Text("ok")),
                 ("nghttp3", _) => new Nghttp3Connection(conn).RunAsync(async request =>

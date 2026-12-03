@@ -114,12 +114,12 @@ for (int i = 0; i < threads.Length; i++)
         KernelRx        = kernelRx,                        // kTLS decrypt: needs KernelTx; experimental (see the knob above)
     });
 
-    reactor.TcpHandle = async (r, conn) =>
+    reactor.TcpHandle = async conn =>
     {
         TlsSession? tls = null;
         try
         {
-            tls = await r.GetService<TlsService>()!.AcceptAsync(conn);
+            tls = await conn.Reactor.GetService<TlsService>()!.AcceptAsync(conn);
 
             if (tls.NegotiatedAlpn == "h2")
             {

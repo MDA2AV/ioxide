@@ -93,7 +93,7 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (r, conn) =>
+    reactor.QuicHandle = conn =>
         new Nghttp3Connection(conn).RunAsync(async (request, writer) =>
         {
             bool endless = request.Path.Span.SequenceEqual("/feed"u8);

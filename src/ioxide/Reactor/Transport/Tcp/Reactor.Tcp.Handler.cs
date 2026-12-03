@@ -12,7 +12,7 @@ public sealed partial class Reactor
     {
         try
         {
-            await TcpHandle(this, conn);
+            await TcpHandle(conn);
         }
         catch (Exception e)
         {

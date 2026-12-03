@@ -36,7 +36,7 @@ internal static class LetGoChaosTests
         }
     }
 
-    private static async Task Http2(Reactor _, TcpConnection conn)
+    private static async Task Http2(TcpConnection conn)
     {
         await new Http2Connection(conn).RunAsync(_ => Http2Response.Text("ok"));
     }

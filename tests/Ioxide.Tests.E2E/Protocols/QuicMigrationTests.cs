@@ -38,7 +38,7 @@ internal static class QuicMigrationTests
             (_, int serverPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static _ => Nghttp3Response.Text("migrated-ok")));
 
             using var forwarder = new UdpForwarder(serverPort);
@@ -88,7 +88,7 @@ internal static class QuicMigrationTests
 
             (int serverPort, Reactor[] fleet) = TestServer.StartQuicSharded(reactors,
                 engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static _ => Nghttp3Response.Text("migrated-ok")),
                 routing: QuicRouting.Forward);
 
@@ -152,7 +152,7 @@ internal static class QuicMigrationTests
 
             (int serverPort, Reactor[] fleet) = TestServer.StartQuicSharded(4,
                 engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static _ => Nghttp3Response.Text("migrated-ok")),
                 routing: QuicRouting.Forward);
 
@@ -210,7 +210,7 @@ internal static class QuicMigrationTests
 
             (int serverPort, Reactor[] fleet) = TestServer.StartQuicSharded(reactors,
                 engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static _ => Nghttp3Response.Text("migrated-ok")),
                 routing: QuicRouting.KernelFilter);
 
@@ -248,17 +248,17 @@ internal static class QuicMigrationTests
         // client that quietly re-handshakes also answers 200 to everything, so status codes cannot
         // tell migration from reconnection. The handler names the connection object serving each
         // request; the name must not change, and the factory must run once.
-        foreach ((string stack, Func<Reactor, QuicConnection, Task> handler) in
-                 new (string, Func<Reactor, QuicConnection, Task>)[]
+        foreach ((string stack, Func<QuicConnection, Task> handler) in
+                 new (string, Func<QuicConnection, Task>)[]
                  {
-                     ("nghttp3", static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                     ("nghttp3", static conn => new Nghttp3Connection(conn).RunAsync(
                          _ => Nghttp3Response.Text($"conn-{conn.GetHashCode():x8}"))),
-                     ("pure-c#", static (_, conn) => new Http3Connection(conn).RunAsync(
+                     ("pure-c#", static conn => new Http3Connection(conn).RunAsync(
                          _ => Http3Response.Text($"conn-{conn.GetHashCode():x8}"))),
                  })
         {
             string name = stack;
-            Func<Reactor, QuicConnection, Task> h3 = handler;
+            Func<QuicConnection, Task> h3 = handler;
 
             runner.Test($"quic/migration: {name} - the SAME connection serves after the address changes", () =>
             {
@@ -268,10 +268,10 @@ internal static class QuicMigrationTests
                 int accepts = 0;
                 (int serverPort, Reactor[] fleet) = TestServer.StartQuicSharded(4,
                     engine.CreateFactory(),
-                    quicHandle: (r, conn) =>
+                    quicHandle: conn =>
                     {
                         Interlocked.Increment(ref accepts);
-                        return h3(r, conn);
+                        return h3(conn);
                     },
                     routing: QuicRouting.Forward);
 
@@ -348,7 +348,7 @@ internal static class QuicMigrationTests
                     }
                     return conn;
                 },
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static _ => Nghttp3Response.Text("ok")),
                 routing: QuicRouting.Forward);
 
@@ -416,7 +416,7 @@ internal static class QuicMigrationTests
 
             (int serverPort, Reactor[] fleet) = TestServer.StartQuicSharded(4,
                 engine.CreateFactory(_ => new EvictionReporting(engine, evicted)),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static _ => Nghttp3Response.Text("ok")),
                 quicReadMs: VanishReadTimeoutMs,
                 routing: QuicRouting.Forward);
@@ -494,7 +494,7 @@ internal static class QuicMigrationTests
 
             (int serverPort, Reactor[] fleet) = TestServer.StartQuicSharded(4,
                 engine.CreateFactory(_ => new EvictionReporting(engine, evicted)),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static _ => Nghttp3Response.Text("ok")),
                 quicReadMs: VanishReadTimeoutMs,
                 routing: QuicRouting.Forward);
@@ -534,7 +534,7 @@ internal static class QuicMigrationTests
 
             (int serverPort, Reactor[] fleet) = TestServer.StartQuicSharded(4,
                 engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static _ => Nghttp3Response.Text("ok")),
                 routing: QuicRouting.Forward);
 
@@ -570,7 +570,7 @@ internal static class QuicMigrationTests
             (_, int serverPort) = TestServer.StartDatagram(
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
-                quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+                quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                     static _ => Nghttp3Response.Text("migrated-ok")));
 
             using var forwarder = new UdpForwarder(serverPort);
@@ -603,7 +603,7 @@ internal static class QuicMigrationTests
 
         (int serverPort, Reactor[] fleet) = TestServer.StartQuicSharded(4,
             engine.CreateFactory(),
-            quicHandle: static (_, conn) => new Nghttp3Connection(conn).RunAsync(
+            quicHandle: static conn => new Nghttp3Connection(conn).RunAsync(
                 static _ => Nghttp3Response.Text("migrated-ok")),
             routing: QuicRouting.Forward, quicAddress: address);
 

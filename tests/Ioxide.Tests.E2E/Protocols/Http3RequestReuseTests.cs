@@ -143,8 +143,9 @@ internal static class Http3RequestReuseTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: (reactor, conn) =>
+            quicHandle: conn =>
             {
+                Reactor reactor = conn.Reactor;
                 var connection = new Http3Connection(conn);
                 switch (shape)
                 {

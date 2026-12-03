@@ -707,7 +707,7 @@ internal static class ReactorLoopTests
             {
                 OnStart = _ => started.Set(),   // the listener is open by then, and the accept follows
                 OnFault = (_, e) => fault.Value = e,
-                TcpHandle = (_, connection) =>
+                TcpHandle = connection =>
                 {
                     // Nothing has been sent yet, so the read waits; the connection is held, its end is the continuation's.
                     ValueTask<RecvSnapshot> read = connection.ReadAsync();

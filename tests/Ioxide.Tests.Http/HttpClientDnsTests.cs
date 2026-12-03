@@ -64,7 +64,7 @@ internal static class HttpClientDnsTests
     internal static string ConnectOnReactor(IPAddress[] addresses, int port, int connectTimeoutMs = 10_000)
     {
         var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        TestServer.Start((_, connection) => Task.CompletedTask,
+        TestServer.Start(connection => Task.CompletedTask,
             onStart: reactor => _ = ConnectAsync(reactor));
         Assert.True(outcome.Task.Wait(connectTimeoutMs + 10_000), "the connect never finished");
         return outcome.Task.Result;
@@ -86,7 +86,7 @@ internal static class HttpClientDnsTests
     }
 
     // Answers each request with the host it was sent to.
-    private static async Task HostEchoOrigin(Reactor _, TcpConnection connection)
+    private static async Task HostEchoOrigin(TcpConnection connection)
     {
         while (true)
         {

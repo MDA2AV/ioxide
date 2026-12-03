@@ -152,8 +152,9 @@ internal static class RingHttpClientTests
         return body;
     }
 
-    private static async Task ClientHost(Reactor reactor, TcpConnection connection)
+    private static async Task ClientHost(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         RingHttpClient http = reactor.GetService<RingHttpClient>()!;
         while (true)
         {

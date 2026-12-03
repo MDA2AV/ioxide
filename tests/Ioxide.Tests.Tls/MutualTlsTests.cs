@@ -350,7 +350,7 @@ internal static class MutualTlsTests
     // Answers with the authenticated identity, or "anonymous". Reading it is the whole point of
     // the feature: a server that can only enforce cannot authorise.
 
-    private static Task EmptyHandler(Reactor reactor, TcpConnection connection)
+    private static Task EmptyHandler(TcpConnection connection)
     {
         return Task.CompletedTask;
     }

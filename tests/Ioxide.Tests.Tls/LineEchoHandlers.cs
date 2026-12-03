@@ -25,8 +25,8 @@ internal static class LineEchoHandlers
         Raw,
     }
 
-    public static Func<Reactor, TcpConnection, Task> Create(Path path, ServerLog log)
-        => path == Path.Pipe ? (r, c) => ThroughPipe(r, c, log) : (r, c) => ThroughSession(r, c, log);
+    public static Func<TcpConnection, Task> Create(Path path, ServerLog log)
+        => path == Path.Pipe ? c => ThroughPipe(c.Reactor, c, log) : c => ThroughSession(c.Reactor, c, log);
 
     private static async Task ThroughPipe(Reactor reactor, TcpConnection connection, ServerLog log)
     {

@@ -75,7 +75,7 @@ internal static class QuicUnansweredStreamTests
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
                 quicReadMs: ReadTimeoutMs,
-                quicHandle: async (_, conn) =>
+                quicHandle: async conn =>
                 {
                     var h3 = new Nghttp3Connection(conn);
                     try
@@ -125,7 +125,7 @@ internal static class QuicUnansweredStreamTests
                 quicFactory: engine.CreateFactory(),
                 quicReadMs: ReadTimeoutMs,
                 quicHandle: native
-                    ? (_, conn) => new Nghttp3Connection(conn).RunAsync(async (_, _, writer) =>
+                    ? conn => new Nghttp3Connection(conn).RunAsync(async (_, _, writer) =>
                     {
                         writer.WriteHeaders(new Nghttp3Response { Status = 200 });
                         writer.Write("partial"u8);
@@ -135,7 +135,7 @@ internal static class QuicUnansweredStreamTests
                             throw new InvalidOperationException("the body failed");
                         }
                     })
-                    : (_, conn) => new Http3Connection(conn).RunAsync(async (_, writer) =>
+                    : conn => new Http3Connection(conn).RunAsync(async (_, writer) =>
                     {
                         writer.WriteHeaders(new Http3Response { Status = 200 });
                         writer.Write("partial"u8);
@@ -224,7 +224,7 @@ internal static class QuicUnansweredStreamTests
                 onDatagram: null,
                 quicFactory: engine.CreateFactory(),
                 quicReadMs: ReadTimeoutMs,
-                quicHandle: async (_, conn) =>
+                quicHandle: async conn =>
                 {
                     try
                     {
@@ -265,8 +265,8 @@ internal static class QuicUnansweredStreamTests
             + "unanswered stream stayed owed, and its keep-alive never stopped");
 
     // Reads every request and answers none, staying on the connection: each stays owed.
-    private static Func<Reactor, QuicConnection, Task> HoldEachRequest()
-        => async (_, conn) =>
+    private static Func<QuicConnection, Task> HoldEachRequest()
+        => async conn =>
         {
             while (true)
             {
@@ -285,8 +285,8 @@ internal static class QuicUnansweredStreamTests
 
     // Takes each request whole, then fails its response mid-way - while the handler stays on the
     // connection, so only the stream itself can stop being owed.
-    private static Func<Reactor, QuicConnection, Task> FailEachResponse(TaskCompletionSource torndown)
-        => async (_, conn) =>
+    private static Func<QuicConnection, Task> FailEachResponse(TaskCompletionSource torndown)
+        => async conn =>
         {
             try
             {

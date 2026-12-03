@@ -34,7 +34,7 @@ internal static class PgScramTests
         using var fake = new FakeServer((_, socket) => Scram(socket, iterations));
         var options = new PgOptions { Port = (ushort)fake.Port, User = "fake", Database = "fake", Password = Password };
 
-        int port = TestServer.Start((r, conn) => Handle(r, conn, options));
+        int port = TestServer.Start(conn => Handle(conn.Reactor, conn, options));
         (int status, string body) = Client.Get(port, "/connect", timeoutMs: 10_000);
         Assert.Equal(200, status);
         return body;

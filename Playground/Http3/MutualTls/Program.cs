@@ -97,7 +97,7 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = (_, connection) =>
+    reactor.QuicHandle = connection =>
         new Http3Connection(connection).RunAsync(_ =>
         {
             // Read HERE, per request - not where the connection is accepted. That callback runs

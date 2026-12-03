@@ -104,12 +104,12 @@ internal static class QuicReadTimeoutTests
                     quicFactory: engine.CreateFactory(),
                     quicReadMs: H3ReadTimeoutMs,
                     quicHandle: ng
-                        ? static (_, conn) => new Nghttp3Connection(conn).RunAsync(static async _ =>
+                        ? static conn => new Nghttp3Connection(conn).RunAsync(static async _ =>
                         {
                             await Task.Delay(3 * H3ReadTimeoutMs);
                             return Nghttp3Response.Text("slow-but-here");
                         })
-                        : static (_, conn) => new Http3Connection(conn).RunAsync(static async (_, _) =>
+                        : static conn => new Http3Connection(conn).RunAsync(static async (_, _) =>
                         {
                             await Task.Delay(3 * H3ReadTimeoutMs);
                             return Http3Response.Text("slow-but-here");
@@ -127,8 +127,8 @@ internal static class QuicReadTimeoutTests
     }
 
     // Echoes each request once its stream has finished arriving, after delayMs.
-    private static Func<Reactor, QuicConnection, Task> SlowEcho(int delayMs, TaskCompletionSource torndown)
-        => async (_, conn) =>
+    private static Func<QuicConnection, Task> SlowEcho(int delayMs, TaskCompletionSource torndown)
+        => async conn =>
         {
             var requests = new Dictionary<long, List<byte>>();
             try
@@ -190,8 +190,8 @@ internal static class QuicReadTimeoutTests
     }
 
     // Reads one whole request, then returns without answering or closing.
-    private static Func<Reactor, QuicConnection, Task> LeaveUnanswered(TaskCompletionSource gone)
-        => async (_, conn) =>
+    private static Func<QuicConnection, Task> LeaveUnanswered(TaskCompletionSource gone)
+        => async conn =>
         {
             try
             {

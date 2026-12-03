@@ -69,8 +69,9 @@ internal static class RingTimerTests
     {
         var recorded = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        int port = TestServer.StartConfigured(async (reactor, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
+            Reactor reactor = conn.Reactor;
             RecvSnapshot snapshot;
             bool peerSent = false;
             do

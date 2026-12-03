@@ -38,7 +38,7 @@ internal static class Http2StreamedFaultTests
 
     // "/fail-early" throws before the headers, "/fail" after part of the body, "/ok" finishes.
     private static int Start()
-        => TestServer.Start(async (_, conn) =>
+        => TestServer.Start(async conn =>
         {
             await new Http2Connection(conn).RunAsync(async (request, writer) =>
             {

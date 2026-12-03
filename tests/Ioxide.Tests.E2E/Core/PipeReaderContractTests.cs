@@ -32,7 +32,7 @@ internal static class PipeReaderContractTests
             // immediately and an ordinary "read until I have a full frame" loop becomes a spin.
             var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = TestServer.Start(async (_, conn) =>
+            int port = TestServer.Start(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
                 try
@@ -95,7 +95,7 @@ internal static class PipeReaderContractTests
             // negative and the next read parks forever on bytes that already arrived.
             var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = TestServer.Start(async (_, conn) =>
+            int port = TestServer.Start(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
                 try
@@ -161,7 +161,7 @@ internal static class PipeReaderContractTests
             // moves the byte counters past what is held.
             var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = TestServer.Start(async (_, conn) =>
+            int port = TestServer.Start(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
                 try
@@ -243,7 +243,7 @@ internal static class PipeReaderContractTests
             // bytes of the second recv that it never pointed at.
             var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = TestServer.Start(async (_, conn) =>
+            int port = TestServer.Start(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
                 try
@@ -312,7 +312,7 @@ internal static class PipeReaderContractTests
 
             var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
                 int served = 0;
@@ -394,7 +394,7 @@ internal static class PipeReaderContractTests
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            (int port, _, _) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, _, _) = TestServer.StartConfigured(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
                 try

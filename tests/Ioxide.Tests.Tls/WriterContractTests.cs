@@ -153,8 +153,9 @@ internal static class WriterContractTests
     /// flush - the shape that makes the writer grow its staging buffer and the connection grow its
     /// slab underneath.
     /// </summary>
-    private static async Task LargeBodyHandler(Reactor reactor, TcpConnection connection)
+    private static async Task LargeBodyHandler(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? session = null;
         TlsConnectionDualPipe? pipe = null;
         try
@@ -187,8 +188,9 @@ internal static class WriterContractTests
     /// Complete commits advanced-but-unflushed plaintext and the connection's own final flush
     /// carries it out.
     /// </summary>
-    private static async Task NeverFlushesHandler(Reactor reactor, TcpConnection connection)
+    private static async Task NeverFlushesHandler(TcpConnection connection)
     {
+        Reactor reactor = connection.Reactor;
         TlsSession? session = null;
         TlsConnectionDualPipe? pipe = null;
         try
@@ -224,9 +226,10 @@ internal static class WriterContractTests
     /// moment it completed the writer - whether a flush was still in flight, how much plaintext was
     /// staged, and whatever Complete threw.
     /// </summary>
-    private static Func<Reactor, TcpConnection, Task> AbandonedFlushHandler(TaskCompletionSource<Outcome> report)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> AbandonedFlushHandler(TaskCompletionSource<Outcome> report)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
 
@@ -342,9 +345,10 @@ internal static class WriterContractTests
     /// the only call left that can throw. Reports whether a flush was still in flight, that nothing
     /// was staged, and whatever the disposal threw.
     /// </summary>
-    private static Func<Reactor, TcpConnection, Task> AbandonedFlushDisposalHandler(TaskCompletionSource<Outcome> report)
-        => async (reactor, connection) =>
+    private static Func<TcpConnection, Task> AbandonedFlushDisposalHandler(TaskCompletionSource<Outcome> report)
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
 

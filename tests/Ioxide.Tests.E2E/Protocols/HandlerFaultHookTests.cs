@@ -122,13 +122,15 @@ internal static class HandlerFaultHookTests
             // hook is documented to run on the reactor whatever thread the handler threw on.
             var where = new Where();
 
-            int streamed = TestServer.Start(async (reactor, conn) =>
+            int streamed = TestServer.Start(async conn =>
             {
+                Reactor reactor = conn.Reactor;
                 await new Http2Connection(conn, new Http2Options { OnHandlerFault = where.Note<Http2Request>("ioxide.http2 streamed", reactor) })
                     .RunAsync((_, _) => ThrowFromPool());
             });
-            int buffered = TestServer.Start(async (reactor, conn) =>
+            int buffered = TestServer.Start(async conn =>
             {
+                Reactor reactor = conn.Reactor;
                 await new Http2Connection(conn, new Http2Options { OnHandlerFault = where.Note<Http2Request>("ioxide.http2 buffered", reactor) })
                     .RunAsync(_ => ThrowFromPool<Http2Response>());
             });
@@ -139,12 +141,12 @@ internal static class HandlerFaultHookTests
                 Assert.Equal("500: ", Fetch(client, buffered, "/"));
             }
 
-            using (H3TestClient client = ConnectH3((reactor, conn) => new Nghttp3Connection(conn, new Nghttp3Options { OnHandlerFault = where.Note<Nghttp3Request>("nghttp3 streamed", reactor) })
+            using (H3TestClient client = ConnectH3(conn => new Nghttp3Connection(conn, new Nghttp3Options { OnHandlerFault = where.Note<Nghttp3Request>("nghttp3 streamed", conn.Reactor) })
                        .RunAsync((_, _) => ThrowFromPool())))
             {
                 AssertAnswered(client, "/", 500, "");
             }
-            using (H3TestClient client = ConnectH3((reactor, conn) => new Nghttp3Connection(conn, new Nghttp3Options { OnHandlerFault = where.Note<Nghttp3Request>("nghttp3 buffered", reactor) })
+            using (H3TestClient client = ConnectH3(conn => new Nghttp3Connection(conn, new Nghttp3Options { OnHandlerFault = where.Note<Nghttp3Request>("nghttp3 buffered", conn.Reactor) })
                        .RunAsync(_ => ThrowFromPool<Nghttp3Response>())))
             {
                 AssertAnswered(client, "/", 500, "");
@@ -264,7 +266,7 @@ internal static class HandlerFaultHookTests
 
     // "/fail" throws after its headers and part of its body; anything else is answered "ok".
     private static int StartHttp2Streamed(Http2Options options)
-        => TestServer.Start(async (_, conn) =>
+        => TestServer.Start(async conn =>
         {
             await new Http2Connection(conn, options).RunAsync(async (request, writer) =>
             {
@@ -281,7 +283,7 @@ internal static class HandlerFaultHookTests
 
     // "/before" throws before there is a task, "/after" from a later pass; anything else is answered "ok".
     private static int StartHttp2Buffered(Http2Options options)
-        => TestServer.Start(async (_, conn) =>
+        => TestServer.Start(async conn =>
         {
             await new Http2Connection(conn, options).RunAsync(request => Fails(request, "/before") ? throw Failure() : AfterAwait(request));
 
@@ -325,9 +327,7 @@ internal static class HandlerFaultHookTests
 
     // ---- HTTP/3 -------------------------------------------------------------------------------
 
-    private static H3TestClient ConnectH3(Func<QuicConnection, Task> serve) => ConnectH3((_, conn) => serve(conn));
-
-    private static H3TestClient ConnectH3(Func<Reactor, QuicConnection, Task> serve)
+    private static H3TestClient ConnectH3(Func<QuicConnection, Task> serve)
     {
         (string certPath, string keyPath) = TestCert.Ensure();
         var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8, alpn: ["h3"]));

@@ -52,7 +52,7 @@ internal static class HttpClientResponseLimitTests
 
     private static int Start() => HttpClientTests.StartProxy(TestServer.Start(OriginHandler), poolSize: 1);
 
-    private static async Task OriginHandler(Reactor reactor, TcpConnection connection)
+    private static async Task OriginHandler(TcpConnection connection)
     {
         while (true)
         {

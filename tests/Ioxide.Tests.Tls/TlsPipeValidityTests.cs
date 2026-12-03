@@ -23,8 +23,9 @@ internal static class TlsPipeValidityTests
             TcpConnection? firstObject = null;
             TlsConnectionDualPipe? kept = null;
 
-            int port = TestServer.Start(async (r, conn) =>
+            int port = TestServer.Start(async conn =>
             {
+                Reactor r = conn.Reactor;
                 TlsSession session;
                 try
                 {

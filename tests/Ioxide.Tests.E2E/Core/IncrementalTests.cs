@@ -43,7 +43,7 @@ internal static class IncrementalTests
             const int Rounds = 2_000;
             var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var reader = new TcpConnectionPipeReader(conn);
                 long served = 0;
@@ -196,7 +196,7 @@ internal static class IncrementalTests
             };
             returner.Start();
 
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var check = new Checker();
                 bool answered = false;
@@ -294,7 +294,7 @@ internal static class IncrementalTests
             const int Total = 20_000;
             var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = TestServer.StartConfigured(async (_, conn) =>
+            int port = TestServer.StartConfigured(async conn =>
             {
                 var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var reader = new Thread(() =>
@@ -423,8 +423,9 @@ internal static class IncrementalTests
     /// and answers "done". Every byte is checked, the held ones again once the flood has landed around them.
     /// Every other connection echoes.
     /// </summary>
-    private static Func<Reactor, TcpConnection, Task> HoldThenDrain(Holder holder, int total) => async (reactor, conn) =>
+    private static Func<TcpConnection, Task> HoldThenDrain(Holder holder, int total) => async conn =>
     {
+        Reactor reactor = conn.Reactor;
         RecvSnapshot snapshot = await conn.ReadAsync();
         var first = new List<SpscRecvRing.Item>();
         while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
@@ -493,7 +494,7 @@ internal static class IncrementalTests
     };
 
     // Echoes each slice and hands its buffer straight back.
-    private static async Task Echo(Reactor _, TcpConnection conn)
+    private static async Task Echo(TcpConnection conn)
     {
         await EchoUntilClosed(conn, new RecvSnapshot(0, isClosed: false));
     }
@@ -516,7 +517,7 @@ internal static class IncrementalTests
     }
 
     // Answers each request with the port its connection was accepted on.
-    private static async Task AnswerListenerPort(Reactor _, TcpConnection conn)
+    private static async Task AnswerListenerPort(TcpConnection conn)
     {
         while (true)
         {
@@ -554,8 +555,9 @@ internal static class IncrementalTests
         var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         int released = 0;
 
-        int port = TestServer.StartConfigured(async (reactor, conn) =>
+        int port = TestServer.StartConfigured(async conn =>
         {
+            Reactor reactor = conn.Reactor;
             var timer = new RingTimer(reactor);
             while (Volatile.Read(ref released) == 0 && !conn.IsClosed)
             {

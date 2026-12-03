@@ -77,11 +77,11 @@
     <p>Each accept completion carries the listener's fd in its <code>user_data</code>. The reactor
     looks the port up (a tiny table - <code>Port</code> plus <code>ExtraPorts</code>) and stamps it
     on the connection before your handler runs:</p>
-<pre><code class="language-csharp">reactor.TcpHandle = async (r, conn) =&gt;
+<pre><code class="language-csharp">reactor.TcpHandle = async conn =&gt;
 {
     TlsSession? tls = null;
     if (conn.ListenerPort == 8443)
-        tls = await r.GetService&lt;TlsService&gt;().AcceptAsync(conn);   // terminate TLS on this door
+        tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);   // terminate TLS on this door
 
     // one loop serves both doors: with a session, reads decrypt through tls.Decrypt and
     // responses go out through tls.Write; without one the same calls are conn reads and writes

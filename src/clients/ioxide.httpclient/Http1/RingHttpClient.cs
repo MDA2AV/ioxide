@@ -12,7 +12,7 @@ namespace ioxide.httpclient;
 /// <code>
 /// reactor.OnStart = r => RingHttpClient.Start(r);
 /// ...
-/// var http = reactor.GetService&lt;RingHttpClient&gt;();
+/// var http = conn.Reactor.GetService&lt;RingHttpClient&gt;();   // in a handler
 /// using HttpClientResponse response = await http.GetAsync("https://www.example.com/");
 /// </code>
 /// </summary>

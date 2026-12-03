@@ -70,11 +70,16 @@ public sealed unsafe partial class Reactor : IRingHost
     public Action<Reactor>? OnStart;
 
     /// <summary>
-    /// The per-connection TCP handler, invoked once per accepted connection (CQE accept path), with the reactor that
-    /// accepted it. Under <see cref="TcpOptions.Rebalance"/> that need not be the one it is on later
-    /// (<see cref="TcpConnection.Reactor"/>).
+    /// The per-connection TCP handler, invoked once per accepted connection (CQE accept path), on the reactor that
+    /// accepted it.
     /// </summary>
     /// <remarks>
+    /// It is given the connection alone. Under <see cref="TcpOptions.Rebalance"/> the connection can change reactors at
+    /// a read, so the reactor a handler started on is not kept: what belongs to a reactor is taken where it is used,
+    /// from the connection (<see cref="TcpConnection.Reactor"/>, <see cref="TcpConnection.RingHost"/>) or from the
+    /// thread's reactor (<see cref="Current"/>, <c>PgPool.Current</c>, and <c>RingPool&lt;T&gt;.RentAsync()</c>, which rents
+    /// from its pool).
+    ///
     /// The returned task is the handler's hold on the connection. When it ends, returned or thrown, the reactor lets go
     /// of the connection for it: a FIN to a peer still connected, and the connection recycled once the peer closes. So
     /// it must not end while anything still uses the connection, its pipes or its streams: await that first. What the
@@ -82,7 +87,7 @@ public sealed unsafe partial class Reactor : IRingHost
     /// A handler that called the now obsolete <see cref="TcpConnection.DecRef"/> early holds its connection, and its FIN,
     /// until it returns.
     /// </remarks>
-    public Func<Reactor, TcpConnection, Task> TcpHandle = null!;
+    public Func<TcpConnection, Task> TcpHandle = null!;
 
     /// <summary>
     /// Raised on the reactor's own thread when it is ending because of a fault rather than a
@@ -113,7 +118,8 @@ public sealed unsafe partial class Reactor : IRingHost
     /// <summary>
     /// The per-connection QUIC handler, invoked once per adopted connection (CID demux path).
     /// Null: no handler is launched (raw engine mode, e.g. a custom <see cref="QuicConnection"/>
-    /// subclass consuming its own events).
+    /// subclass consuming its own events). It is given the connection alone, which stays on its reactor for its
+    /// life (<see cref="QuicConnection.Reactor"/>).
     /// </summary>
     /// <remarks>
     /// The returned task is the handler's hold on the connection: when it ends, returned or thrown, the reactor lets go
@@ -122,7 +128,7 @@ public sealed unsafe partial class Reactor : IRingHost
     /// answer keeps the keep-alive pinging. <see cref="QuicConnection.DecRef"/> does nothing here. A thrown exception
     /// is logged.
     /// </remarks>
-    public Func<Reactor, QuicConnection, Task>? QuicHandle;
+    public Func<QuicConnection, Task>? QuicHandle;
 
     public void SubmitConnect(int fd, nint sockaddr, int sockaddrLen, IRingCompletion completion)
     {

@@ -21,7 +21,7 @@ internal static class StopParkedTests
             var parked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
                 if (!await IsThisTestsConnection(conn))
                 {
@@ -52,8 +52,9 @@ internal static class StopParkedTests
             var parked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (r, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
+                Reactor r = conn.Reactor;
                 if (!await IsThisTestsConnection(conn))
                 {
                     return;
@@ -84,7 +85,7 @@ internal static class StopParkedTests
             var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             byte[] response = new byte[16 << 20];   // more than both sockets' buffers hold
 
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
             {
                 if (!await IsThisTestsConnection(conn))
                 {
@@ -131,8 +132,9 @@ internal static class StopParkedTests
                     Tcp = new TcpOptions(),
                 };
 
-                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (r, conn) =>
+                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
                 {
+                    Reactor r = conn.Reactor;
                     int role = await ReadRole(conn);
                     if (role < 0)
                     {
@@ -292,7 +294,7 @@ internal static class StopParkedTests
         var running = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async (_, conn) =>
+        (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
         {
             if (await IsThisTestsConnection(conn))
             {

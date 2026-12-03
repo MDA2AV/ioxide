@@ -503,8 +503,9 @@ internal static class KtlsHandoffEdgeTests
         (string cert, string key) = TestCert.Ensure();
         var options = new TlsOptions { CertificatePath = cert, KeyPath = key, KernelTx = tx, KernelRx = rx };
 
-        return TestServer.Start(async (reactor, connection) =>
+        return TestServer.Start(async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             try
             {
@@ -759,10 +760,11 @@ internal static class KtlsHandoffEdgeTests
     }
 
     // Reads a length-prefixed upload through the pipe, hashing it, reports it, then answers "done" to the line after it.
-    private static Func<Reactor, TcpConnection, Task> HashUpload(System.Collections.Concurrent.BlockingCollection<Upload> results,
+    private static Func<TcpConnection, Task> HashUpload(System.Collections.Concurrent.BlockingCollection<Upload> results,
         System.Collections.Concurrent.ConcurrentQueue<string>? failures = null)
-        => async (reactor, connection) =>
+        => async connection =>
         {
+            Reactor reactor = connection.Reactor;
             TlsSession? session = null;
             TlsConnectionDualPipe? pipe = null;
             try

@@ -13,7 +13,7 @@ namespace Ioxide.Tests;
 internal static class H2ChaosTests
 {
     private static int StartH2c(Http2Options? options = null, ConcurrentQueue<int>? seen = null)
-        => TestServer.Start(async (_, conn) =>
+        => TestServer.Start(async conn =>
     {
         await new Http2Connection(conn, options).RunAsync(request =>
         {
@@ -210,7 +210,7 @@ internal static class H2ChaosTests
         {
             // A response in flight keeps its own window, and the wrapped sum left it without credit for good.
             const int ToMax = int.MaxValue - 65535;
-            int port = TestServer.Start(static async (_, conn) =>
+            int port = TestServer.Start(static async conn =>
             {
                 await new Http2Connection(conn).RunAsync(
                     static async (_, body, writer) =>
@@ -411,7 +411,7 @@ internal static class H2ChaosTests
             // A download loopback's socket buffers cannot hold, and an upload in more 4 KiB receives than 64 queue entries hold.
             const int Download = 32 * 1024 * 1024, Upload = 256 * 1024;
             byte[] big = new byte[Download];
-            int port = TestServer.Start(async (_, conn) =>
+            int port = TestServer.Start(async conn =>
             {
                 await new Http2Connection(conn).RunAsync(request => request.Path.Span.SequenceEqual("/download"u8)
                     ? new Http2Response { Status = 200, Body = big }

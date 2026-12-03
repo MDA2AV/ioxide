@@ -13,7 +13,7 @@ public static class OnReactor
     public static string Run(Func<Reactor, Task<string>> body, int timeoutMs = 30_000)
     {
         var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        TestServer.Start((_, connection) => Task.CompletedTask,
+        TestServer.Start(connection => Task.CompletedTask,
             onStart: reactor => _ = RunAsync(reactor));
         Assert.True(outcome.Task.Wait(timeoutMs), $"the code on the reactor did not finish within {timeoutMs} ms");
         return outcome.Task.Result;

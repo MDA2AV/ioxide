@@ -105,7 +105,7 @@ internal static class AcceptExhaustionTests
         });
     }
 
-    private static async Task Greeter(Reactor reactor, TcpConnection conn)
+    private static async Task Greeter(TcpConnection conn)
     {
         conn.Write("hi"u8);
         await conn.FlushAsync();

@@ -42,7 +42,7 @@ internal static class PipeValidityTests
         TcpConnection? firstObject = null;
         T? kept = null;
 
-        int port = TestServer.Start(async (_, conn) =>
+        int port = TestServer.Start(async conn =>
         {
             if (!await SentSomething(conn))
             {
