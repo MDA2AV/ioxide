@@ -13,9 +13,10 @@ namespace Ioxide.Tests;
 /// <summary>
 /// The HTTP/2 stack over connections that move (TcpOptions.Rebalance), for what MoveHttp2Tests and
 /// MoveWrappedHttp2Tests leave out: over a pipe of another kind than ioxide's (the application's own around ours) the
-/// stack stays on the reactor it began on, so flow control (responses past the peer's windows, uploads whose credit goes
-/// back as the handler reads) crosses between that reactor and the connection's on every frame; and what a stop of one
-/// reactor does to a stack whose connection has left it, or that left with its connection.
+/// stack given no host stays on the reactor it began on, so flow control (responses past the peer's windows, uploads whose
+/// credit goes back as the handler reads) crosses between that reactor and the connection's on every frame; and what a stop
+/// of one reactor does to a stack whose connection has left it, or that left with its connection. MoveHttp2GivenHostTests
+/// has the stack given the connection's host, which follows it.
 /// </summary>
 internal static class MoveHttp2OverPipesTests
 {

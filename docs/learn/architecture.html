@@ -204,7 +204,9 @@
     for while the connection is between two reactors, which was queued where it was, by the reactor it comes
     to. An HTTP/2 stack over a pipe of another kind, such as one the application wraps around
     ioxide's, can't see its
-    connection and stays on the reactor it began on, so that connection is pinned: after a move every read
+    connection: <code>ioxide.http2</code> given the connection's host
+    (<code>new Http2Connection(pipe, conn.RingHost)</code>) follows it as over ioxide's pipes, and otherwise
+    a stack stays on the reactor it began on, so that connection is pinned: after a move every read
     would be completed on the connection's reactor and go on on the stack's, and a peer sending faster than
     that reactor reads fills the connection's recv queue, which resets it.</p>
 

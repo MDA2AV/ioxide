@@ -95,6 +95,7 @@ internal static class Program
         MoveWrappedHttp2Tests.Register(runner);
         MoveWrappedTlsHttp2Tests.Register(runner);
         MoveHttp2OverPipesTests.Register(runner);
+        MoveHttp2GivenHostTests.Register(runner);
         Http2StreamedFaultTests.Register(runner);
         Http2BufferedFaultTests.Register(runner);
         StreamedPeerGoneTests.Register(runner);
@@ -112,6 +113,7 @@ internal static class Program
         H3LargeResponseTests.Register(runner);
         OffReactorStreamTests.Register(runner);
         OffReactorH2FixTests.Register(runner);
+        OffReactorH2EarlyFlushTests.Register(runner);
         OffReactorH3FixTests.Register(runner);
         KestrelTlsTests.Register(runner);
         KestrelListenAddressTests.Register(runner);
