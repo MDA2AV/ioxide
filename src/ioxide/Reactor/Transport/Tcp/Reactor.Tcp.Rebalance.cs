@@ -115,7 +115,15 @@ public sealed unsafe partial class Reactor
     private void LeaveFleet()
     {
         ReleaseTaker();
-        Volatile.Write(ref _assigned, null);
+
+        // A pairing it hasn't taken up lets its taker go too, as its next tick would have, so the taker's _giver no longer
+        // keeps this reactor alive. A look on another thread that read this one as live before it stopped can still write a
+        // pairing after this, whether it was stopped or faulted (a fault sets _stopRequested only in Teardown, which widens
+        // that window); Pair sees that its giver left.
+        if (Interlocked.Exchange(ref _assigned, null) is { } assigned)
+        {
+            LetGo(assigned);
+        }
         foreach (TcpConnection? conn in _slots.AsSpan(0, _slotsUsed))
         {
             if (conn is not null)
@@ -257,7 +265,11 @@ public sealed unsafe partial class Reactor
             {
                 continue;   // the next busiest, to the same idle one
             }
-            if (Volatile.Read(ref taker._giver) is not null)
+
+            // Being given to, unless its giver is stopping or no longer the fleet's member in its place (it left, or a
+            // reactor restarted there replaced it): such a one gives to nobody any more.
+            if (Volatile.Read(ref taker._giver) is { } held && !held._stopRequested
+                && ReferenceEquals(fleet.Members[held._id], held))
             {
                 next++;
                 i--;
@@ -299,7 +311,7 @@ public sealed unsafe partial class Reactor
         Volatile.Write(ref _assigned, null);
         if (_stopRequested || now > _assignedLook + 2)   // stuck past its round, or stopping: it isn't its any more
         {
-            Volatile.Write(ref taker._giver, null);
+            LetGo(taker);
             return;
         }
 
@@ -327,9 +339,13 @@ public sealed unsafe partial class Reactor
         if (_taker is { } taker)
         {
             _taker = null;
-            Volatile.Write(ref taker._giver, null);
+            LetGo(taker);
         }
     }
+
+    // Only while the taker's _giver still names this reactor: once this one is stopping, or no longer the fleet's member in
+    // its place, a look can pair the taker with another (Pair), the one restarted in its place say, and that pairing stays.
+    private void LetGo(Reactor taker) => Interlocked.CompareExchange(ref taker._giver, null, this);
 
     // A completion while weighing or giving: dispatched as any other, and a receive timed, its handler's part included, and
     // charged to its connection. Otherwise the loop calls the dispatchers directly, which weigh nothing.
