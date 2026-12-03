@@ -1,6 +1,5 @@
 using System.IO.Pipelines;
 using ioxide.http2;
-using ioxide.nghttp2;
 
 namespace Ioxide.Tests;
 
@@ -125,104 +124,7 @@ internal static class Http2PeerClosedFlushTests
             Assert.True(run.IsCompleted, "the connection is still waiting on a read");
             client.Close(run);
         });
-
-        runner.Test("nghttp2 streamed: a flush that reports the peer closed tells its writer, and every flush after it", () =>
-        {
-            using var client = new StrictClient();
-            var connection = new Nghttp2Connection(client);
-
-            var gate = new TaskCompletionSource();
-            var completed = new List<bool>();
-            Task run = connection.RunAsync(async (_, writer) =>
-            {
-                writer.WriteHeaders(new Nghttp2Response { Status = 200 });
-                await gate.Task;
-                for (int i = 0; i < 3; i++)
-                {
-                    Stage(writer.GetSpan(4), 4);
-                    writer.Advance(4);
-                    completed.Add((await writer.FlushAsync()).IsCompleted);
-                }
-            });
-
-            client.SendRequests();                       // preface and SETTINGS
-            client.Drain();
-            client.Feed(Get(1));
-            client.Drain();
-            gate.SetResult();
-            client.ReleaseFlush();                       // delivered
-            client.ReportPeerClosed();
-
-            Assert.Equal("False True True", string.Join(' ', completed));
-            client.Close(run);
-            connection.Dispose();
-        });
-
-        runner.Test("nghttp2 streamed: a writer waiting for nghttp2 to catch up hears the peer closed on another's flush", () =>
-        {
-            using var client = new StrictClient();
-            var connection = new Nghttp2Connection(client);
-
-            var gates = new Dictionary<int, TaskCompletionSource> { [1] = new(), [3] = new() };
-            var completed = new Dictionary<int, bool>();
-            Task run = connection.RunAsync(async (request, writer) =>
-            {
-                await gates[request.StreamId].Task;
-                writer.WriteHeaders(new Nghttp2Response { Status = 200 });
-                if (request.StreamId == 1)
-                {
-                    const int pastWhatItHolds = 256 * 1024;   // the window takes 65,535, then a flush may run 64 KiB ahead
-                    Stage(writer.GetSpan(pastWhatItHolds), pastWhatItHolds);
-                    writer.Advance(pastWhatItHolds);
-                }
-                completed[request.StreamId] = (await writer.FlushAsync()).IsCompleted;
-            });
-
-            client.SendRequests();                       // preface and SETTINGS
-            client.Drain();
-            client.Feed([.. Get(1), .. Get(3)]);
-            client.Drain();
-
-            gates[1].SetResult();
-            client.Drain();                              // all the window allows: it now waits for nghttp2 to catch up
-            Assert.True(!completed.ContainsKey(1), "the first writer was expected to wait for nghttp2");
-
-            gates[3].SetResult();
-            Assert.Equal(1, client.PendingFlushes);
-            client.ReportPeerClosed();
-
-            foreach (int stream in new[] { 1, 3 })
-            {
-                Assert.True(completed.TryGetValue(stream, out bool heard) && heard, $"stream {stream}'s writer did not hear the peer closed");
-            }
-            client.Close(run);
-            connection.Dispose();
-        });
-
-        runner.Test("nghttp2: a pass's flush that reports the peer closed ends the connection, without waiting for its read", () =>
-        {
-            using var client = new StrictClient();
-            var connection = new Nghttp2Connection(client);
-            Task run = connection.RunAsync(_ => new ValueTask<Nghttp2Response>(new Nghttp2Response { Body = "hi"u8.ToArray() }));
-
-            client.SendRequests();                       // preface and SETTINGS
-            client.Drain();
-            client.Feed(Get(1));
-            client.ReportPeerClosed();
-
-            Assert.True(connection.IsBroken, "the connection does not know its peer is gone");
-            Assert.True(run.IsCompleted, "the connection is still waiting on a read");
-            client.Close(run);
-            connection.Dispose();
-        });
     }
 
     private static void Stage(Span<byte> span, int bytes) => span[..bytes].Fill((byte)'x');
-
-    // A GET with END_STREAM: :scheme http, :path /, and an :authority, which nghttp2 requires.
-    private static byte[] Get(int streamId)
-    {
-        byte[] block = [0x82, 0x86, 0x84, 0x01, 9, .. "a.example"u8.ToArray()];
-        return Http2FlowControlTests.FrameBytes(0x1, 0x5, streamId, block);
-    }
 }

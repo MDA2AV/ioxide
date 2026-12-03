@@ -6,7 +6,6 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using ioxide;
 using ioxide.http2;
-using ioxide.nghttp2;
 using ioxide.timer;
 
 namespace Ioxide.Tests;
@@ -35,44 +34,102 @@ internal static class MoveWrappedHttp2Tests
 
     private static void RegisterSsl(Runner runner)
     {
-        foreach (bool native in new[] { false, true })
+        runner.Test($"move h2 (http2, over an SslStream, as Playground/Http2/SslStream): many requests while it is moved all the time are each answered", () =>
         {
-            runner.Test($"move h2 ({(native ? "nghttp2" : "http2")}, over an SslStream, as Playground/Http2/SslStream): many requests while it is moved all the time are each answered", () =>
+            (string certPath, string keyPath) = TestCert.Ensure();
+            var certificate = X509Certificate2.CreateFromPemFile(certPath, keyPath);
+            certificate = X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null);
+            static async ValueTask<string> Answer(string path)
             {
-                (string certPath, string keyPath) = TestCert.Ensure();
-                var certificate = X509Certificate2.CreateFromPemFile(certPath, keyPath);
-                certificate = X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null);
+                await new RingTimer(Reactor.Current!).DelayAsync(1);
+                return path;
+            }
+            using var fleet = new MoveFleet(4, async conn =>
+            {
+                SslStream? ssl = null;
+                try
+                {
+                    conn.Pinned = true;
+                    ssl = new SslStream(new TcpConnectionStream(conn), leaveInnerStreamOpen: false);
+                    await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate, ApplicationProtocols = [SslApplicationProtocol.Http2] });
+                    conn.Pinned = false;
+                    var pipe = new StreamDuplexPipe(ssl);
+                    await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
+                }
+                finally
+                {
+                    ssl?.Dispose();
+                    conn.DecRef();
+                }
+            });
+            using HttpClient client = new(new SocketsHttpHandler { SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true } })
+            {
+                DefaultRequestVersion = HttpVersion.Version20,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                Timeout = TimeSpan.FromSeconds(8),
+            };
+            using var shuffle = new Moves.Shuffle(fleet.Reactors);
+            int done = 0, failed = 0;
+            string first = "";
+            Task[] callers = Enumerable.Range(0, 16).Select(i => Task.Run(async () =>
+            {
+                for (int n = 0; n < 120; n++)
+                {
+                    string path = $"/{i}/{n}";
+                    try
+                    {
+                        Assert.Equal(path, await client.GetStringAsync($"https://127.0.0.1:{fleet.Port}{path}"));
+                        Interlocked.Increment(ref done);
+                    }
+                    catch (Exception e)
+                    {
+                        if (Interlocked.Increment(ref failed) == 1) first = e.GetType().Name + ": " + e.Message;
+                        return;
+                    }
+                }
+            })).ToArray();
+            bool over = Task.WaitAll(callers, 60_000);
+            Console.WriteLine($"   {done} answered, {failed} of 16 callers gave up ({first}), {shuffle.Made} moves");
+            Assert.True(over, "callers were still waiting after 60 s");
+            Assert.True(failed == 0, $"{failed} callers never got an answer");
+            Assert.Equal(16 * 120, done);
+            Assert.True(shuffle.Made > 20, $"only {shuffle.Made} moves");
+        });
+    }
+
+    public static void Register(Runner runner)
+    {
+        RegisterSsl(runner);
+        foreach (bool wrapped in new[] { false, true })
+        {
+            runner.Test($"move h2 (http2, {(wrapped ? "over a pipe around ours" : "over ours")}): many requests while it is moved all the time are each answered", () =>
+            {
                 static async ValueTask<string> Answer(string path)
                 {
-                    await new RingTimer(Reactor.Current!).DelayAsync(1);
+                    if (path.Length % 2 == 0)
+                    {
+                        await new RingTimer(Reactor.Current!).DelayAsync(1);
+                    }
+                    else
+                    {
+                        await Task.Delay(1).ConfigureAwait(false);
+                    }
                     return path;
                 }
                 using var fleet = new MoveFleet(4, async conn =>
                 {
-                    SslStream? ssl = null;
                     try
                     {
-                        conn.Pinned = true;
-                        ssl = new SslStream(new TcpConnectionStream(conn), leaveInnerStreamOpen: false);
-                        await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = certificate, ApplicationProtocols = [SslApplicationProtocol.Http2] });
-                        conn.Pinned = false;
-                        var pipe = new StreamDuplexPipe(ssl);
-                        if (native)
-                        {
-                            await new Nghttp2Connection(pipe).RunAsync(async r => Nghttp2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
-                        }
-                        else
-                        {
-                            await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
-                        }
+                        IDuplexPipe pipe = new TcpConnectionDualPipe(conn);
+                        if (wrapped) pipe = new Around(pipe);
+                        await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
                     }
                     finally
                     {
-                        ssl?.Dispose();
                         conn.DecRef();
                     }
                 });
-                using HttpClient client = new(new SocketsHttpHandler { SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true } })
+                using HttpClient client = new(new SocketsHttpHandler())
                 {
                     DefaultRequestVersion = HttpVersion.Version20,
                     DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
@@ -88,7 +145,7 @@ internal static class MoveWrappedHttp2Tests
                         string path = $"/{i}/{n}";
                         try
                         {
-                            Assert.Equal(path, await client.GetStringAsync($"https://127.0.0.1:{fleet.Port}{path}"));
+                            Assert.Equal(path, await client.GetStringAsync($"http://127.0.0.1:{fleet.Port}{path}"));
                             Interlocked.Increment(ref done);
                         }
                         catch (Exception e)
@@ -105,84 +162,6 @@ internal static class MoveWrappedHttp2Tests
                 Assert.Equal(16 * 120, done);
                 Assert.True(shuffle.Made > 20, $"only {shuffle.Made} moves");
             });
-        }
-    }
-
-    public static void Register(Runner runner)
-    {
-        RegisterSsl(runner);
-        foreach (bool native in new[] { false, true })
-        {
-            foreach (bool wrapped in new[] { false, true })
-            {
-                runner.Test($"move h2 ({(native ? "nghttp2" : "http2")}, {(wrapped ? "over a pipe around ours" : "over ours")}): many requests while it is moved all the time are each answered", () =>
-                {
-                    static async ValueTask<string> Answer(string path)
-                    {
-                        if (path.Length % 2 == 0)
-                        {
-                            await new RingTimer(Reactor.Current!).DelayAsync(1);
-                        }
-                        else
-                        {
-                            await Task.Delay(1).ConfigureAwait(false);
-                        }
-                        return path;
-                    }
-                    using var fleet = new MoveFleet(4, async conn =>
-                    {
-                        try
-                        {
-                            IDuplexPipe pipe = new TcpConnectionDualPipe(conn);
-                            if (wrapped) pipe = new Around(pipe);
-                            if (native)
-                            {
-                                await new Nghttp2Connection(pipe).RunAsync(async r => Nghttp2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
-                            }
-                            else
-                            {
-                                await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
-                            }
-                        }
-                        finally
-                        {
-                            conn.DecRef();
-                        }
-                    });
-                    using HttpClient client = new(new SocketsHttpHandler())
-                    {
-                        DefaultRequestVersion = HttpVersion.Version20,
-                        DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-                        Timeout = TimeSpan.FromSeconds(8),
-                    };
-                    using var shuffle = new Moves.Shuffle(fleet.Reactors);
-                    int done = 0, failed = 0;
-                    string first = "";
-                    Task[] callers = Enumerable.Range(0, 16).Select(i => Task.Run(async () =>
-                    {
-                        for (int n = 0; n < 120; n++)
-                        {
-                            string path = $"/{i}/{n}";
-                            try
-                            {
-                                Assert.Equal(path, await client.GetStringAsync($"http://127.0.0.1:{fleet.Port}{path}"));
-                                Interlocked.Increment(ref done);
-                            }
-                            catch (Exception e)
-                            {
-                                if (Interlocked.Increment(ref failed) == 1) first = e.GetType().Name + ": " + e.Message;
-                                return;
-                            }
-                        }
-                    })).ToArray();
-                    bool over = Task.WaitAll(callers, 60_000);
-                    Console.WriteLine($"   {done} answered, {failed} of 16 callers gave up ({first}), {shuffle.Made} moves");
-                    Assert.True(over, "callers were still waiting after 60 s");
-                    Assert.True(failed == 0, $"{failed} callers never got an answer");
-                    Assert.Equal(16 * 120, done);
-                    Assert.True(shuffle.Made > 20, $"only {shuffle.Made} moves");
-                });
-            }
         }
     }
 }
