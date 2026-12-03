@@ -175,11 +175,14 @@ internal static class TlsPipeTests
         foreach (bool byToken in new[] { true, false })
         {
             bool token = byToken;
-            string how = token ? "its token" : "CancelPendingRead from another thread";
-            runner.Test($"tls pipe: a read cancelled by {how} does not wake the handler off its reactor", () =>
+            string name = token
+                ? "tls pipe: a read whose token is cancelled waits on, as the token is ignored, and resumes on its reactor with what the client sends"
+                : "tls pipe: CancelPendingRead from another thread aborts the connection, and the read it ends resumes on its reactor";
+            runner.Test(name, () =>
             {
-                // Waking it on the canceller's thread let a dispose there free the session under a
-                // decrypt still running on the reactor. Like TcpConnectionPipeReader, the read waits.
+                // Waking the read on the canceller's thread let a dispose there free the session under a decrypt still
+                // running on the reactor. The token wakes nothing; CancelPendingRead aborts the connection, whose reactor
+                // ends the read.
                 (string certPath, string keyPath) = TestCert.Ensure();
                 var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath };
 
@@ -192,15 +195,54 @@ internal static class TlsPipeTests
                 using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
                 ssl.AuthenticateAsClient(new SslClientAuthenticationOptions { TargetHost = "localhost" });
 
-                Thread.Sleep(600);   // past the cancel
-                ssl.Write("hello"u8);
+                if (token)
+                {
+                    Thread.Sleep(600);   // past the cancel
+                    ssl.Write("hello"u8);
+                }
 
                 Assert.True(outcome.Task.Wait(TimeSpan.FromSeconds(10)), "the handler's read never completed");
-                Assert.Equal("hello", outcome.Task.Result);
+                Assert.Equal(token ? "hello" : "closed", outcome.Task.Result);
                 Assert.True(affinity.Drift.Count == 0,
                     "the cancel woke the handler off its reactor: " + string.Join("; ", affinity.Drift));
+                if (!token)
+                {
+                    client.ReceiveTimeout = 5_000;
+                    string end;
+                    try
+                    {
+                        end = ssl.Read(new byte[16]) == 0 ? "ended" : "bytes";
+                    }
+                    catch (IOException e) when (e.InnerException is not SocketException { SocketErrorCode: SocketError.TimedOut or SocketError.WouldBlock })
+                    {
+                        end = "ended";
+                    }
+                    Assert.Equal("ended", end);
+                }
             });
         }
+
+        runner.Test("tls pipe: CancelPendingFlush from another thread aborts the connection, which ends a flush waiting on a client that stopped reading", () =>
+        {
+            (string certPath, string keyPath) = TestCert.Ensure();
+            var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath };
+
+            var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int port = TestServer.Start(CancelledFlushHandler(outcome), r => TlsService.Start(r, options));
+
+            using var client = new TcpClient { ReceiveBufferSize = 4096 };   // before the connect: a small window
+            client.Connect("127.0.0.1", port);
+            using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+            ssl.AuthenticateAsClient(new SslClientAuthenticationOptions { TargetHost = "localhost" });
+            ssl.Write("go"u8);   // and reads nothing of the answer
+
+            Assert.True(outcome.Task.Wait(TimeSpan.FromSeconds(15)), "the handler never reported");
+            if (outcome.Task.Result.StartsWith("skip: ", StringComparison.Ordinal))
+            {
+                throw new SkipException(outcome.Task.Result["skip: ".Length..]);
+            }
+            Assert.Equal("canceled False, completed True", outcome.Task.Result);
+        });
 
         runner.Test("tls pipe: garbage after the handshake faults the reader, not a clean EOF", () =>
         {
@@ -442,7 +484,65 @@ internal static class TlsPipeTests
             }
         };
 
-    // Parks a read, cancels it 200 ms later from another thread, and reports what the read returned.
+    // Answers the client's "go" with 32 MiB through the TLS writer, to a client that reads none of it, so the flush waits
+    // on the kernel's send; cancels it from another thread once it has waited, and reports how it ended.
+    private static Func<Reactor, TcpConnection, Task> CancelledFlushHandler(TaskCompletionSource<string> outcome)
+        => async (reactor, connection) =>
+        {
+            TlsSession? session = null;
+            TlsConnectionDualPipe? pipe = null;
+            try
+            {
+                session = await reactor.GetService<TlsService>()!.AcceptAsync(connection);
+                pipe = new TlsConnectionDualPipe(connection, session);
+
+                ReadResult asked = await pipe.Input.ReadAsync();
+                pipe.Input.AdvanceTo(asked.Buffer.End);
+
+                pipe.Output.Write(new byte[32 * 1024 * 1024]);
+                Task<FlushResult> flush = pipe.Output.FlushAsync().AsTask();
+                await Task.WhenAny(flush, Task.Delay(500));   // the send is with the kernel by then, waiting on the window
+                if (flush.IsCompleted)
+                {
+                    outcome.TrySetResult("skip: the socket took the whole response, so no flush waited");
+                    return;
+                }
+
+                PipeWriter output = pipe.Output;
+                _ = Task.Run(() => output.CancelPendingFlush());
+                if (await Task.WhenAny(flush, Task.Delay(3_000)) != flush)
+                {
+                    outcome.TrySetResult("the flush was still waiting 3 s after its cancel");
+                    return;
+                }
+
+                FlushResult result = await flush;
+                outcome.TrySetResult($"canceled {result.IsCanceled}, completed {result.IsCompleted}");
+            }
+            catch (Exception e) when (session is not null)
+            {
+                outcome.TrySetResult($"threw {e.GetType().Name}: {e.Message}");
+            }
+            catch
+            {
+                // Harness port probes fail the handshake; not this test's concern.
+            }
+            finally
+            {
+                if (pipe is not null)
+                {
+                    await pipe.DisposeAsync();
+                }
+                else
+                {
+                    session?.Dispose();
+                }
+                connection.DecRef();
+            }
+        };
+
+    // Parks a read, cancels it 200 ms later from another thread, and reports what the read returned: its text, or
+    // "canceled", or "closed" for the end of the connection.
     private static Func<Reactor, TcpConnection, Task> CancelledReadHandler(
         bool byToken, ReactorAffinity affinity, TaskCompletionSource<string> outcome)
         => async (reactor, connection) =>
@@ -469,7 +569,9 @@ internal static class TlsPipeTests
                 {
                     ReadResult read = await input.ReadAsync(cts.Token);
                     affinity.Check(reactor, "after the cancelled read");
-                    outcome.TrySetResult(read.IsCanceled ? "canceled" : Encoding.ASCII.GetString(read.Buffer.ToArray()));
+                    outcome.TrySetResult(read.IsCanceled ? "canceled"
+                        : read.IsCompleted && read.Buffer.IsEmpty ? "closed"
+                        : Encoding.ASCII.GetString(read.Buffer.ToArray()));
                     input.AdvanceTo(read.Buffer.End);
                 }
                 catch (OperationCanceledException)
