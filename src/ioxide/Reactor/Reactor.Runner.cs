@@ -21,26 +21,26 @@ public sealed unsafe partial class Reactor
     // routes what it hands back by this, not by its own IncrementalMode, which its recycle clears (#714).
     internal bool Incremental => _incremental;
 
+    // Set by the first Run: a reactor runs once.
+    private int _ran;
+
     /// <summary>
     /// The reactor lifecycle, on the caller's (= the reactor's) thread: bind the thread, create
     /// the ring, open transports, pick the recv-buffer mode, run the loop until <see cref="Stop"/>,
-    /// tear down.
+    /// tear down. A reactor runs once, however its run ends: a second call throws
+    /// <see cref="InvalidOperationException"/>, and a restart is a new <see cref="Reactor"/>.
     /// </summary>
     public void Run()
     {
-        BindReactorThread();
+        // A run keeps what it makes in the reactor's fields, and its teardown frees whatever they hold when it comes. A
+        // second run made from OnFault would have its ring, listeners and buffers freed under it by the first one's
+        // teardown, and one made after it would start already stopped.
+        if (Interlocked.Exchange(ref _ran, 1) != 0)
+        {
+            throw new InvalidOperationException($"Reactor {_id} has run already. A reactor runs once: start a new Reactor in its place.");
+        }
 
-        // A kernel that refuses the ring is a fault the host must hear of too (#270); it gets its own
-        // catch because there is nothing to tear down until Create returns.
-        try
-        {
-            _ring = Ring.Create(_ringEntries);
-        }
-        catch (Exception e) when (OnFault is not null)
-        {
-            OnFault(this, e);
-            return;
-        }
+        BindReactorThread();
 
         // Set once the loop is entered, so Teardown can tell a failed start from a stop.
         bool ranLoop = false;
@@ -49,6 +49,11 @@ public sealed unsafe partial class Reactor
         // the listener, the eventfd and both ring mappings.
         try
         {
+
+        // A kernel that refuses the ring is a fault the host must hear of too (#270), and the start it
+        // fails is torn down as any other: the thread is bound by now, and only the teardown unbinds it
+        // and closes the post queue, so that what is handed to the reactor ends as on a stopped one (#669).
+        _ring = Ring.Create(_ringEntries);
 
         // Transports, each a no-op unless configured: TCP listeners, UDP sockets, the QUIC demux.
         OpenTcpListeners();
@@ -86,12 +91,20 @@ public sealed unsafe partial class Reactor
         }
         catch (Exception e) when (OnFault is not null)
         {
+            // A refused ring takes no op from here on, from OnFault on this thread either, where one would reach no ring.
+            // Only then: after any other fault a connection handed over while OnFault runs is still taken, for the teardown
+            // to close.
+            if (_ring is null)
+            {
+                _stopRequested = true;
+            }
+
             // Handled by the host, so it does not escape to kill the process. Teardown still runs.
             OnFault(this, e);
         }
         finally
         {
-            // Runs on every exit path: a fatal io_uring_enter, a throw from OnStart, a full SQ.
+            // Runs on every exit path: a refused ring, a fatal io_uring_enter, a throw from OnStart, a full SQ.
             Teardown(startFailed: !ranLoop);
         }
     }
@@ -216,10 +229,11 @@ public sealed unsafe partial class Reactor
         // The ring goes either way, its memory with it. When the start failed its number does not: releasing that
         // mid-run kills an unrelated live connection - #242, whose bisect found the damage is the number being handed
         // out again, not the ring teardown. So /dev/null takes the ring's place at the number, and a host that retries
-        // a failed start is left a /dev/null descriptor per attempt rather than a ring (#573).
+        // a failed start is left a /dev/null descriptor per attempt rather than a ring (#573). A ring the kernel refused
+        // was never made: there is nothing to free and no number to keep.
         if (startFailed)
         {
-            _ring.DisposeKeepingNumber();
+            _ring?.DisposeKeepingNumber();
         }
         else
         {

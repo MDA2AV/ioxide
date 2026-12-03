@@ -81,14 +81,18 @@ public sealed unsafe partial class Reactor : IRingHost
     /// <see cref="Stop"/> - a kernel that refuses to create the ring included. It runs before the
     /// teardown, which drains nothing: once it returns, the clients started on the reactor stop, its
     /// listeners close and its connections are aborted, and the ring and what nothing holds are freed.
+    /// From then on it is a stopped reactor, whatever the fault, a refused ring included. When the
+    /// ring is what was refused, a ring op is refused while this runs already: there is no ring to take it.
     /// A connection still open stays allocated until the process exits, its descriptor and the
     /// receive memory it can reach included, since no completion will let it go. Handle it to log,
-    /// restart, or bring the process down deliberately.
+    /// to start a new <see cref="Reactor"/> in this one's place (a reactor runs once), or to bring the
+    /// process down deliberately.
     /// </summary>
     /// <remarks>
     /// Without a handler the exception propagates out of <see cref="Run"/>, which on a bare
-    /// <c>new Thread(reactor.Run)</c> terminates the process. Which of the two is right is the
-    /// host's call: losing one shard of N silently is as bad as taking the server down unasked.
+    /// <c>new Thread(reactor.Run)</c> terminates the process; caught around <see cref="Run"/>, it
+    /// leaves a stopped reactor too. Which of the two is right is the host's call: losing one shard
+    /// of N silently is as bad as taking the server down unasked.
     /// </remarks>
     public Action<Reactor, Exception>? OnFault;
 
