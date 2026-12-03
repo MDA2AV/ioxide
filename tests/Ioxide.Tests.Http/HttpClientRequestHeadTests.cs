@@ -54,36 +54,29 @@ internal static class HttpClientRequestHeadTests
     private static async Task ProxyHandler(TcpConnection connection)
     {
         Reactor reactor = connection.Reactor;
-        try
-        {
-            HttpClientPool upstream = reactor.GetService<HttpClientPool>()!;
+        HttpClientPool upstream = reactor.GetService<HttpClientPool>()!;
 
-            while (true)
+        while (true)
+        {
+            RecvSnapshot snapshot = await connection.ReadAsync();
+            if (snapshot.IsClosed)
             {
-                RecvSnapshot snapshot = await connection.ReadAsync();
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
-
-                string reply;
-                try
-                {
-                    using HttpClientResponse response = await upstream.SendAsync(Request(Wire.ReadPath(connection, snapshot)));
-                    reply = $"{response.Status}|{Encoding.ASCII.GetString(response.Body.Span)}";
-                }
-                catch (Exception e)
-                {
-                    reply = $"599|{e.Message}";
-                }
-
-                Wire.Write(connection, 200, reply);
-                await connection.FlushAsync();
+                return;
             }
-        }
-        finally
-        {
-            connection.DecRef();
+
+            string reply;
+            try
+            {
+                using HttpClientResponse response = await upstream.SendAsync(Request(Wire.ReadPath(connection, snapshot)));
+                reply = $"{response.Status}|{Encoding.ASCII.GetString(response.Body.Span)}";
+            }
+            catch (Exception e)
+            {
+                reply = $"599|{e.Message}";
+            }
+
+            Wire.Write(connection, 200, reply);
+            await connection.FlushAsync();
         }
     }
 
@@ -111,37 +104,30 @@ internal static class HttpClientRequestHeadTests
     // Answers "ok" to whatever arrives and keeps the bytes, so a test can see exactly what was sent.
     private static async Task RecordingOrigin(TcpConnection connection, ConcurrentQueue<string> received)
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await connection.ReadAsync();
+            var bytes = new StringBuilder();
+            while (connection.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await connection.ReadAsync();
-                var bytes = new StringBuilder();
-                while (connection.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        bytes.Append(Encoding.Latin1.GetString(item.AsSpan()));
-                        connection.ReturnBuffer(in item);
-                    }
-                }
-
-                if (bytes.Length > 0)
-                {
-                    received.Enqueue(bytes.ToString());
-                    Wire.Write(connection, 200, "ok");
-                    await connection.FlushAsync();
-                }
-
-                if (snapshot.IsClosed)
-                {
-                    return;
+                    bytes.Append(Encoding.Latin1.GetString(item.AsSpan()));
+                    connection.ReturnBuffer(in item);
                 }
             }
-        }
-        finally
-        {
-            connection.DecRef();
+
+            if (bytes.Length > 0)
+            {
+                received.Enqueue(bytes.ToString());
+                Wire.Write(connection, 200, "ok");
+                await connection.FlushAsync();
+            }
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 

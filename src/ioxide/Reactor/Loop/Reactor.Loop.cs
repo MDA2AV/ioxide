@@ -12,7 +12,6 @@ public sealed unsafe partial class Reactor
             if (_incremental) DrainReturnQIncremental();
             else DrainReturnQ();
             DrainFlushQ();
-            DrainRecycleQ();
             DrainRemoteOps();
             DrainPostQ();
             RearmStarvedRecvs();

@@ -103,36 +103,29 @@ internal static class Http2BodyTests
             byte[] file = Pattern(64 * 1024);
             int port = TestServer.Start(async conn =>
             {
-                try
+                await new Http2Connection(conn).RunAsync(async (_, writer) =>
                 {
-                    await new Http2Connection(conn).RunAsync(async (_, writer) =>
+                    writer.WriteHeaders(new Http2Response { Status = 200 });
+                    await TestServer.LaterPass();
+
+                    using var source = new MemoryStream(file, writable: false);
+
+                    while (true)
                     {
-                        writer.WriteHeaders(new Http2Response { Status = 200 });
-                        await TestServer.LaterPass();
+                        Memory<byte> memory = writer.GetMemory(64 * 1024);
+                        int read = await source.ReadAsync(memory);
 
-                        using var source = new MemoryStream(file, writable: false);
-
-                        while (true)
+                        if (read == 0)
                         {
-                            Memory<byte> memory = writer.GetMemory(64 * 1024);
-                            int read = await source.ReadAsync(memory);
-
-                            if (read == 0)
-                            {
-                                break;
-                            }
-
-                            writer.Advance(read);
-                            await writer.FlushAsync();
+                            break;
                         }
 
-                        await writer.CompleteAsync();
-                    });
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                        writer.Advance(read);
+                        await writer.FlushAsync();
+                    }
+
+                    await writer.CompleteAsync();
+                });
             });
 
             AssertServed(file, port);
@@ -148,25 +141,18 @@ internal static class Http2BodyTests
             byte[] file = Pattern(8 * 1024);
             int port = TestServer.Start(async conn =>
             {
-                try
+                await new Http2Connection(conn).RunAsync(async (_, writer) =>
                 {
-                    await new Http2Connection(conn).RunAsync(async (_, writer) =>
-                    {
-                        var head = new Http2Response { Status = 200 };
-                        head.Headers.Add("Content-Type"u8.ToArray(), "text/css"u8.ToArray());
-                        head.Headers.Add("Vary"u8.ToArray(), "Accept-Encoding"u8.ToArray());
-                        head.Headers.Add("X-Custom-Header"u8.ToArray(), "AbC"u8.ToArray());
-                        writer.WriteHeaders(head);
+                    var head = new Http2Response { Status = 200 };
+                    head.Headers.Add("Content-Type"u8.ToArray(), "text/css"u8.ToArray());
+                    head.Headers.Add("Vary"u8.ToArray(), "Accept-Encoding"u8.ToArray());
+                    head.Headers.Add("X-Custom-Header"u8.ToArray(), "AbC"u8.ToArray());
+                    writer.WriteHeaders(head);
 
-                        await TestServer.LaterPass();
-                        writer.Write(file);
-                        await writer.CompleteAsync();
-                    });
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                    await TestServer.LaterPass();
+                    writer.Write(file);
+                    await writer.CompleteAsync();
+                });
             });
 
             using HttpClient client = H2Client();
@@ -222,17 +208,10 @@ internal static class Http2BodyTests
     private static int StartFileServer(byte[] file, bool park, int chunk, bool streamBodies = false)
         => TestServer.Start(async conn =>
     {
-        try
-        {
-            var connection = new Http2Connection(conn);
-            await (streamBodies
-                ? connection.RunAsync((request, _, writer) => Serve(request, writer))
-                : connection.RunAsync(Serve));
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+        var connection = new Http2Connection(conn);
+        await (streamBodies
+            ? connection.RunAsync((request, _, writer) => Serve(request, writer))
+            : connection.RunAsync(Serve));
 
         async ValueTask Serve(Http2Request request, Http2ResponseWriter writer)
         {

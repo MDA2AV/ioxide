@@ -84,50 +84,43 @@ for (int i = 0; i < threads.Length; i++)
         // Per connection rather than per request, so it still allocates nothing per answer.
         byte[] response = new byte[128];
 
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            int ms = defaultDelayMs;
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                int ms = defaultDelayMs;
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        ms = ParseDelay(item.AsSpan(), defaultDelayMs);
-                        conn.ReturnBuffer(in item);
-                    }
+                    ms = ParseDelay(item.AsSpan(), defaultDelayMs);
+                    conn.ReturnBuffer(in item);
                 }
-
-                ms = Math.Clamp(ms, 0, maxDelayMs);
-
-                int result;
-                if (useTaskDelay)
-                {
-                    // The deadline goes to the thread-pool timer queue, and the continuation runs on
-                    // the timer's thread: the handler carries on from there, off the reactor.
-                    await Task.Delay(ms);
-                    result = RingTimer.ETime;
-                }
-                else
-                {
-                    // The wait rides this reactor's ring and resumes on this thread, with the
-                    // connection's state still warm.
-                    result = await timer.DelayAsync(ms);
-                }
-
-                // An expired timeout reports -ETIME, which is this call's SUCCESS - so the check
-                // is Expired(), not result >= 0. Anything else is an errno.
-                conn.Write(response.AsSpan(0, Format(response, ms, result)));
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            ms = Math.Clamp(ms, 0, maxDelayMs);
+
+            int result;
+            if (useTaskDelay)
+            {
+                // The deadline goes to the thread-pool timer queue, and the continuation runs on
+                // the timer's thread: the handler carries on from there, off the reactor.
+                await Task.Delay(ms);
+                result = RingTimer.ETime;
+            }
+            else
+            {
+                // The wait rides this reactor's ring and resumes on this thread, with the
+                // connection's state still warm.
+                result = await timer.DelayAsync(ms);
+            }
+
+            // An expired timeout reports -ETIME, which is this call's SUCCESS - so the check
+            // is Expired(), not result >= 0. Anything else is an errno.
+            conn.Write(response.AsSpan(0, Format(response, ms, result)));
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 

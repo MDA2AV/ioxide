@@ -399,41 +399,34 @@ internal static class StarvedRecvTests
             };
             (int port, _, _) = TestServer.StartConfigured(async conn =>
             {
-                try
+                int got = 0;
+                var holding = new List<SpscRecvRing.Item>();
+                while (true)
                 {
-                    int got = 0;
-                    var holding = new List<SpscRecvRing.Item>();
-                    while (true)
+                    RecvSnapshot snapshot = await conn.ReadAsync();
+                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                     {
-                        RecvSnapshot snapshot = await conn.ReadAsync();
-                        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                        if (item.HasBuffer)
                         {
-                            if (item.HasBuffer)
-                            {
-                                got += item.Len;
-                                holding.Add(item);
-                            }
-                        }
-                        if (snapshot.IsClosed)
-                        {
-                            holding.ForEach(held => conn.ReturnBuffer(in held));
-                            return;
-                        }
-
-                        await Task.Yield();   // a moment, holding them
-                        holding.ForEach(held => conn.ReturnBuffer(in held));
-                        holding.Clear();
-                        while (got >= Request)
-                        {
-                            got -= Request;
-                            conn.Write("ok"u8);
-                            await conn.FlushAsync();
+                            got += item.Len;
+                            holding.Add(item);
                         }
                     }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    if (snapshot.IsClosed)
+                    {
+                        holding.ForEach(held => conn.ReturnBuffer(in held));
+                        return;
+                    }
+
+                    await Task.Yield();   // a moment, holding them
+                    holding.ForEach(held => conn.ReturnBuffer(in held));
+                    holding.Clear();
+                    while (got >= Request)
+                    {
+                        got -= Request;
+                        conn.Write("ok"u8);
+                        await conn.FlushAsync();
+                    }
                 }
             }, config);
 
@@ -567,48 +560,40 @@ internal static class StarvedRecvTests
             {
                 if (!_byPort.TryGetValue(PeerPortOf(conn.ClientFd), out Peer? peer))
                 {
-                    conn.DecRef();
                     return;
                 }
                 int index = peer.Index;
                 peer.Accepted.SetResult(conn);
-                try
+                while (true)
                 {
-                    while (true)
+                    RecvSnapshot snapshot = await conn.ReadAsync();
+                    var echo = new List<byte>();
+                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                     {
-                        RecvSnapshot snapshot = await conn.ReadAsync();
-                        var echo = new List<byte>();
-                        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                        if (!item.HasBuffer)
                         {
-                            if (!item.HasBuffer)
-                            {
-                                continue;
-                            }
-                            if (peer.Role == Role.Hold)
-                            {
-                                peer.Hold(in item);
-                            }
-                            else
-                            {
-                                echo.AddRange(item.AsSpan().ToArray());
-                                conn.ReturnBuffer(in item);
-                            }
+                            continue;
                         }
-                        if (echo.Count > 0)
+                        if (peer.Role == Role.Hold)
                         {
-                            Served.Enqueue(index);
-                            conn.Write(echo.ToArray());
-                            await conn.FlushAsync();
+                            peer.Hold(in item);
                         }
-                        if (snapshot.IsClosed)
+                        else
                         {
-                            return;
+                            echo.AddRange(item.AsSpan().ToArray());
+                            conn.ReturnBuffer(in item);
                         }
                     }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    if (echo.Count > 0)
+                    {
+                        Served.Enqueue(index);
+                        conn.Write(echo.ToArray());
+                        await conn.FlushAsync();
+                    }
+                    if (snapshot.IsClosed)
+                    {
+                        return;
+                    }
                 }
             }, config);
         }

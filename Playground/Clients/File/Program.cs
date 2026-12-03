@@ -21,7 +21,9 @@ using Playground.Shared;
 //  are legal follows from ONE question - what is the write slab supposed to contain when it is sent?
 //    - none:    the slab IS the wire. Both paths legal.
 //    - ktls:    the slab holds PLAINTEXT and the kernel makes the records. Both paths legal, so the
-//               file still never gets copied. This is the pairing the sample exists for.
+//               file still never gets copied. This is the pairing the sample exists for. The kernel
+//               takes a connection only while it is established, so one whose client's FIN came in
+//               with its Finished is BoringSSL's, and served as openssl serves (tls.KernelTx says).
 //    - openssl: the slab must hold CIPHERTEXT, so the body has to pass through TlsSession.Write -
 //               which needs a source buffer to read from. That buffer IS the copy, so there is no
 //               slab path at all and the sample refuses the combination rather than serving
@@ -141,7 +143,8 @@ for (int i = 0; i < threads.Length; i++)
                 // The whole point: with transmit in the kernel the slab carries PLAINTEXT and the
                 // kernel makes the records, so ReadFileAsync may still read the file straight into
                 // it. With this false, BoringSSL encrypts and the slab must hold ciphertext - which
-                // is why the slab path is refused above. Receive is BoringSSL either way.
+                // is why the slab path goes by the session. Receive is BoringSSL either way. True asks
+                // for the kernel; each session's KernelTx says whether that connection got it.
                 KernelTx = ktls,
             });
         }
@@ -194,7 +197,6 @@ for (int i = 0; i < threads.Length; i++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 
@@ -252,7 +254,9 @@ static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, S
 
             if (found)
             {
-                if (buffered)
+                // By the session, not the option: a connection the kernel was not granted is
+                // BoringSSL's, its slab must hold ciphertext, and ReadFileAsync would throw there.
+                if (buffered || tls is { KernelTx: false })
                 {
                     await SendBufferedAsync(conn, tls, asset);
                 }
@@ -272,10 +276,10 @@ static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, S
 }
 
 
-// Cleartext fast path: read the whole file STRAIGHT INTO the write slab (it grows to fit), right
-// after the header, so header + body leave in one flush - no reader buffer, no copy. Ideal for the
-// typical multi-KB web asset; a very large file grows the slab by its full size, so stream those
-// with the buffer path instead.
+// Cleartext fast path, and kernel TX's: read the whole file STRAIGHT INTO the write slab (it grows to
+// fit), right after the header, so header + body leave in one flush - no reader buffer, no copy. Ideal
+// for the typical multi-KB web asset; a very large file grows the slab by its full size, so stream
+// those with the buffer path instead.
 static async Task SendSlabAsync(TcpConnection conn, TlsSession? tls, AssetCache.Asset asset)
 {
     Span<byte> header = stackalloc byte[256];
@@ -336,7 +340,7 @@ static unsafe void WriteNative(TcpConnection conn, TlsSession? tls, nint data, i
 // Every response byte goes through here. TlsSession.Write is correct under BOTH backends - it
 // writes plaintext to the slab when the kernel encrypts, and encrypts into the slab when BoringSSL
 // does - so no call site has to know which one is in play. A bare conn.Write would be right only
-// for cleartext and kTLS, and silently wrong for BoringSSL.
+// for cleartext and kTLS, and would be cleartext where BoringSSL encrypts.
 static void Emit(TcpConnection conn, TlsSession? tls, ReadOnlySpan<byte> bytes)
 {
     if (tls is null) conn.Write(bytes);

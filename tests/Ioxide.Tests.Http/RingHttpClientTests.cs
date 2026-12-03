@@ -155,35 +155,28 @@ internal static class RingHttpClientTests
     private static async Task ClientHost(TcpConnection connection)
     {
         Reactor reactor = connection.Reactor;
-        try
+        RingHttpClient http = reactor.GetService<RingHttpClient>()!;
+        while (true)
         {
-            RingHttpClient http = reactor.GetService<RingHttpClient>()!;
-            while (true)
+            RecvSnapshot snapshot = await connection.ReadAsync();
+            if (snapshot.IsClosed)
             {
-                RecvSnapshot snapshot = await connection.ReadAsync();
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
-
-                string[] parts = Wire.ReadPath(connection, snapshot).Split('/', 3);
-                string result;
-                try
-                {
-                    result = await RunAsync(http, parts[1], parts.Length > 2 ? Uri.UnescapeDataString(parts[2]) : "");
-                }
-                catch (Exception e)
-                {
-                    result = $"599|{e.Message}";
-                }
-
-                Wire.Write(connection, 200, result);
-                await connection.FlushAsync();
+                return;
             }
-        }
-        finally
-        {
-            connection.DecRef();
+
+            string[] parts = Wire.ReadPath(connection, snapshot).Split('/', 3);
+            string result;
+            try
+            {
+                result = await RunAsync(http, parts[1], parts.Length > 2 ? Uri.UnescapeDataString(parts[2]) : "");
+            }
+            catch (Exception e)
+            {
+                result = $"599|{e.Message}";
+            }
+
+            Wire.Write(connection, 200, result);
+            await connection.FlushAsync();
         }
     }
 

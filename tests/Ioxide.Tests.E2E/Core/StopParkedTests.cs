@@ -25,7 +25,6 @@ internal static class StopParkedTests
             {
                 if (!await IsThisTestsConnection(conn))
                 {
-                    conn.DecRef();
                     return;
                 }
 
@@ -37,7 +36,6 @@ internal static class StopParkedTests
                 finally
                 {
                     finished.TrySetResult();
-                    conn.DecRef();
                 }
             }, new ServerConfig { Tcp = new TcpOptions() });
 
@@ -59,7 +57,6 @@ internal static class StopParkedTests
                 Reactor r = conn.Reactor;
                 if (!await IsThisTestsConnection(conn))
                 {
-                    conn.DecRef();
                     return;
                 }
 
@@ -71,7 +68,6 @@ internal static class StopParkedTests
                 finally
                 {
                     finished.TrySetResult();
-                    conn.DecRef();
                 }
             }, new ServerConfig { Tcp = new TcpOptions() });
 
@@ -93,7 +89,6 @@ internal static class StopParkedTests
             {
                 if (!await IsThisTestsConnection(conn))
                 {
-                    conn.DecRef();
                     return;
                 }
 
@@ -107,7 +102,6 @@ internal static class StopParkedTests
                 finally
                 {
                     finished.TrySetResult();
-                    conn.DecRef();
                 }
             }, new ServerConfig { Tcp = new TcpOptions() });
 
@@ -144,44 +138,36 @@ internal static class StopParkedTests
                     int role = await ReadRole(conn);
                     if (role < 0)
                     {
-                        conn.DecRef();
                         return;
                     }
 
                     conns[(char)role] = conn;
-                    try
+                    switch ((char)role)
                     {
-                        switch ((char)role)
-                        {
-                            case 'r':
-                                parked.Signal();
-                                await conn.ReadAsync();
-                                break;
-                            case 'f':
-                                conn.Write(response);
-                                ValueTask flush = conn.FlushAsync();
-                                parked.Signal();
-                                await flush;
-                                break;
-                            case 't':
-                                parked.Signal();
-                                await new RingTimer(r).DelayAsync(600_000);
-                                break;
-                            case 'l':
-                                parked.Signal();   // lets go at once, its client still connected
-                                break;
-                            case 'h':
-                                parked.Signal();
-                                await held.Task;   // busy outside ioxide when the stop comes
-                                conn.Write("late"u8);
-                                await conn.FlushAsync();
-                                heldFinished.TrySetResult();
-                                break;
-                        }
-                    }
-                    finally
-                    {
-                        conn.DecRef();
+                        case 'r':
+                            parked.Signal();
+                            await conn.ReadAsync();
+                            break;
+                        case 'f':
+                            conn.Write(response);
+                            ValueTask flush = conn.FlushAsync();
+                            parked.Signal();
+                            await flush;
+                            break;
+                        case 't':
+                            parked.Signal();
+                            await new RingTimer(r).DelayAsync(600_000);
+                            break;
+                        case 'l':
+                            parked.Signal();   // lets go at once, its client still connected
+                            break;
+                        case 'h':
+                            parked.Signal();
+                            await held.Task;   // busy outside ioxide when the stop comes
+                            conn.Write("late"u8);
+                            await conn.FlushAsync();
+                            heldFinished.TrySetResult();
+                            break;
                     }
                 }, config);
 
@@ -316,7 +302,6 @@ internal static class StopParkedTests
                 await release.Task;   // waiting on something else, and not on the connection
             }
 
-            conn.DecRef();
         }, new ServerConfig { Tcp = new TcpOptions() });
 
         using Socket client = Connect(port);

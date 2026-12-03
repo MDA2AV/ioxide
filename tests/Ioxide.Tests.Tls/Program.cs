@@ -22,6 +22,7 @@ internal static class Program
         DecryptFaultTests.Register(runner, ktls);
         TlsPipeTests.Register(runner, ktls);
         OffReactorFlushTests.Register(runner, ktls);
+        TlsAbortTests.Register(runner);
         MutualTlsTests.Register(runner, ktls);
         MutualTlsConfigTests.Register(runner);
         SniTests.Register(runner, ktls);
@@ -53,6 +54,10 @@ internal static class Program
         TlsLetGoBufferTests.Register(runner, ktls);
         TlsMoveTests.Register(runner, ktls);
         TlsMoveKtlsTests.Register(runner, ktls);
+
+        // The kTLS handoff at its edges: a peer whose FIN came in with its Finished, and where the handshake deadline
+        // ends and the receive handoff's own bound begins.
+        KtlsHandoffEdgeTests.Register(runner, ktls);
 
         return runner.Summary();
     }

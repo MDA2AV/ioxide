@@ -153,36 +153,29 @@ internal static class HttpClientIdleCloseTests
 
         public async Task ServeAsync(TcpConnection connection)
         {
-            try
+            int number = 0;
+            while (true)
             {
-                int number = 0;
-                while (true)
+                RecvSnapshot snapshot = await connection.ReadAsync();
+                if (snapshot.IsClosed)
                 {
-                    RecvSnapshot snapshot = await connection.ReadAsync();
-                    if (snapshot.IsClosed)
-                    {
-                        return;
-                    }
-                    Wire.ReadPath(connection, snapshot);
-
-                    if (number == 0)
-                    {
-                        number = Interlocked.Increment(ref _numbered);
-                        Volatile.Write(ref _lastClientPort, PeerPort(connection.ClientFd));
-                    }
-
-                    Wire.Write(connection, 200, $"connection {number}");
-                    await connection.FlushAsync();
-
-                    if (closeAfterResponse)
-                    {
-                        return;   // DecRef sends the FIN an idle timeout would
-                    }
+                    return;
                 }
-            }
-            finally
-            {
-                connection.DecRef();
+                Wire.ReadPath(connection, snapshot);
+
+                if (number == 0)
+                {
+                    number = Interlocked.Increment(ref _numbered);
+                    Volatile.Write(ref _lastClientPort, PeerPort(connection.ClientFd));
+                }
+
+                Wire.Write(connection, 200, $"connection {number}");
+                await connection.FlushAsync();
+
+                if (closeAfterResponse)
+                {
+                    return;   // the release on return sends the FIN an idle timeout would
+                }
             }
         }
     }

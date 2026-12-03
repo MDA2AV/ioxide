@@ -132,22 +132,15 @@ public sealed class MoveFleet : IDisposable
     /// <summary>Answers each delivery with the digit of the reactor it runs on and the delivery itself.</summary>
     public static async Task Tell(TcpConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            string got = await ReadText(conn);
+            if (got.Length == 0)
             {
-                string got = await ReadText(conn);
-                if (got.Length == 0)
-                {
-                    return;
-                }
-                conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
-                await conn.FlushAsync();
+                return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
+            await conn.FlushAsync();
         }
     }
 

@@ -56,7 +56,7 @@ internal static class StackExchangeTransportTests
             options.ClientName = $"ioxide-stop-{run}";
             Task<ConnectionMultiplexer> connecting = null!;
             (_, Reactor reactor, Thread thread) = TestServer.StartConfigured(
-                connection => { connection.DecRef(); return Task.CompletedTask; }, new ServerConfig { Tcp = new TcpOptions() },
+                connection => Task.CompletedTask, new ServerConfig { Tcp = new TcpOptions() },
                 r => connecting = IoxideRedis.ConnectAsync(r, options));
             Assert.True(connecting.Wait(10_000), "the multiplexer never connected");
             using ConnectionMultiplexer mux = connecting.Result;
@@ -74,7 +74,7 @@ internal static class StackExchangeTransportTests
         runner.Test("redis over SE.Redis: a connect through the tunnel of a stopped reactor is refused with ObjectDisposedException and leaves no socket open", () =>
         {
             (_, Reactor reactor, Thread thread) = TestServer.StartConfigured(
-                connection => { connection.DecRef(); return Task.CompletedTask; }, new ServerConfig { Tcp = new TcpOptions() });
+                connection => Task.CompletedTask, new ServerConfig { Tcp = new TcpOptions() });
             reactor.Stop();
             Assert.True(thread.Join(10_000), "the reactor did not stop");
 
@@ -131,27 +131,20 @@ internal static class StackExchangeTransportTests
 
     private static async Task Handle(Reactor r, TcpConnection conn, (string Host, int Port) redis, string run)
     {
+        RecvSnapshot snapshot = await conn.ReadAsync();
+        string path = Wire.ReadPath(conn, snapshot);
+        string body;
         try
         {
-            RecvSnapshot snapshot = await conn.ReadAsync();
-            string path = Wire.ReadPath(conn, snapshot);
-            string body;
-            try
-            {
-                body = await Answer(r, path, redis, run);
-            }
-            catch (Exception e)
-            {
-                body = $"{e.GetType().Name}: {e.Message}";
-            }
-
-            Wire.Write(conn, 200, body);
-            await conn.FlushAsync();
+            body = await Answer(r, path, redis, run);
         }
-        finally
+        catch (Exception e)
         {
-            conn.DecRef();
+            body = $"{e.GetType().Name}: {e.Message}";
         }
+
+        Wire.Write(conn, 200, body);
+        await conn.FlushAsync();
     }
 
     private static async Task<string> Answer(Reactor r, string path, (string Host, int Port) redis, string run)

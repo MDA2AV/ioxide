@@ -307,40 +307,33 @@ internal static class TlsClientVerificationTests
     private static async Task ProxyHandler(TcpConnection connection)
     {
         Reactor reactor = connection.Reactor;
-        try
-        {
-            HttpClientPool upstream = reactor.GetService<HttpClientPool>()!;
+        HttpClientPool upstream = reactor.GetService<HttpClientPool>()!;
 
-            while (true)
+        while (true)
+        {
+            RecvSnapshot snapshot = await connection.ReadAsync();
+            if (snapshot.IsClosed)
             {
-                RecvSnapshot snapshot = await connection.ReadAsync();
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
-                string path = Wire.ReadPath(connection, snapshot);
-
-                string detail;
-                int status;
-                try
-                {
-                    using HttpClientResponse response = await upstream.GetAsync(path);
-                    status = response.Status;
-                    detail = Encoding.ASCII.GetString(response.Body.Span);
-                }
-                catch (Exception e)
-                {
-                    status = 599;
-                    detail = e.Message;
-                }
-
-                Wire.Write(connection, 200, $"{status}|{detail}");
-                await connection.FlushAsync();
+                return;
             }
-        }
-        finally
-        {
-            connection.DecRef();
+            string path = Wire.ReadPath(connection, snapshot);
+
+            string detail;
+            int status;
+            try
+            {
+                using HttpClientResponse response = await upstream.GetAsync(path);
+                status = response.Status;
+                detail = Encoding.ASCII.GetString(response.Body.Span);
+            }
+            catch (Exception e)
+            {
+                status = 599;
+                detail = e.Message;
+            }
+
+            Wire.Write(connection, 200, $"{status}|{detail}");
+            await connection.FlushAsync();
         }
     }
 

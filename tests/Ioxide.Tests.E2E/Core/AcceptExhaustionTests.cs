@@ -107,16 +107,9 @@ internal static class AcceptExhaustionTests
 
     private static async Task Greeter(TcpConnection conn)
     {
-        try
-        {
-            conn.Write("hi"u8);
-            await conn.FlushAsync();
-            await conn.ReadAsync();   // the client only closes
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+        conn.Write("hi"u8);
+        await conn.FlushAsync();
+        await conn.ReadAsync();   // the client only closes
     }
 
     // RLIMIT_NOFILE caps descriptor numbers, not how many are open, and earlier tests leave holes in

@@ -107,9 +107,10 @@ internal static class KernelRxHandoffTests
             Assert.True(outcome.KernelRx, "the handshake did not hand the read side to the kernel: " + outcome);
         }, skip: !ktls);
 
-        // A record cut by the end of what has arrived holds the handoff until its rest does. A client
-        // that never sends it is dropped by the handshake timeout, and one that closes there ends the
-        // handshake at once. Either way the connection is released.
+        // A record cut by the end of what has arrived holds the handoff until its rest does, for as
+        // long as the handoff's own bound. A client that never sends it outlasts that bound, and the
+        // handoff leaves the connection on BoringSSL for this handler, which only handshakes and lets
+        // it go; one that closes there ends the handshake at once. Either way the connection is released.
         runner.Test("ktls rx: a client that stops or closes halfway through a record after its handshake is dropped", () =>
         {
             (string certPath, string keyPath) = TestCert.Ensure();
@@ -199,7 +200,6 @@ internal static class KernelRxHandoffTests
         finally
         {
             session?.Dispose();
-            connection.DecRef();
         }
     }
 
@@ -344,7 +344,6 @@ internal static class KernelRxHandoffTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
             }
         };
 

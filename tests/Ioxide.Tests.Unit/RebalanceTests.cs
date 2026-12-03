@@ -44,12 +44,13 @@ internal static class RebalanceTests
 
         runner.Test("rebalance: a reactor already given to is not given to by another, and the next idlest is", () =>
         {
-            Reactor[] fleet = Fleet(100, 0, 20);
-            Reactor other = Fleet(0, 0)[0];
-            GiverOf(fleet[1]) = other;   // still giving to it
+            Reactor[] fleet = Fleet(100, 0, 20, 100);
+            Read(fleet[3], 100, Look - 8);   // giving to it since the look before, and stuck since
+            TakerOf(fleet[3]) = fleet[1];
+            GiverOf(fleet[1]) = fleet[3];
             TickAt(fleet[2], Look + 1);
             Assert.True(ReferenceEquals(AssignedOf(fleet[0]), fleet[2]), "it was paired with one given to already, or with nobody");
-            Assert.True(ReferenceEquals(GiverOf(fleet[1]), other), "the other giver lost its taker");
+            Assert.True(ReferenceEquals(GiverOf(fleet[1]), fleet[3]), "the other giver lost its taker");
         });
 
         runner.Test("rebalance: a taker goes by the busier of its two ticks, so one quiet for a moment between bursts is given nothing", () =>
@@ -456,6 +457,112 @@ internal static class RebalanceTests
             JoinFleet(next);
             LeaveFleet(fleet[0]);   // again: the one in its place stays
             Assert.True(FleetMembersOf(next).Contains(next), "the reactor that came in its place left with it");
+        });
+
+        // The test above has the giver pair itself and take the pairing up in the same tick. A look is paired by whichever
+        // reactor gets to it first, though, and the giver takes its pairing up at its own next tick, which one that stops
+        // in between (a stop over within a few passes, or a fault) never gets to.
+        runner.Test("rebalance: a giver that stops before taking its pairing up lets its taker go, and the next look gives to it", () =>
+        {
+            Reactor[] fleet = Fleet(100, 0, 50);
+            TickAt(fleet[2], Look + 1);   // the third pairs them; the giver has not ticked since
+            Assert.True(ReferenceEquals(AssignedOf(fleet[0]), fleet[1]) && TakerOf(fleet[0]) is null,
+                "100 was not paired with 0, or took the pairing up already");
+            StopRequestedOf(fleet[0]) = true;   // its teardown
+            LeaveFleet(fleet[0]);
+            Assert.True(GiverOf(fleet[1]) is null, "the taker is still held by the giver that left");
+
+            long next = FleetOf(fleet[1]).NextLook;
+            Read(fleet[1], 0, next);
+            Read(fleet[2], 100, next);
+            TickAt(fleet[2], next + 1);
+            Assert.True(ReferenceEquals(TakerOf(fleet[2]), fleet[1]), "at the next look the busy reactor gave the idle one nothing");
+        });
+
+        // A host can start a reactor in the place of one that stopped: once that one has left; from OnFault, which runs
+        // before a faulted one's teardown, and so before it is even stopping; or as soon as it has told one to stop, without
+        // waiting for it. A pairing a look then makes for the one in its place, the stopped one leaves be: at its teardown,
+        // giving or not, and at a late tick of its stop.
+        runner.Test("rebalance: a reactor restarted in a stopped giver's place is paired with its taker, and the stopped one leaves that pairing be", () =>
+        {
+            foreach ((bool leftBefore, bool giving, bool toldToStop) in new[] { (true, false, false), (false, false, false), (false, true, false), (false, false, true) })
+            {
+                string stopped = leftBefore ? "left before"
+                    : toldToStop ? "was told to stop, ticks in its stop, and leaves after"
+                    : giving ? "faulted while giving, and leaves after" : "faulted, and leaves after";
+                Reactor[] fleet = Fleet(100, 0);
+                TickAt(fleet[giving ? 0 : 1], Look + 1);   // the giver pairs them and takes its pairing up in that tick, or the taker pairs them
+                Assert.True(ReferenceEquals(GiverOf(fleet[1]), fleet[0]), "nothing was paired");
+                if (leftBefore || toldToStop)
+                {
+                    StopRequestedOf(fleet[0]) = true;   // stopping; one that faults sets it only in its teardown, below
+                }
+                if (leftBefore)
+                {
+                    LeaveFleet(fleet[0]);
+                }
+                var restarted = new Reactor(0, ConfigOf(fleet[1]));
+                JoinFleet(restarted);
+
+                long next = FleetOf(fleet[1]).NextLook;
+                Read(restarted, 100, next);
+                Read(fleet[1], 0, next);
+                TickAt(fleet[1], next + 1);
+                Assert.True(ReferenceEquals(AssignedOf(restarted), fleet[1]),
+                    $"the one in its place, busy, was not paired with the idle one (the stopped one {stopped})");
+                if (leftBefore)
+                {
+                    continue;   // its teardown is behind it
+                }
+
+                if (toldToStop)
+                {
+                    TickAt(fleet[0], next + 2);   // stuck since the look, it ticks in its stop at last: it drops its pairing
+                }
+                StopRequestedOf(fleet[0]) = true;   // its teardown
+                LeaveFleet(fleet[0]);
+                Assert.True(ReferenceEquals(GiverOf(fleet[1]), restarted),
+                    $"the stopped one let go of the pairing made for the one in its place (it {stopped})");
+            }
+        });
+
+        // A look on another thread can read a reactor as live just before it stops, and write the pairing once LeaveFleet has
+        // run, which leaves nothing to let the taker go: after a stop or a fault alike, though a fault, which sets
+        // _stopRequested only in Teardown, leaves the look longer to read it as live.
+        runner.Test("rebalance: a pairing written after its giver left the fleet does not hold the taker", () =>
+        {
+            Reactor[] fleet = Fleet(100, 0, 50);
+            FleetOf(fleet[0]).Paired = Look;   // the look, on another thread, which has read the giver as live
+            StopRequestedOf(fleet[0]) = true;   // the giver's teardown
+            LeaveFleet(fleet[0]);
+            GiverOf(fleet[1]) = fleet[0];   // the look's writes, after it
+            AssignedOf(fleet[0]) = fleet[1];
+            FleetOf(fleet[0]).NextLook = Look + 4;   // a look that pairs anyone has the next three ticks after it
+
+            long next = FleetOf(fleet[1]).NextLook;
+            Read(fleet[1], 0, next);
+            Read(fleet[2], 100, next);
+            TickAt(fleet[2], next + 1);
+            Assert.True(ReferenceEquals(TakerOf(fleet[2]), fleet[1]), "the taker is still held by a giver that left before it was paired");
+        });
+
+        // A giver told to stop gives nothing more, but one stuck, in a handler that blocks say, neither ticks nor leaves its
+        // fleet until it gets out.
+        runner.Test("rebalance: a giver that is stopping holds its taker no longer, and its late tick leaves the next pairing be", () =>
+        {
+            Reactor[] fleet = Fleet(100, 0, 50);
+            TickAt(fleet[2], Look + 1);   // the third pairs them; the giver has not ticked since
+            Assert.True(ReferenceEquals(AssignedOf(fleet[0]), fleet[1]), "nothing was paired");
+            StopRequestedOf(fleet[0]) = true;   // told to stop, and stuck
+
+            long next = FleetOf(fleet[1]).NextLook;
+            Read(fleet[1], 0, next);
+            Read(fleet[2], 100, next);
+            TickAt(fleet[2], next + 1);
+            Assert.True(ReferenceEquals(TakerOf(fleet[2]), fleet[1]), "at the next look the busy reactor gave nothing to the one the stopping giver held");
+
+            TickAt(fleet[0], next + 2);   // out at last, it ticks in its stop: it drops its pairing
+            Assert.True(ReferenceEquals(GiverOf(fleet[1]), fleet[2]), "the stopping giver let go of the pairing made since");
         });
     }
 

@@ -46,31 +46,24 @@ internal static class PgFramingTests
 
     private static async Task Handle(Reactor r, TcpConnection conn, PgOptions options)
     {
+        RecvSnapshot snapshot = await conn.ReadAsync();
+        if (Wire.ReadPath(conn, snapshot) != "/connect")
+        {
+            return;   // the harness's listen probe
+        }
+
+        string outcome;
         try
         {
-            RecvSnapshot snapshot = await conn.ReadAsync();
-            if (Wire.ReadPath(conn, snapshot) != "/connect")
-            {
-                return;   // the harness's listen probe
-            }
-
-            string outcome;
-            try
-            {
-                using PgConnection pg = await PgConnection.ConnectAsync(r, options);
-                outcome = "connected";
-            }
-            catch (Exception e)
-            {
-                outcome = $"{e.GetType().Name}: {e.Message}";
-            }
-
-            Wire.Write(conn, 200, outcome);
-            await conn.FlushAsync();
+            using PgConnection pg = await PgConnection.ConnectAsync(r, options);
+            outcome = "connected";
         }
-        finally
+        catch (Exception e)
         {
-            conn.DecRef();
+            outcome = $"{e.GetType().Name}: {e.Message}";
         }
+
+        Wire.Write(conn, 200, outcome);
+        await conn.FlushAsync();
     }
 }

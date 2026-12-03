@@ -25,7 +25,7 @@ internal sealed class HopDuplexPipe : IDuplexPipe, IAsyncDisposable
 
     private Task _recvPump = Task.CompletedTask;
     private Task _sendPump = Task.CompletedTask;
-    private int _disposing;   // from here on the connection may be recycled, so Abort leaves it alone
+    private int _disposing;   // once dispose ends the listener returns and the connection may be recycled, so Abort leaves it alone
 
     // Pipe backpressure thresholds (bytes). Inbound (recv -> Kestrel's parser) is given a megabyte of
     // slack so a fast peer is not throttled mid-request; outbound (Kestrel's response -> the send

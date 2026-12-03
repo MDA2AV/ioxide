@@ -130,34 +130,20 @@ internal static class SendWaitAllTests
             pooled = !seen.Add(conn);
         }
 
-        try
+        if (await Asked(conn))
         {
-            if (await Asked(conn))
-            {
-                conn.Write(Encoding.ASCII.GetBytes(
-                    $"{conn.SendOpFlags} {(conn.UseZc ? "zc" : "plain")} {(pooled ? "pooled" : "fresh")}"));
-                await conn.FlushAsync();
-            }
-        }
-        finally
-        {
-            conn.DecRef();
+            conn.Write(Encoding.ASCII.GetBytes(
+                $"{conn.SendOpFlags} {(conn.UseZc ? "zc" : "plain")} {(pooled ? "pooled" : "fresh")}"));
+            await conn.FlushAsync();
         }
     };
 
     private static Func<TcpConnection, Task> Respond(byte[] body) => async conn =>
     {
-        try
+        if (await Asked(conn))
         {
-            if (await Asked(conn))
-            {
-                conn.Write(body);
-                await conn.FlushAsync();
-            }
-        }
-        finally
-        {
-            conn.DecRef();
+            conn.Write(body);
+            await conn.FlushAsync();
         }
     };
 

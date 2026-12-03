@@ -306,30 +306,23 @@ internal static class MoveSendTests
             using var given = new ManualResetEventSlim();
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                string got = await MoveFleet.ReadText(conn);
+                if (got != "go")
                 {
-                    string got = await MoveFleet.ReadText(conn);
-                    if (got != "go")
+                    for (; got.Length > 0; got = await MoveFleet.ReadText(conn))   // another client: told what it said
                     {
-                        for (; got.Length > 0; got = await MoveFleet.ReadText(conn))   // another client: told what it said
-                        {
-                            conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
-                            await conn.FlushAsync();
-                        }
-                        return;
+                        conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
+                        await conn.FlushAsync();
                     }
-                    ValueTask<RecvSnapshot> read = conn.ReadAsync();   // waits beside the flush
-                    conn.Write(new byte[Big]);
-                    ValueTask flush = conn.FlushAsync();
-                    flushing.SetResult();
-                    await flush;
-                    flushed.SetResult(Reactor.Current?.ShardIndex ?? -1);
-                    ended.SetResult((await read).IsClosed);
+                    return;
                 }
-                finally
-                {
-                    conn.DecRef();
-                }
+                ValueTask<RecvSnapshot> read = conn.ReadAsync();   // waits beside the flush
+                conn.Write(new byte[Big]);
+                ValueTask flush = conn.FlushAsync();
+                flushing.SetResult();
+                await flush;
+                flushed.SetResult(Reactor.Current?.ShardIndex ?? -1);
+                ended.SetResult((await read).IsClosed);
             }, null, (i, reactor) =>
             {
                 if (i == 1)
@@ -528,15 +521,8 @@ internal static class MoveSendTests
     // Waits in reads, and leaves the writing to others.
     private static async Task ReadOnly(TcpConnection conn)
     {
-        try
+        while ((await MoveFleet.ReadText(conn)).Length > 0)
         {
-            while ((await MoveFleet.ReadText(conn)).Length > 0)
-            {
-            }
-        }
-        finally
-        {
-            conn.DecRef();
         }
     }
 

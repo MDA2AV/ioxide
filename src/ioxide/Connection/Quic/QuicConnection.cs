@@ -221,14 +221,15 @@ public abstract class QuicConnection : IValueTaskSource<QuicRecvSnapshot>
     /// <summary>Whether this connection has been torn down: nothing a writer stages from then on is sent.</summary>
     public bool IsClosed => Volatile.Read(ref _closed) != 0;
 
-    // Two owners: the reactor (engine side) and the handler. Init 2 on adopt; teardown runs only
-    // at 0, so a connection is never freed under a live handler.
+    // Two owners: the transport (ReleaseTransportRef, in QuicRemoveConnection) and the handler's task
+    // (ReleaseHandlerRef, when it ends) - or, for a connection this side opened, the code that opened it
+    // (DecRef). Whichever lets go last returns the pooled recv buffers still queued or held; the transport's
+    // teardown itself does not wait for it.
     private int _refs;
 
-    // Guards the framework's fault-path release of the handler ref (mirror of TCP's #94 guard).
-    private int _handlerRefReleased;
-
-    internal int Generation => Volatile.Read(ref _generation);
+    // Accepted: the handler's ref is released by the reactor when the handler's task ends, and DecRef does
+    // nothing. Opened (a client's): DecRef is how the code that opened it lets go.
+    private bool _accepted;
 
     /// <summary>Invalidate awaiter tokens from a finished life; the eviction path runs this at teardown.</summary>
     internal void BumpGeneration() => Interlocked.Increment(ref _generation);
@@ -359,16 +360,36 @@ public abstract class QuicConnection : IValueTaskSource<QuicRecvSnapshot>
         }
     }
 
-    internal void InitRefs() => Volatile.Write(ref _refs, 2);
+    internal void InitRefs(bool accepted)
+    {
+        _accepted = accepted;
+        Volatile.Write(ref _refs, 2);
+    }
 
-    /// <summary>The handler has let go, or there never was one: nothing here will answer the peer.</summary>
+    /// <summary>The handler's task has ended (or its opener let go), or there never was one: nothing here will answer the peer.</summary>
     protected bool HandlerReleased => Volatile.Read(ref _refs) < 2;
 
     /// <summary>
-    /// Release one owner's ref. Whoever hits 0 returns the leftover pooled buffers; the transport
-    /// teardown off refcount zero is wired together with the handler launch.
+    /// Let go of a connection this side opened (<c>QuicClientEngine.Connect</c>), once, when done with it. On an
+    /// accepted connection it does nothing: the reactor releases the handler's ref when the handler's task ends,
+    /// whether it returned or threw.
     /// </summary>
     public void DecRef()
+    {
+        if (!_accepted)
+        {
+            ReleaseRef();
+        }
+    }
+
+    /// <summary>The handler's release, made by the reactor once, when the handler's task ends (or at once, with no handler).</summary>
+    internal void ReleaseHandlerRef() => ReleaseRef();
+
+    /// <summary>The transport's release, made once by its teardown (<c>QuicRemoveConnection</c>).</summary>
+    internal void ReleaseTransportRef() => ReleaseRef();
+
+    // Whoever hits 0 returns the leftover pooled buffers.
+    private void ReleaseRef()
     {
         if (Interlocked.Decrement(ref _refs) == 0)
         {
@@ -396,19 +417,6 @@ public abstract class QuicConnection : IValueTaskSource<QuicRecvSnapshot>
     /// <summary>Hand back whatever a reader is still holding, before the items go out of reach.</summary>
     internal void ReleaseHeldRecvBuffers()
         => Interlocked.Exchange(ref BufferHolder, null)?.ReleaseHeldBuffers();
-
-    /// <summary>
-    /// Release the handler's ref on behalf of a handler that faulted before its own DecRef.
-    /// Generation-guarded and idempotent, mirroring the TCP fault guard.
-    /// </summary>
-    internal void ReleaseHandlerRefOnFault(int generationAtStart)
-    {
-        if (Volatile.Read(ref _generation) == generationAtStart &&
-            Interlocked.Exchange(ref _handlerRefReleased, 1) == 0)
-        {
-            DecRef();
-        }
-    }
 
     private void DrainRecv()
     {

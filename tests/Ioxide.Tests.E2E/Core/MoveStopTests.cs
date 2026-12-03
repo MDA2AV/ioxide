@@ -187,27 +187,20 @@ internal static class MoveStopTests
             var flushed = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var fleet = new MoveFleet(2, async conn =>
             {
-                try
+                if (await MoveFleet.ReadText(conn) != "go")
                 {
-                    if (await MoveFleet.ReadText(conn) != "go")
-                    {
-                        return;
-                    }
-                    Task<string> read = MoveFleet.ReadText(conn);
-                    conn.Write(new byte[Big]);
-                    ValueTask flush = conn.FlushAsync();
-                    flushing.SetResult();
-                    await flush;
-                    flushed.SetResult(Reactor.Current!.ShardIndex);
-                    for (string got = await read; got.Length > 0; got = await MoveFleet.ReadText(conn))
-                    {
-                        conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
-                        await conn.FlushAsync();
-                    }
+                    return;
                 }
-                finally
+                Task<string> read = MoveFleet.ReadText(conn);
+                conn.Write(new byte[Big]);
+                ValueTask flush = conn.FlushAsync();
+                flushing.SetResult();
+                await flush;
+                flushed.SetResult(Reactor.Current!.ShardIndex);
+                for (string got = await read; got.Length > 0; got = await MoveFleet.ReadText(conn))
                 {
-                    conn.DecRef();
+                    conn.Write(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{got}"));
+                    await conn.FlushAsync();
                 }
             });
             (Socket client, TcpConnection conn) = fleet.Connect();
@@ -321,34 +314,27 @@ internal static class MoveStopTests
             using var goOn = new ManualResetEventSlim();
             using var fleet = new MoveFleet(2, async conn =>
             {
+                if (await MoveFleet.ReadText(conn) != "go")
+                {
+                    return;
+                }
+                ValueTask<ioxide.RecvSnapshot> read = conn.ReadAsync();
+                conn.Write(new byte[Big]);
+                ValueTask flush = conn.FlushAsync();
+                flushing.SetResult();
+                await flush;
+                string told = $"told on {Reactor.Current?.ShardIndex}";   // inline, by the stop's drain of what was posted there
                 try
                 {
-                    if (await MoveFleet.ReadText(conn) != "go")
-                    {
-                        return;
-                    }
-                    ValueTask<ioxide.RecvSnapshot> read = conn.ReadAsync();
-                    conn.Write(new byte[Big]);
-                    ValueTask flush = conn.FlushAsync();
-                    flushing.SetResult();
-                    await flush;
-                    string told = $"told on {Reactor.Current?.ShardIndex}";   // inline, by the stop's drain of what was posted there
-                    try
-                    {
-                        await new ReactorSwitch(conn.RingHost);
-                        flushed.SetResult($"{told}, and a switch went on");
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        flushed.SetResult($"{told}, and a switch threw");
-                    }
-                    Assert.True((await read).IsClosed, "the read found the connection open");
-                    ended.SetResult();
+                    await new ReactorSwitch(conn.RingHost);
+                    flushed.SetResult($"{told}, and a switch went on");
                 }
-                finally
+                catch (ObjectDisposedException)
                 {
-                    conn.DecRef();
+                    flushed.SetResult($"{told}, and a switch threw");
                 }
+                Assert.True((await read).IsClosed, "the read found the connection open");
+                ended.SetResult();
             });
             (Socket client, TcpConnection conn) = fleet.Connect();
             client.Send("go"u8);
@@ -388,17 +374,10 @@ internal static class MoveStopTests
                 using var goOn = new ManualResetEventSlim(true);
                 using var fleet = new MoveFleet(2, async conn =>
                 {
-                    try
+                    for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
                     {
-                        for (string got; (got = await MoveFleet.ReadText(conn)).Length > 0;)
-                        {
-                            atWork.TrySetResult();
-                            await release.Task.ConfigureAwait(false);
-                        }
-                    }
-                    finally
-                    {
-                        conn.DecRef();
+                        atWork.TrySetResult();
+                        await release.Task.ConfigureAwait(false);
                     }
                 }, MoveFleet.Incremental(room: 4));
                 (Socket client, TcpConnection conn) = fleet.Connect();
@@ -427,7 +406,7 @@ internal static class MoveStopTests
     }
 
     // Faults the reactor's loop in its next pass, and holds it there, before its teardown, until goOn.
-    private static void Fault(Reactor reactor, ManualResetEventSlim faulted, ManualResetEventSlim goOn)
+    internal static void Fault(Reactor reactor, ManualResetEventSlim faulted, ManualResetEventSlim goOn)
     {
         TcpConnection?[] slots = SlotsOf(reactor);
         reactor.OnFault = (_, _) =>
@@ -478,7 +457,6 @@ internal static class MoveStopTests
         }
         finally
         {
-            conn.DecRef();
             if (said)
             {
                 ended.TrySetResult();
@@ -502,10 +480,6 @@ internal static class MoveStopTests
         catch (ObjectDisposedException)
         {
             // its reactor has stopped
-        }
-        finally
-        {
-            conn.DecRef();
         }
     }
 

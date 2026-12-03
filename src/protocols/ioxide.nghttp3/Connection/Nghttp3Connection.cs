@@ -23,6 +23,11 @@ namespace ioxide.nghttp3;
 /// header lists, body buffer) are pooled per connection and recycled when the handler's
 /// valid-until-return contract ends.
 ///
+/// A request nghttp3 finds malformed (RFC 9114 4.1.2) closes the whole connection with
+/// H3_MESSAGE_ERROR, and every request on it ends with it. nghttp3 treats every error it returns from
+/// reading a stream as a connection error, and allows nothing after it but deleting the connection.
+/// RFC 9114 section 8 allows treating a stream error as a connection error.
+///
 /// File layout: this file owns state, the run loop and pooling; PushToEngine (ingress into nghttp3),
 /// RunBuffered and Streamed (dispatch, per response mode), RequestBody (the streamed request body),
 /// Egress (queue/pump/pack) and Callbacks (the unmanaged shim entry points) live in the sibling partials.
@@ -113,9 +118,9 @@ public sealed partial class Nghttp3Connection : IDisposable
     }
 
     /// <summary>
-    /// Tell the peer why, if there is a why. Called from the run loop's finally, where the
-    /// connection is being let go: without it the transport keeps the connection registered and
-    /// routable, and the client's request never completes.
+    /// Tell the peer why, if there is a why. Called from the run loop's finally, where the handler's
+    /// task is about to end: without it the transport keeps the connection registered and routable,
+    /// and the client's request never completes.
     /// </summary>
     private void CloseWithPeerCode()
     {
@@ -155,7 +160,7 @@ public sealed partial class Nghttp3Connection : IDisposable
     /// <summary>
     /// The one serving loop. Each entry point hands it the dispatch for its mode, which also moves
     /// the egress that mode produces, and a streamed response the teardown its writers need ahead
-    /// of the close. Owns the handler's connection ref.
+    /// of the close.
     /// </summary>
     private async Task RunCoreAsync(Action dispatch, Action? tearDown = null)
     {
@@ -217,11 +222,9 @@ public sealed partial class Nghttp3Connection : IDisposable
 
         tearDown?.Invoke();
 
-        // Before letting go, because letting go is all the transport sees: DecRef neither
-        // closes nor unregisters.
+        // Nothing else closes it: the reactor's release when this task ends does not.
         CloseWithPeerCode();
 
-        _quicConnection.DecRef();
         Dispose();
     }
 

@@ -71,16 +71,9 @@ internal static class IncrementalDryRingTests
 
         int port = TestServer.StartConfigured(async conn =>
         {
-            try
+            if (await IsThisTestsConnection(conn))
             {
-                if (await IsThisTestsConnection(conn))
-                {
-                    descriptor.TrySetResult((conn.ClientFd, LinkOf(conn.ClientFd)));
-                }
-            }
-            finally
-            {
-                conn.DecRef();   // done, with whatever the peer sends next unread
+                descriptor.TrySetResult((conn.ClientFd, LinkOf(conn.ClientFd)));
             }
         }, new ServerConfig
         {
@@ -114,36 +107,29 @@ internal static class IncrementalDryRingTests
         int port = TestServer.StartConfigured(async conn =>
         {
             Reactor reactor = conn.Reactor;
-            try
-            {
-                // Busy for as long as the peer's bytes take to fill the ring, then gone with every one of them unread.
-                await new RingTimer(reactor).DelayAsync(400);
+            // Busy for as long as the peer's bytes take to fill the ring, then gone with every one of them unread.
+            await new RingTimer(reactor).DelayAsync(400);
 
-                int held = 0;
-                if (throughAReader)
+            int held = 0;
+            if (throughAReader)
+            {
+                held = (int)(await new TcpConnectionPipeReader(conn).ReadAsync()).Buffer.Length;
+            }
+            else
+            {
+                RecvSnapshot snapshot = await conn.ReadAsync();
+                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                 {
-                    held = (int)(await new TcpConnectionPipeReader(conn).ReadAsync()).Buffer.Length;
-                }
-                else
-                {
-                    RecvSnapshot snapshot = await conn.ReadAsync();
-                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                    if (item.HasBuffer)
                     {
-                        if (item.HasBuffer)
-                        {
-                            held += item.Len;
-                        }
+                        held += item.Len;
                     }
                 }
-
-                if (held > 0)
-                {
-                    descriptor.TrySetResult((conn.ClientFd, LinkOf(conn.ClientFd), held));
-                }
             }
-            finally
+
+            if (held > 0)
             {
-                conn.DecRef();
+                descriptor.TrySetResult((conn.ClientFd, LinkOf(conn.ClientFd), held));
             }
         }, new ServerConfig
         {
@@ -172,18 +158,11 @@ internal static class IncrementalDryRingTests
 
         int port = TestServer.StartConfigured(async conn =>
         {
-            try
+            if (await IsThisTestsConnection(conn))
             {
-                if (await IsThisTestsConnection(conn))
-                {
-                    Interlocked.Increment(ref handled);
-                    conn.Write(refusal);
-                    await conn.FlushAsync();
-                }
-            }
-            finally
-            {
-                conn.DecRef();
+                Interlocked.Increment(ref handled);
+                conn.Write(refusal);
+                await conn.FlushAsync();
             }
         }, new ServerConfig
         {

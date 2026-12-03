@@ -77,55 +77,42 @@ internal static class MoveChaosTests
     // What the first byte asks for: an echo that goes on, a let-go, a fault, an answer and no more reading.
     private static async Task Handle(TcpConnection conn)
     {
-        bool released = false;
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            byte first = 0;
+            bool any = false;
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                byte first = 0;
-                bool any = false;
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        first = any ? first : item.AsSpan()[0];
-                        conn.Write(item.AsSpan());
-                        conn.ReturnBuffer(in item);
-                        any = true;
-                    }
-                }
-                if (any)
-                {
-                    switch (first)
-                    {
-                        case (byte)'f':
-                            throw new InvalidOperationException("a handler's own fault");
-                        case (byte)'l':
-                            return;
-                        case (byte)'p':
-                            await Task.Yield();   // and off the reactor
-                            await Task.Delay(1).ConfigureAwait(false);
-                            break;
-                        case (byte)'w':
-                            _ = conn.FlushAsync();   // not waited for
-                            conn.DecRef();
-                            released = true;
-                            return;
-                    }
-                    await conn.FlushAsync();
-                }
-                if (snapshot.IsClosed)
-                {
-                    return;
+                    first = any ? first : item.AsSpan()[0];
+                    conn.Write(item.AsSpan());
+                    conn.ReturnBuffer(in item);
+                    any = true;
                 }
             }
-        }
-        finally
-        {
-            if (!released)
+            if (any)
             {
-                conn.DecRef();
+                switch (first)
+                {
+                    case (byte)'f':
+                        throw new InvalidOperationException("a handler's own fault");
+                    case (byte)'l':
+                        return;
+                    case (byte)'p':
+                        await Task.Yield();   // and off the reactor
+                        await Task.Delay(1).ConfigureAwait(false);
+                        break;
+                    case (byte)'w':
+                        _ = conn.FlushAsync();   // not waited for: let go of with it in flight
+                        return;
+                }
+                await conn.FlushAsync();
+            }
+            if (snapshot.IsClosed)
+            {
+                return;
             }
         }
     }

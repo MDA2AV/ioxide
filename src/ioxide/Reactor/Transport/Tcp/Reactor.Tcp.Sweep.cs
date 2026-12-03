@@ -28,7 +28,8 @@ public sealed unsafe partial class Reactor
     internal long NowMs = Native.MonotonicMs;
 
     // Connections whose write shutdown waits for a flush (TcpConnection.ShutdownWrite), (gen << 32) | slot.
-    // Added by any thread; nearly always empty, as a handler that awaits its last flush never defers one.
+    // Added on the reactor thread by ShutdownWrite and by Adopt; nearly always empty, as a handler that awaits its
+    // last flush never defers one.
     private readonly ConcurrentQueue<ulong> _deferredWriteShutdowns = new();
 
     internal void DeferWriteShutdown(int slot, int gen)
@@ -175,7 +176,7 @@ public sealed unsafe partial class Reactor
     /// already knows how to handle, rather than one io_uring round trip later. One parked on the
     /// flush being timed out wakes when shutdown() fails that send: the slab is the kernel's until then.
     ///
-    /// What this deliberately does NOT do is clear the table slot, cancel, or DecRef. The teardown
+    /// What this deliberately does NOT do is clear the table slot, cancel, or release a ref. The teardown
     /// those completions already run (CloseFromRecv, and the send path's res &lt;= 0 branch) is the
     /// one that gets the refcount right, and it only runs once the kernel has finished with the
     /// connection's slab. Releasing the reactor's ref here instead would let the connection reach
@@ -192,5 +193,32 @@ public sealed unsafe partial class Reactor
         conn.SuppressWriteShutdown();   // this shutdown ends both sides
         shutdown(conn.ClientFd, SHUT_RDWR);
         conn.MarkClosed();
+    }
+
+    /// <summary>
+    /// <see cref="TcpConnection.Abort()"/> on the reactor serving the connection: it ends as one whose time is up does.
+    /// A connection in another life, or not this reactor's, is left alone.
+    /// </summary>
+    internal void TcpAbort(TcpConnection conn, int generation)
+    {
+        int slot = conn.Slot;
+        if (conn.Generation != generation || (uint)slot >= (uint)_slots.Length || _slots[slot] != conn || conn.SweepClosed)
+        {
+            return;
+        }
+
+        // What was flushed before the abort goes out ahead of its FIN: a flush asked for from another thread can still be
+        // in the flush queue, and a send waits in the ring until the pass submits it.
+        DrainFlushQ();
+        while (_ring.SubmitAndWait(0) > 0)
+        {
+        }
+
+        TcpSweepClose(conn);
+        if (conn.UseZc && conn.FlushSubmitted)
+        {
+            ResetPeer(conn.ClientFd);   // a zero-copy send's buffer stays the kernel's until the peer takes it: the reset frees it
+        }
+        CloseCondemnedStarved();   // a recv parked on -ENOBUFS has no completion for the shutdown to end
     }
 }

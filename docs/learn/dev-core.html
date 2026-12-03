@@ -203,7 +203,13 @@ int    low  = (int)(uint)cqe.user_data;   // recv and send: the connection's slo
       start the handler via <code>RunHandlerAsync</code>. Incremental mode also registers the
       per-connection buffer ring here.</li>
       <li><b>client</b> - free the op slot <em>before</em> invoking the completion, so the inline
-      continuation can submit its next op into the same slot without aliasing.</li>
+      continuation can submit its next op into the same slot without aliasing. The call goes through
+      <code>CompleteClientOp</code>, which catches a throw (the completion's, or a continuation's it
+      resumes inline), writes it to stderr and lets the batch go on; the stop's drain and the thread
+      pool, which complete with <code>-ECANCELED</code> the ops a stop handed over or never took, call
+      it too. <b>recv</b> and <b>send</b> resume a connection's waiters with no such guard, so a
+      continuation hung by hand on <code>ReadAsync</code> or <code>FlushAsync</code> that throws ends
+      the reactor.</li>
       <li><b>wake</b> - drain the eventfd counter (the queues drain at the top of the next iteration);
       re-arm the multishot poll if needed.</li>
       <li><b>timer</b> - run the registered tickers, then re-arm. See below.</li>
@@ -321,8 +327,9 @@ internal void Clear()
     its own buffer ring.</p>
     <ul>
       <li><b>Two-owner refcount</b> - <code>_refs</code> starts at 2 on accept (the reactor's recv
-      side and the handler). Teardown runs only when it hits 0 via <code>DecRef</code>, so a
-      connection is never recycled under a live handler.</li>
+      side and the handler). The reactor releases the handler's when the handler's task ends
+      (<code>RunHandlerAsync</code>), and teardown runs only at 0, so a connection is never recycled
+      under a live handler.</li>
       <li><b>Generation as the IVTS token</b> - the value-task token handed to an awaiter is the
       connection's generation snapshot. After a pool recycle bumps the generation,
       <code>GetResult</code>/<code>GetStatus</code>/<code>OnCompleted</code> see the token mismatch
@@ -443,42 +450,10 @@ internal void Clear()
       segments on a persistent chain, and <code>AdvanceTo</code> trims the consumed front and returns
       those buffers. It honors <code>examined</code> - when everything held has been examined, it
       waits for new bytes instead of returning the same data.</li>
-      <li><b>TcpConnectionPipeWriter</b> / <b>TcpConnectionStream</b> / <b>TcpConnectionDualPipe</b>
+      <li><b>TcpConnectionPipeWriter</b> / <b>TcpConnectionDualPipe</b>
       (<code>Connection/Tcp/</code>) - a <code>PipeWriter</code> over the write slab, parked on the
-      connection's flush the same way (<code>IFlushListener</code>), a <code>Stream</code> (so
-      <code>SslStream</code> and other BCL code can ride a connection - see
-      <a href="dev-tls.html">TLS internals</a>), and a duplex pipe pairing.</li>
+      connection's flush the same way (<code>IFlushListener</code>), and a duplex pipe pairing.</li>
     </ul>
-<p class="src"><b>TcpConnectionStream.cs</b> · the Stream write bridge - stage into the slab, then chain onto the connection's flush source (no async state machine, so an SslStream write still resumes inline)</p>
-<pre><code class="language-csharp">public override ValueTask WriteAsync(ReadOnlyMemory&lt;byte&gt; buffer, CancellationToken cancellationToken = default)
-{
-    Span&lt;byte&gt; destination = _conn.GetSpan(1);   // full slab when empty
-    if (buffer.Length &gt; destination.Length)
-    {
-        return WriteMultiAsync(buffer);          // record larger than the slab - rare
-    }
-
-    buffer.Span.CopyTo(destination);
-    _conn.Advance(buffer.Length);
-
-    ValueTask flush = _conn.FlushAsync();
-    if (flush.IsCompletedSuccessfully)
-    {
-        return ValueTask.CompletedTask;
-    }
-
-    _writeCore.Reset();                              // park: chain this Stream's own IVTS
-    _pendingFlush = flush.GetAwaiter();              // onto the connection's flush source
-    _pendingFlush.UnsafeOnCompleted(_onFlushDone);
-    return new ValueTask(this, _writeCore.Version);
-}</code></pre>
-<p>One subtlety: a <code>TcpConnectionStream</code> is <em>both</em> an
-<code>IValueTaskSource&lt;int&gt;</code> (read) and an <code>IValueTaskSource</code> (write) at once -
-the returned value task's static type (<code>ValueTask&lt;int&gt;</code> vs <code>ValueTask</code>)
-routes each <code>GetResult</code>/<code>OnCompleted</code> to the right backing core, so read and
-write each park with zero allocation and no async state machine. The one cost the <code>Stream</code>
-contract forces is a copy into the caller's buffer - the raw read API and the pipe adapter expose ring
-memory directly; <code>Stream</code> cannot.</p>
 
     <h2>Configuration &middot; <span class="dim">ServerConfig.cs, IoxideRuntime.cs</span></h2>
     <p><code>ServerConfig</code> is the record of tunables. At the root, the engine and its recv

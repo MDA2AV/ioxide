@@ -109,21 +109,14 @@ internal static class StreamResetTests
             {
                 Reactor reactor = conn.Reactor;
                 var timer = new RingTimer(reactor);
-                try
+                await new Http2Connection(conn).RunAsync(async (_, body, writer) =>
                 {
-                    await new Http2Connection(conn).RunAsync(async (_, body, writer) =>
-                    {
-                        await body.ReadAsync();                // what the client sends at once
-                        Task<string> parked = ReadOn(body.ReadAsync);   // the rest, which it holds back
-                        await timer.DelayAsync(50);            // out of the read pass, as an upstream's failure would be
-                        await writer.ResetStreamAsync();
-                        outcome.TrySetResult(await parked);
-                    });
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                    await body.ReadAsync();                // what the client sends at once
+                    Task<string> parked = ReadOn(body.ReadAsync);   // the rest, which it holds back
+                    await timer.DelayAsync(50);            // out of the read pass, as an upstream's failure would be
+                    await writer.ResetStreamAsync();
+                    outcome.TrySetResult(await parked);
+                });
             });
 
             using HttpClient client = H2Client();
@@ -148,20 +141,13 @@ internal static class StreamResetTests
             var never = new TaskCompletionSource();
             int port = TestServer.Start(async conn =>
             {
-                try
+                await new Http2Connection(conn).RunAsync(async (_, writer) =>
                 {
-                    await new Http2Connection(conn).RunAsync(async (_, writer) =>
-                    {
-                        writer.WriteHeaders(new Http2Response { Status = 200 });
-                        await writer.FlushAsync();
-                        handed.TrySetResult(writer);
-                        await never.Task;   // still running when its reactor stops
-                    });
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                    writer.WriteHeaders(new Http2Response { Status = 200 });
+                    await writer.FlushAsync();
+                    handed.TrySetResult(writer);
+                    await never.Task;   // still running when its reactor stops
+                });
             });
 
             using HttpClient client = H2Client();
@@ -361,14 +347,7 @@ internal static class StreamResetTests
         server.Port = TestServer.Start(async conn =>
         {
             Reactor reactor = conn.Reactor;
-            try
-            {
-                await new Http2Connection(server.Frames.Wrap(new TcpConnectionDualPipe(conn)), options).RunAsync(Route(server, reactor));
-            }
-            finally
-            {
-                conn.DecRef();
-            }
+            await new Http2Connection(server.Frames.Wrap(new TcpConnectionDualPipe(conn)), options).RunAsync(Route(server, reactor));
         });
         return server;
     }

@@ -54,62 +54,55 @@ internal static class HttpClientResponseLimitTests
 
     private static async Task OriginHandler(TcpConnection connection)
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await connection.ReadAsync();
+            switch (Wire.ReadPath(connection, snapshot))
             {
-                RecvSnapshot snapshot = await connection.ReadAsync();
-                switch (Wire.ReadPath(connection, snapshot))
-                {
-                    case "/trailers":
-                        connection.Write(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n"));
-                        await WriteTwiceTheLimit(connection, "x-trailer: " + new string('y', 1000) + "\r\n");
-                        connection.Write("\r\n"u8);
-                        break;
+                case "/trailers":
+                    connection.Write(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n"));
+                    await WriteTwiceTheLimit(connection, "x-trailer: " + new string('y', 1000) + "\r\n");
+                    connection.Write("\r\n"u8);
+                    break;
 
-                    case "/extensions":
-                        connection.Write(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"));
-                        await WriteTwiceTheLimit(connection, "1;x-ext=" + new string('y', 1000) + "\r\nx\r\n");
-                        connection.Write("0\r\n\r\n"u8);
-                        break;
+                case "/extensions":
+                    connection.Write(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"));
+                    await WriteTwiceTheLimit(connection, "1;x-ext=" + new string('y', 1000) + "\r\nx\r\n");
+                    connection.Write("0\r\n\r\n"u8);
+                    break;
 
-                    case "/interim":
-                        await WriteTwiceTheLimit(connection, "HTTP/1.1 103 Early Hints\r\nlink: </" + new string('y', 1000) + ">; rel=preload\r\n\r\n");
-                        connection.Write(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"));
-                        break;
+                case "/interim":
+                    await WriteTwiceTheLimit(connection, "HTTP/1.1 103 Early Hints\r\nlink: </" + new string('y', 1000) + ">; rel=preload\r\n\r\n");
+                    connection.Write(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"));
+                    break;
 
-                    case "/body":
-                        connection.Write(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"));
-                        await WriteTwiceTheLimit(connection, $"3e8\r\n{new string('y', 1000)}\r\n");
-                        connection.Write("0\r\n\r\n"u8);
-                        break;
+                case "/body":
+                    connection.Write(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"));
+                    await WriteTwiceTheLimit(connection, $"3e8\r\n{new string('y', 1000)}\r\n");
+                    connection.Write("0\r\n\r\n"u8);
+                    break;
 
-                    // No framing header: the body ends where the origin closes.
-                    case "/close-small":
-                        connection.Write("HTTP/1.1 200 OK\r\n\r\nhello"u8);
-                        await connection.FlushAsync();
-                        return;
-
-                    case "/close":
-                        connection.Write("HTTP/1.1 200 OK\r\n\r\n"u8);
-                        await WriteTwiceTheLimit(connection, new string('y', 1000));
-                        return;
-
-                    default:
-                        connection.Write(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"));
-                        break;
-                }
-
-                await connection.FlushAsync();
-                if (snapshot.IsClosed)
-                {
+                // No framing header: the body ends where the origin closes.
+                case "/close-small":
+                    connection.Write("HTTP/1.1 200 OK\r\n\r\nhello"u8);
+                    await connection.FlushAsync();
                     return;
-                }
+
+                case "/close":
+                    connection.Write("HTTP/1.1 200 OK\r\n\r\n"u8);
+                    await WriteTwiceTheLimit(connection, new string('y', 1000));
+                    return;
+
+                default:
+                    connection.Write(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"));
+                    break;
             }
-        }
-        finally
-        {
-            connection.DecRef();
+
+            await connection.FlushAsync();
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 

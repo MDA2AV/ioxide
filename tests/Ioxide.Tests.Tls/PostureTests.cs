@@ -93,10 +93,6 @@ internal static class PostureTests
                 {
                     // The harness's liveness probe connects and hangs up, which refuses nothing.
                 }
-                finally
-                {
-                    connection.DecRef();
-                }
             }, r =>
             {
                 reactor = r;
@@ -385,7 +381,6 @@ internal static class PostureTests
                 finally
                 {
                     session?.Dispose();
-                    connection.DecRef();
                     if (session is not null)
                     {
                         finished.Enqueue(new WeakReference(connection));

@@ -4,7 +4,6 @@ using System.Net;
 using ioxide;
 using ioxide.http2;
 using ioxide.http3;
-using ioxide.nghttp2;
 using ioxide.nghttp3;
 using ioxide.ngtcp2;
 using ioxide.timer;
@@ -22,35 +21,29 @@ internal static class StreamedPeerGoneTests
 {
     public static void Register(Runner runner)
     {
-        foreach (bool native in new[] { false, true })
+        runner.Test("h2 peer gone (ioxide.http2): a reset stream is reported by FlushAsync, and the connection serves on", () =>
         {
-            bool ng = native;
-            string stack = ng ? "nghttp2" : "ioxide.http2";
+            var server = new EndlessServer();
+            int port = StartH2(server);
 
-            runner.Test($"h2 peer gone ({stack}): a reset stream is reported by FlushAsync, and the connection serves on", () =>
-            {
-                var server = new EndlessServer();
-                int port = StartH2(ng, server);
+            using HttpClient client = H2Client();
+            HttpResponseMessage endless = client.SendAsync(
+                new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/endless")
+                {
+                    Version = HttpVersion.Version20,   // a hand-built request ignores the client's default
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                },
+                HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
 
-                using HttpClient client = H2Client();
-                HttpResponseMessage endless = client.SendAsync(
-                    new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/endless")
-                    {
-                        Version = HttpVersion.Version20,   // a hand-built request ignores the client's default
-                        VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-                    },
-                    HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult();
+            // Unread for long enough to spend the 64 KiB stream window, so a writer that waits on
+            // credit is parked by now; then dropped, which is RST_STREAM CANCEL.
+            Thread.Sleep(700);
+            endless.Dispose();
 
-                // Unread for long enough to spend the 64 KiB stream window, so a writer that waits on
-                // credit is parked by now; then dropped, which is RST_STREAM CANCEL.
-                Thread.Sleep(700);
-                endless.Dispose();
-
-                Assert.True(server.Learned.Task.Wait(5_000), NeverLearned);
-                Assert.Equal("200: ok", Fetch(client, port, "/ok"));
-                Assert.True(Volatile.Read(ref server.Connections) == 1, WholeConnection(server));
-            });
-        }
+            Assert.True(server.Learned.Task.Wait(5_000), NeverLearned);
+            Assert.Equal("200: ok", Fetch(client, port, "/ok"));
+            Assert.True(Volatile.Read(ref server.Connections) == 1, WholeConnection(server));
+        });
 
         foreach (bool native in new[] { false, true })
         {
@@ -138,38 +131,18 @@ internal static class StreamedPeerGoneTests
         }
     }
 
-    private static int StartH2(bool native, EndlessServer server)
+    private static int StartH2(EndlessServer server)
         => TestServer.Start(async conn =>
         {
             Reactor reactor = conn.Reactor;
             var serve = server.For(reactor);
-            try
-            {
-                if (native)
+            await new Http2Connection(conn).RunAsync((request, writer) => serve(Path(request.Path),
+                body =>
                 {
-                    await new Nghttp2Connection(conn).RunAsync((request, writer) => serve(Path(request.Path),
-                        body =>
-                        {
-                            writer.Write(body.Span);
-                            return writer.FlushAsync();
-                        },
-                        status => writer.WriteHeaders(new Nghttp2Response { Status = status })));
-                }
-                else
-                {
-                    await new Http2Connection(conn).RunAsync((request, writer) => serve(Path(request.Path),
-                        body =>
-                        {
-                            writer.Write(body.Span);
-                            return writer.FlushAsync();
-                        },
-                        status => writer.WriteHeaders(new Http2Response { Status = status })));
-                }
-            }
-            finally
-            {
-                conn.DecRef();
-            }
+                    writer.Write(body.Span);
+                    return writer.FlushAsync();
+                },
+                status => writer.WriteHeaders(new Http2Response { Status = status })));
         });
 
     private static int StartH3(bool native, QuicEngine engine, EndlessServer server)

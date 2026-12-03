@@ -64,7 +64,7 @@ internal static class HttpClientDnsTests
     internal static string ConnectOnReactor(IPAddress[] addresses, int port, int connectTimeoutMs = 10_000)
     {
         var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        TestServer.Start(connection => { connection.DecRef(); return Task.CompletedTask; },
+        TestServer.Start(connection => Task.CompletedTask,
             onStart: reactor => _ = ConnectAsync(reactor));
         Assert.True(outcome.Task.Wait(connectTimeoutMs + 10_000), "the connect never finished");
         return outcome.Task.Result;
@@ -88,34 +88,27 @@ internal static class HttpClientDnsTests
     // Answers each request with the host it was sent to.
     private static async Task HostEchoOrigin(TcpConnection connection)
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await connection.ReadAsync();
+            if (snapshot.IsClosed)
             {
-                RecvSnapshot snapshot = await connection.ReadAsync();
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
-
-                string host = "";
-                while (connection.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                {
-                    if (item.HasBuffer)
-                    {
-                        string head = Encoding.ASCII.GetString(item.AsSpan());
-                        host = head.Split("\r\n").FirstOrDefault(line => line.StartsWith("host:", StringComparison.OrdinalIgnoreCase))?[5..].Trim() ?? host;
-                        connection.ReturnBuffer(in item);
-                    }
-                }
-
-                Wire.Write(connection, 200, host);
-                await connection.FlushAsync();
+                return;
             }
-        }
-        finally
-        {
-            connection.DecRef();
+
+            string host = "";
+            while (connection.TryGetItem(snapshot, out SpscRecvRing.Item item))
+            {
+                if (item.HasBuffer)
+                {
+                    string head = Encoding.ASCII.GetString(item.AsSpan());
+                    host = head.Split("\r\n").FirstOrDefault(line => line.StartsWith("host:", StringComparison.OrdinalIgnoreCase))?[5..].Trim() ?? host;
+                    connection.ReturnBuffer(in item);
+                }
+            }
+
+            Wire.Write(connection, 200, host);
+            await connection.FlushAsync();
         }
     }
 }

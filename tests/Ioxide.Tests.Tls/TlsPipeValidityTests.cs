@@ -7,8 +7,8 @@ using ioxide.tls;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// IsValid on <see cref="TlsConnectionDualPipe"/>. A TcpConnection is pooled, so code that keeps a pipe past DecRef
-/// calls it to tell whether the connection is still its client's.
+/// IsValid on <see cref="TlsConnectionDualPipe"/>. A TcpConnection is pooled, so code that keeps a pipe past its
+/// handler's end calls it to tell whether the connection is still its client's.
 /// </summary>
 internal static class TlsPipeValidityTests
 {
@@ -33,7 +33,6 @@ internal static class TlsPipeValidityTests
                 }
                 catch (IOException)
                 {
-                    conn.DecRef();   // the harness's readiness probe never completes a handshake
                     return;
                 }
 
@@ -60,7 +59,6 @@ internal static class TlsPipeValidityTests
                 finally
                 {
                     await pipe.DisposeAsync();
-                    conn.DecRef();
                     if (ReferenceEquals(kept, pipe))
                     {
                         firstReleased.Set();

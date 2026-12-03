@@ -1,12 +1,11 @@
 using System.Net;
 using ioxide.http2;
-using ioxide.nghttp2;
 using ioxide.timer;
 
 namespace Ioxide.Tests;
 
 /// <summary>
-/// A whole-response HTTP/2 handler that throws, on both stacks. Throwing from its task or before it
+/// A whole-response HTTP/2 handler that throws. Throwing from its task or before it
 /// has one - as every synchronous handler does - answers 500 on its own stream, and every other
 /// stream on the connection carries on. So does a handler that answers null, which cannot be
 /// written.
@@ -15,61 +14,57 @@ internal static class Http2BufferedFaultTests
 {
     public static void Register(Runner runner)
     {
-        foreach (bool native in new[] { false, true })
+        const string stack = "ioxide.http2";
+
+        runner.Test($"h2 fault ({stack}): a synchronous handler that throws answers 500, and the connection serves on", () =>
         {
-            bool ng = native;
-            string stack = ng ? "nghttp2" : "ioxide.http2";
+            var server = new FaultServer();
+            int port = Start(server, synchronous: true);
+            using HttpClient client = H2Client();
 
-            runner.Test($"h2 fault ({stack}): a synchronous handler that throws answers 500, and the connection serves on", () =>
-            {
-                var server = new FaultServer();
-                int port = Start(ng, server, synchronous: true);
-                using HttpClient client = H2Client();
+            Assert.Equal("500: ", Fetch(client, port, "/boom"));
+            Assert.Equal("200: ok", Fetch(client, port, "/ok"));
+            Assert.True(Volatile.Read(ref server.Connections) == 1, WholeConnection(server));
+        });
 
-                Assert.Equal("500: ", Fetch(client, port, "/boom"));
-                Assert.Equal("200: ok", Fetch(client, port, "/ok"));
-                Assert.True(Volatile.Read(ref server.Connections) == 1, WholeConnection(server));
-            });
+        runner.Test($"h2 fault ({stack}): a request in flight beside a handler that throws before it has a task is answered", () =>
+        {
+            var server = new FaultServer();
+            int port = Start(server, synchronous: false);
+            using HttpClient client = H2Client();
 
-            runner.Test($"h2 fault ({stack}): a request in flight beside a handler that throws before it has a task is answered", () =>
-            {
-                var server = new FaultServer();
-                int port = Start(ng, server, synchronous: false);
-                using HttpClient client = H2Client();
+            Task<HttpResponseMessage> slow = client.GetAsync($"http://127.0.0.1:{port}/slow");
+            Assert.True(server.SlowArrived.Task.Wait(5_000), "/slow never reached its handler");
 
-                Task<HttpResponseMessage> slow = client.GetAsync($"http://127.0.0.1:{port}/slow");
-                Assert.True(server.SlowArrived.Task.Wait(5_000), "/slow never reached its handler");
+            Assert.Equal("500: ", Fetch(client, port, "/boom"));
+            Assert.Equal("200: slow", Describe(slow));
+            Assert.True(Volatile.Read(ref server.Connections) == 1, WholeConnection(server));
+        });
 
-                Assert.Equal("500: ", Fetch(client, port, "/boom"));
-                Assert.Equal("200: slow", Describe(slow));
-                Assert.True(Volatile.Read(ref server.Connections) == 1, WholeConnection(server));
-            });
+        runner.Test($"h2 fault ({stack}): a synchronous handler that answers null answers 500, and the connection serves on", () =>
+        {
+            var server = new FaultServer();
+            int port = Start(server, synchronous: true);
+            using HttpClient client = H2Client();
 
-            runner.Test($"h2 fault ({stack}): a synchronous handler that answers null answers 500, and the connection serves on", () =>
-            {
-                var server = new FaultServer();
-                int port = Start(ng, server, synchronous: true);
-                using HttpClient client = H2Client();
+            Assert.Equal("500: ", Fetch(client, port, "/null"));
+            Assert.Equal("200: ok", Fetch(client, port, "/ok"));
+            Assert.True(Volatile.Read(ref server.Connections) == 1, WholeConnection(server));
+        });
 
-                Assert.Equal("500: ", Fetch(client, port, "/null"));
-                Assert.Equal("200: ok", Fetch(client, port, "/ok"));
-                Assert.True(Volatile.Read(ref server.Connections) == 1, WholeConnection(server));
-            });
+        runner.Test($"h2 fault ({stack}): a request in flight beside a handler that answers null without parking is answered", () =>
+        {
+            var server = new FaultServer();
+            int port = Start(server, synchronous: false);
+            using HttpClient client = H2Client();
 
-            runner.Test($"h2 fault ({stack}): a request in flight beside a handler that answers null without parking is answered", () =>
-            {
-                var server = new FaultServer();
-                int port = Start(ng, server, synchronous: false);
-                using HttpClient client = H2Client();
+            Task<HttpResponseMessage> slow = client.GetAsync($"http://127.0.0.1:{port}/slow");
+            Assert.True(server.SlowArrived.Task.Wait(5_000), "/slow never reached its handler");
 
-                Task<HttpResponseMessage> slow = client.GetAsync($"http://127.0.0.1:{port}/slow");
-                Assert.True(server.SlowArrived.Task.Wait(5_000), "/slow never reached its handler");
-
-                Assert.Equal("500: ", Fetch(client, port, "/null"));
-                Assert.Equal("200: slow", Describe(slow));
-                Assert.True(Volatile.Read(ref server.Connections) == 1, WholeConnection(server));
-            });
-        }
+            Assert.Equal("500: ", Fetch(client, port, "/null"));
+            Assert.Equal("200: slow", Describe(slow));
+            Assert.True(Volatile.Read(ref server.Connections) == 1, WholeConnection(server));
+        });
     }
 
     private static string WholeConnection(FaultServer server)
@@ -86,41 +81,20 @@ internal static class Http2BufferedFaultTests
     // "/slow" parks until either has been dispatched, anything else answers "ok". Synchronous serves
     // through the synchronous overload; otherwise through the asynchronous one, with a lambda that
     // is not async and so throws, or answers, before its task.
-    private static int Start(bool native, FaultServer server, bool synchronous)
+    private static int Start(FaultServer server, bool synchronous)
         => TestServer.Start(async conn =>
         {
             var reactor = conn.Reactor;
             var timer = new RingTimer(reactor);
             bool counted = false;
-            try
-            {
-                if (native)
-                {
-                    var connection = new Nghttp2Connection(conn);
-                    await (synchronous
-                        ? connection.RunAsync(request => Answer(request.Path) is { } body
-                            ? new Nghttp2Response { Status = 200, Body = body }
-                            : IsNull(request.Path) ? null! : throw new InvalidOperationException("the handler failed"))
-                        : connection.RunAsync(request => Answer(request.Path) is { } body
-                            ? Park(timer, server, body, b => new Nghttp2Response { Status = 200, Body = b })
-                            : IsNull(request.Path) ? new ValueTask<Nghttp2Response>((Nghttp2Response)null!) : throw new InvalidOperationException("the handler failed")));
-                }
-                else
-                {
-                    var connection = new Http2Connection(conn);
-                    await (synchronous
-                        ? connection.RunAsync(request => Answer(request.Path) is { } body
-                            ? new Http2Response { Status = 200, Body = body }
-                            : IsNull(request.Path) ? null! : throw new InvalidOperationException("the handler failed"))
-                        : connection.RunAsync(request => Answer(request.Path) is { } body
-                            ? Park(timer, server, body, b => new Http2Response { Status = 200, Body = b })
-                            : IsNull(request.Path) ? new ValueTask<Http2Response>((Http2Response)null!) : throw new InvalidOperationException("the handler failed")));
-                }
-            }
-            finally
-            {
-                conn.DecRef();
-            }
+            var connection = new Http2Connection(conn);
+            await (synchronous
+                ? connection.RunAsync(request => Answer(request.Path) is { } body
+                    ? new Http2Response { Status = 200, Body = body }
+                    : IsNull(request.Path) ? null! : throw new InvalidOperationException("the handler failed"))
+                : connection.RunAsync(request => Answer(request.Path) is { } body
+                    ? Park(timer, server, body, b => new Http2Response { Status = 200, Body = b })
+                    : IsNull(request.Path) ? new ValueTask<Http2Response>((Http2Response)null!) : throw new InvalidOperationException("the handler failed")));
 
             // null for "/boom" and "/null", noted first so a parked "/slow" knows it went through.
             byte[]? Answer(ReadOnlyMemory<byte> path)

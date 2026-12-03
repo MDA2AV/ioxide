@@ -72,45 +72,38 @@ internal static class RingTimerTests
         int port = TestServer.StartConfigured(async conn =>
         {
             Reactor reactor = conn.Reactor;
-            try
+            RecvSnapshot snapshot;
+            bool peerSent = false;
+            do
             {
-                RecvSnapshot snapshot;
-                bool peerSent = false;
-                do
+                snapshot = await conn.ReadAsync();
+                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                 {
-                    snapshot = await conn.ReadAsync();
-                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                    if (item.HasBuffer)
                     {
-                        if (item.HasBuffer)
-                        {
-                            peerSent = true;
-                            conn.ReturnBuffer(in item);
-                        }
+                        peerSent = true;
+                        conn.ReturnBuffer(in item);
                     }
                 }
-                while (!peerSent && !snapshot.IsClosed);
-
-                if (!peerSent)
-                {
-                    return;   // the harness's readiness probe
-                }
-
-                try
-                {
-                    recorded.TrySetResult(await waits(new RingTimer(reactor)));
-                }
-                catch (Exception e)
-                {
-                    recorded.TrySetException(e);
-                }
-
-                conn.Write("done"u8);
-                await conn.FlushAsync();
             }
-            finally
+            while (!peerSent && !snapshot.IsClosed);
+
+            if (!peerSent)
             {
-                conn.DecRef();
+                return;   // the harness's readiness probe
             }
+
+            try
+            {
+                recorded.TrySetResult(await waits(new RingTimer(reactor)));
+            }
+            catch (Exception e)
+            {
+                recorded.TrySetException(e);
+            }
+
+            conn.Write("done"u8);
+            await conn.FlushAsync();
         }, new ServerConfig
         {
             RecvBufferSize = 4096, RecvSlots = 64,

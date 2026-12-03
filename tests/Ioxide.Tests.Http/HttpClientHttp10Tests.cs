@@ -67,37 +67,30 @@ internal static class HttpClientHttp10Tests
     private static async Task OriginHandler(TcpConnection connection)
     {
         int number = 0;
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await connection.ReadAsync();
+            string path = Wire.ReadPath(connection, snapshot);
+            if (path == "/conn" && number == 0)
             {
-                RecvSnapshot snapshot = await connection.ReadAsync();
-                string path = Wire.ReadPath(connection, snapshot);
-                if (path == "/conn" && number == 0)
-                {
-                    number = Interlocked.Increment(ref _connections);
-                }
-
-                connection.Write(Encoding.ASCII.GetBytes(path switch
-                {
-                    "/chunked" => "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
-                    "/notmodified" => "HTTP/1.0 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n",
-                    "/keepalive" => "HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n"
-                        + "5\r\nhello\r\n0\r\n\r\n",
-                    "/conn" => KeptAlive($"connection {number}"),
-                    _ => "HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhello",
-                }));
-
-                await connection.FlushAsync();
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
+                number = Interlocked.Increment(ref _connections);
             }
-        }
-        finally
-        {
-            connection.DecRef();
+
+            connection.Write(Encoding.ASCII.GetBytes(path switch
+            {
+                "/chunked" => "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+                "/notmodified" => "HTTP/1.0 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n",
+                "/keepalive" => "HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    + "5\r\nhello\r\n0\r\n\r\n",
+                "/conn" => KeptAlive($"connection {number}"),
+                _ => "HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+            }));
+
+            await connection.FlushAsync();
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 }

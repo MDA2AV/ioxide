@@ -3,33 +3,23 @@ using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Security;
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using ioxide;
 using ioxide.http2;
-using ioxide.nghttp2;
 using ioxide.timer;
 
 namespace Ioxide.Tests;
 
 /// <summary>
-/// The HTTP/2 stacks over connections that move (TcpOptions.Rebalance), for what MoveHttp2Tests and
-/// MoveWrappedHttp2Tests leave out: over a pipe of another kind than ioxide's (an SslStream's, the application's own around
-/// ours) the stack stays on the reactor it began on, so flow control (responses past the peer's windows, uploads whose
-/// credit goes back as the handler reads) crosses between that reactor and the connection's on every frame; the SslStream
-/// handshake of Playground/Http2/SslStream, which pins nothing; and what a stop of one reactor does to a stack whose
-/// connection has left it, or that left with its connection.
+/// The HTTP/2 stack over connections that move (TcpOptions.Rebalance), for what MoveHttp2Tests and
+/// MoveWrappedHttp2Tests leave out: over a pipe of another kind than ioxide's (the application's own around ours) the
+/// stack given no host stays on the reactor it began on, so flow control (responses past the peer's windows, uploads whose
+/// credit goes back as the handler reads) crosses between that reactor and the connection's on every frame; and what a stop
+/// of one reactor does to a stack whose connection has left it, or that left with its connection. MoveHttp2GivenHostTests
+/// has the stack given the connection's host, which follows it.
 /// </summary>
 internal static class MoveHttp2OverPipesTests
 {
-    /// <summary>A pipe of another kind than ioxide's two: the stack can't see the connection under it.</summary>
-    private enum Foreign
-    {
-        Around,        // the application's own pipe around ours, as one that counts or logs would be
-        Ssl,           // an SslStream over a TcpConnectionStream, the handshake pinned as MoveWrappedHttp2Tests pins it
-        SslUnpinned,   // the same with the handshake not pinned, as Playground/Http2/SslStream has it
-    }
-
     private enum Shape
     {
         Big,        // a whole response, larger than the peer's stream window: the rest waits for credit (ParkRest)
@@ -37,120 +27,82 @@ internal static class MoveHttp2OverPipesTests
         Echo,       // the request body read through the body reader and written back as it comes
     }
 
+    /// <summary>
+    /// A pipe of another kind than ioxide's two, the application's own around ours, as one that counts or logs would be:
+    /// the stack can't see the connection under it.
+    /// </summary>
     private sealed class Around(IDuplexPipe inner) : IDuplexPipe
     {
         public PipeReader Input => inner.Input;
         public PipeWriter Output => inner.Output;
     }
 
-    private sealed class StreamDuplexPipe(Stream stream) : IDuplexPipe   // Playground/Http2/SslStream's
-    {
-        public PipeReader Input { get; } = PipeReader.Create(stream, new StreamPipeReaderOptions(leaveOpen: true));
-        public PipeWriter Output { get; } = PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true));
-    }
-
     public static void Register(Runner runner)
     {
         RegisterPipeWriter(runner);
-        foreach (bool native in new[] { false, true })
+        const string stack = "http2";
+        foreach (Shape shape in Enum.GetValues<Shape>())
         {
-            string stack = native ? "nghttp2" : "http2";
-            foreach (Foreign over in Enum.GetValues<Foreign>())
+            // A recv queue no peer can fill here (RecvQueueEntries 4096): what else crosses between the stack's reactor and
+            // the connection's. With the default 64, the managed stack's echo fails: see the reproduction below.
+            runner.Test($"move h2 ({stack}, over a pipe around ours): {Describe(shape)} while the connection is moved all the time (a deep recv queue)", () =>
+                FlowControlUnderShuffle(shape, moves: true, queue: 4096));
+        }
+        runner.Test($"move h2 ({stack}, over a pipe around ours): control: {Describe(Shape.Echo)} without Rebalance", () =>
+            FlowControlUnderShuffle(Shape.Echo, moves: false, queue: 64));
+
+        runner.Test($"move h2 ({stack}, over a pipe around ours): requests are dispatched on the reactor the stack began on, wherever the connection is", () =>
+            StaysWhereItBegan());
+
+        runner.Test($"move h2 ({stack}, over a pipe around ours): the reactor the stack began on stops while its connection is on another: what becomes of the next request", () =>
+            BeganOnStops());
+
+        foreach (Ours ours in Enum.GetValues<Ours>())
+        {
+            runner.Test($"move h2 ({stack}, {Describe(ours)}): the reactor it was accepted on stops once it has left: its requests are still answered, from where it is", () =>
+                AcceptedOnStops(ours));
+            if (ours != Ours.Connection)
             {
-                foreach (Shape shape in Enum.GetValues<Shape>())
+                foreach (Shape shape in new[] { Shape.Big, Shape.Streamed })
                 {
-                    // A recv queue no peer can fill here (RecvQueueEntries 4096): what else crosses between the stack's reactor and
-                    // the connection's. With the default 64, the managed stack's echo fails: see the reproduction below.
-                    runner.Test($"move h2 ({stack}, {Describe(over)}): {Describe(shape)} while the connection is moved all the time (a deep recv queue)", () =>
-                        FlowControlUnderShuffle(native, over, shape, moves: true, queue: 4096));
-                }
-                runner.Test($"move h2 ({stack}, {Describe(over)}): control: {Describe(Shape.Echo)} without Rebalance", () =>
-                    FlowControlUnderShuffle(native, over, Shape.Echo, moves: false, queue: 64));
-            }
-
-            foreach (Foreign over in new[] { Foreign.Around, Foreign.Ssl })
-            {
-                runner.Test($"move h2 ({stack}, {Describe(over)}): requests are dispatched on the reactor the stack began on, wherever the connection is", () =>
-                    StaysWhereItBegan(native, over));
-
-                runner.Test($"move h2 ({stack}, {Describe(over)}): the reactor the stack began on stops while its connection is on another: what becomes of the next request", () =>
-                    BeganOnStops(native, over));
-            }
-
-            foreach (Ours ours in Enum.GetValues<Ours>())
-            {
-                runner.Test($"move h2 ({stack}, {Describe(ours)}): the reactor it was accepted on stops once it has left: its requests are still answered, from where it is", () =>
-                    AcceptedOnStops(native, ours));
-                if (ours != Ours.Connection)
-                {
-                    foreach (Shape shape in new[] { Shape.Big, Shape.Streamed })
-                    {
-                        runner.Test($"move h2 ({stack}, {Describe(ours)}): {Describe(shape)} while the connection is moved all the time", () =>
-                            OursUnderShuffle(native, ours, shape));
-                    }
-                }
-            }
-
-            // Frames that no window bounds, PINGs here, each its own delivery: the same with either stack.
-            runner.Test($"move h2 ({stack}, over ours): control: PINGs sent one by one while the reactor the stack and its connection are on is busy are all answered", () =>
-                PingsWhileStackBusy(native, follows: true, pinned: false));
-            runner.Test($"move h2 ({stack}, over a pipe around ours, connection pinned): control: PINGs sent one by one while the reactor the stack is on is busy are all answered", () =>
-                PingsWhileStackBusy(native, follows: false, pinned: true));
-            runner.Pending($"move h2 ({stack}, over a pipe around ours): PINGs sent one by one while the reactor the stack began on is busy, its connection on another, are all answered", () =>
-                PingsWhileStackBusy(native, follows: false, pinned: false),
-                because: "an unpinned stack over a pipe of another kind: past 64 deliveries the connection's recv queue overflows while the stack's reactor is busy, whatever the protocol's windows; such a connection is pinned (TcpOptions.Rebalance)",
-                failsWith: "the connection's recv queue overflowed: True");
-
-            // While the reactor the stack runs on is busy, uploads go on arriving. The controls: the stack follows the connection
-            // (ioxide's pipe), or the connection is pinned to the stack's reactor; either way the busy reactor's thread is the one
-            // that would receive, so what the peer sends waits in the socket, under TCP's flow control.
-            runner.Test($"move h2 ({stack}, over ours): control: uploads sent while the reactor the stack and its connection are on is busy all arrive", () =>
-                UploadsWhileStackBusy(native, over: null, pinned: false));
-            foreach (Foreign over in new[] { Foreign.Around, Foreign.Ssl })
-            {
-                runner.Test($"move h2 ({stack}, {Describe(over)}, connection pinned): control: uploads sent while the reactor the stack is on is busy all arrive", () =>
-                    UploadsWhileStackBusy(native, over, pinned: true));
-                if (native)
-                {
-                    // nghttp2 never opens the connection's window past 65,535, which it credits from the stack's reactor: the peer
-                    // can't get 64 deliveries ahead with 4 KiB buffers, in 8 KiB writes.
-                    runner.Test($"move h2 ({stack}, {Describe(over)}): uploads sent while the reactor the stack began on is busy, its connection on another, all arrive", () =>
-                        UploadsWhileStackBusy(native, over, pinned: false));
-                    // In writes of 256 bytes the same 64 KiB can be more deliveries than the queue holds, as the PINGs above are: it
-                    // overflowed in one of two runs, so it is no test here.
-                }
-                else
-                {
-                    runner.Pending($"move h2 ({stack}, {Describe(over)}): uploads sent while the reactor the stack began on is busy, its connection on another, all arrive", () =>
-                        UploadsWhileStackBusy(native, over, pinned: false),
-                        because: "an unpinned stack over a pipe of another kind reads through a hop to its reactor; the connection's reactor goes on receiving into its 64-entry recv queue, which overflows and resets the connection; such a connection is pinned (TcpOptions.Rebalance)",
-                        failsWith: "the connection's recv queue overflowed: True");
+                    runner.Test($"move h2 ({stack}, {Describe(ours)}): {Describe(shape)} while the connection is moved all the time", () =>
+                        OursUnderShuffle(ours, shape));
                 }
             }
         }
+
+        // Frames that no window bounds, PINGs here, each its own delivery.
+        runner.Test($"move h2 ({stack}, over ours): control: PINGs sent one by one while the reactor the stack and its connection are on is busy are all answered", () =>
+            PingsWhileStackBusy(follows: true, pinned: false));
+        runner.Test($"move h2 ({stack}, over a pipe around ours, connection pinned): control: PINGs sent one by one while the reactor the stack is on is busy are all answered", () =>
+            PingsWhileStackBusy(follows: false, pinned: true));
+        runner.Pending($"move h2 ({stack}, over a pipe around ours): PINGs sent one by one while the reactor the stack began on is busy, its connection on another, are all answered", () =>
+            PingsWhileStackBusy(follows: false, pinned: false),
+            because: "an unpinned stack over a pipe of another kind: past 64 deliveries the connection's recv queue overflows while the stack's reactor is busy, whatever the protocol's windows; such a connection is pinned (TcpOptions.Rebalance)",
+            failsWith: "the connection's recv queue overflowed: True");
+
+        // While the reactor the stack runs on is busy, uploads go on arriving. The controls: the stack follows the connection
+        // (ioxide's pipe), or the connection is pinned to the stack's reactor; either way the busy reactor's thread is the one
+        // that would receive, so what the peer sends waits in the socket, under TCP's flow control.
+        runner.Test($"move h2 ({stack}, over ours): control: uploads sent while the reactor the stack and its connection are on is busy all arrive", () =>
+            UploadsWhileStackBusy(foreign: false, pinned: false));
+        runner.Test($"move h2 ({stack}, over a pipe around ours, connection pinned): control: uploads sent while the reactor the stack is on is busy all arrive", () =>
+            UploadsWhileStackBusy(foreign: true, pinned: true));
+        runner.Pending($"move h2 ({stack}, over a pipe around ours): uploads sent while the reactor the stack began on is busy, its connection on another, all arrive", () =>
+            UploadsWhileStackBusy(foreign: true, pinned: false),
+            because: "an unpinned stack over a pipe of another kind reads through a hop to its reactor; the connection's reactor goes on receiving into its 64-entry recv queue, which overflows and resets the connection; such a connection is pinned (TcpOptions.Rebalance)",
+            failsWith: "the connection's recv queue overflowed: True");
     }
 
     /// <summary>
     /// What the pending ones show, found by chance rather than by construction, so not in the suite: the echo under Moves.Shuffle
-    /// with the default recv queue (64), and nghttp2 uploads in 256-byte writes while the stack's reactor is busy. The
-    /// a runner of one's own registers these to look at it.
+    /// with the default recv queue (64). A runner of one's own registers these to look at it.
     /// </summary>
     public static void RegisterDiagnostics(Runner runner)
     {
-        foreach (bool native in new[] { false, true })
-        {
-            string stack = native ? "nghttp2" : "http2";
-            foreach (Foreign over in Enum.GetValues<Foreign>())
-            {
-                runner.Test($"move h2 diagnostic ({stack}, {Describe(over)}): {Describe(Shape.Echo)} while the connection is moved all the time (the default recv queue)", () =>
-                    FlowControlUnderShuffle(native, over, Shape.Echo, moves: true, queue: 64));
-            }
-        }
-        foreach (Foreign over in new[] { Foreign.Around, Foreign.Ssl })
-        {
-            runner.Test($"move h2 diagnostic (nghttp2, {Describe(over)}): uploads sent in 256-byte writes while the reactor the stack began on is busy, its connection on another, all arrive", () =>
-                UploadsWhileStackBusy(native: true, over, pinned: false, chunk: 256));
-        }
+        const string stack = "http2";
+        runner.Test($"move h2 diagnostic ({stack}, over a pipe around ours): {Describe(Shape.Echo)} while the connection is moved all the time (the default recv queue)", () =>
+            FlowControlUnderShuffle(Shape.Echo, moves: true, queue: 64));
     }
 
     /// <summary>What a stack that follows its connection is given.</summary>
@@ -163,13 +115,6 @@ internal static class MoveHttp2OverPipesTests
         _ => "over our TLS pipe",
     };
 
-    private static string Describe(Foreign over) => over switch
-    {
-        Foreign.Around => "over a pipe around ours",
-        Foreign.Ssl => "over an SslStream, handshake pinned",
-        _ => "over an SslStream, handshake not pinned, as Playground/Http2/SslStream",
-    };
-
     private static string Describe(Shape shape) => shape switch
     {
         Shape.Big => "whole responses past the stream window come back whole",
@@ -179,51 +124,21 @@ internal static class MoveHttp2OverPipesTests
 
     // ---- the fleets ----------------------------------------------------------------------------------------------------
 
-    private static X509Certificate2 Certificate()
-    {
-        (string certPath, string keyPath) = TestCert.Ensure();
-        var certificate = X509Certificate2.CreateFromPemFile(certPath, keyPath);
-        return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null);
-    }
-
     /// <summary>A fleet whose connections each carry an HTTP/2 stack over a pipe of another kind.</summary>
-    private static MoveFleet ForeignFleet(int reactors, Foreign over, Func<IDuplexPipe, Task> serve, Action<TcpConnection, Reactor?>? began = null,
+    private static MoveFleet ForeignFleet(int reactors, Func<IDuplexPipe, Task> serve, Action<TcpConnection, Reactor?>? began = null,
         bool moves = true, ServerConfig? config = null, Action<TcpConnection>? ending = null)
     {
-        X509Certificate2? certificate = over == Foreign.Around ? null : Certificate();
         return new MoveFleet(reactors, async conn =>
         {
-            SslStream? ssl = null;
             try
             {
-                IDuplexPipe pipe;
-                if (over == Foreign.Around)
-                {
-                    pipe = new Around(new TcpConnectionDualPipe(conn));
-                }
-                else
-                {
-                    if (over == Foreign.Ssl)
-                    {
-                        conn.Pinned = true;
-                    }
-                    ssl = new SslStream(new TcpConnectionStream(conn), leaveInnerStreamOpen: false);
-                    await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
-                    {
-                        ServerCertificate = certificate,
-                        ApplicationProtocols = [SslApplicationProtocol.Http2],
-                    });
-                    conn.Pinned = false;
-                    pipe = new StreamDuplexPipe(ssl);
-                }
+                IDuplexPipe pipe = new Around(new TcpConnectionDualPipe(conn));
                 began?.Invoke(conn, Reactor.Current);   // where RunAsync begins, and with it the stack
                 await serve(pipe);
             }
             finally
             {
                 ending?.Invoke(conn);   // before the connection can be recycled, which clears what it knew
-                ssl?.Dispose();
-                conn.DecRef();
             }
         }, config, moves: moves);
     }
@@ -269,45 +184,24 @@ internal static class MoveHttp2OverPipesTests
         }
     }
 
-    private static Task Serve(bool native, IDuplexPipe pipe, Shape shape)
+    private static Task Serve(IDuplexPipe pipe, Shape shape)
     {
-        if (!native)
-        {
-            var h2 = new Http2Connection(pipe);
-            return shape switch
-            {
-                Shape.Big => h2.RunAsync(async request =>
-                {
-                    string path = PathOf(request.Path);
-                    await Wait(path);
-                    return new Http2Response { Body = Body(path, LengthOf(path)) };
-                }),
-                Shape.Streamed => h2.RunAsync(async (request, writer) =>
-                {
-                    string path = PathOf(request.Path);
-                    writer.WriteHeaders(new Http2Response { Status = 200 });
-                    await StreamOut(path, writer, writer.FlushAsync);
-                }),
-                _ => h2.RunAsync((_, body, writer) => Echo(body.ReadAsync, () => writer.WriteHeaders(new Http2Response { Status = 200 }), writer, writer.FlushAsync)),
-            };
-        }
-
-        var ng = new Nghttp2Connection(pipe);
+        var h2 = new Http2Connection(pipe);
         return shape switch
         {
-            Shape.Big => ng.RunAsync(async request =>
+            Shape.Big => h2.RunAsync(async request =>
             {
                 string path = PathOf(request.Path);
                 await Wait(path);
-                return new Nghttp2Response { Body = Body(path, LengthOf(path)) };
+                return new Http2Response { Body = Body(path, LengthOf(path)) };
             }),
-            Shape.Streamed => ng.RunAsync(async (request, writer) =>
+            Shape.Streamed => h2.RunAsync(async (request, writer) =>
             {
                 string path = PathOf(request.Path);
-                writer.WriteHeaders(new Nghttp2Response { Status = 200 });
+                writer.WriteHeaders(new Http2Response { Status = 200 });
                 await StreamOut(path, writer, writer.FlushAsync);
             }),
-            _ => ng.RunAsync((_, body, writer) => Echo(body.ReadAsync, () => writer.WriteHeaders(new Nghttp2Response { Status = 200 }), writer, writer.FlushAsync)),
+            _ => h2.RunAsync((_, body, writer) => Echo(body.ReadAsync, () => writer.WriteHeaders(new Http2Response { Status = 200 }), writer, writer.FlushAsync)),
         };
     }
 
@@ -373,41 +267,34 @@ internal static class MoveHttp2OverPipesTests
 
     // ---- the tests -----------------------------------------------------------------------------------------------------
 
-    private static void FlowControlUnderShuffle(bool native, Foreign over, Shape shape, bool moves, int queue)
+    private static void FlowControlUnderShuffle(Shape shape, bool moves, int queue)
     {
         ServerConfig config = MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 64, RecvQueueEntries = queue });
-        using var fleet = ForeignFleet(3, over, pipe => Serve(native, pipe, shape), moves: moves, config: config);
-        RequestsUnderShuffle(fleet, shape, moves, tls: over != Foreign.Around);
+        using var fleet = ForeignFleet(3, pipe => Serve(pipe, shape), moves: moves, config: config);
+        RequestsUnderShuffle(fleet, shape, moves, tls: false);
     }
 
     // A stack that follows its connection, with the default recv queue: whole responses past the window go out through
     // ParkRest and CompleteParkedAsync, whose tail touches the connection's tables after an await.
-    private static void OursUnderShuffle(bool native, Ours ours, Shape shape)
+    private static void OursUnderShuffle(Ours ours, Shape shape)
     {
         var services = new ioxide.tls.TlsService[3];
         using var fleet = new MoveFleet(3, async conn =>
         {
-            try
+            switch (ours)
             {
-                switch (ours)
-                {
-                    case Ours.Connection:
-                        await Serve(native, new TcpConnectionDualPipe(conn), shape);   // as new Http2Connection(conn) does
-                        break;
-                    case Ours.Pipe:
-                        await Serve(native, new TcpConnectionDualPipe(conn), shape);
-                        break;
-                    default:
-                        await using (var tls = new ioxide.tls.TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
-                        {
-                            await Serve(native, tls, shape);
-                        }
-                        break;
-                }
-            }
-            finally
-            {
-                conn.DecRef();
+                case Ours.Connection:
+                    await Serve(new TcpConnectionDualPipe(conn), shape);   // as new Http2Connection(conn) does
+                    break;
+                case Ours.Pipe:
+                    await Serve(new TcpConnectionDualPipe(conn), shape);
+                    break;
+                default:
+                    await using (var tls = new ioxide.tls.TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
+                    {
+                        await Serve(tls, shape);
+                    }
+                    break;
             }
         }, null, ours == Ours.Tls ? (i, reactor) => services[i] = ioxide.tls.TlsService.Start(reactor, TlsOptions()) : null);
         RequestsUnderShuffle(fleet, shape, moves: true, tls: ours == Ours.Tls);
@@ -473,14 +360,12 @@ internal static class MoveHttp2OverPipesTests
 
     // The docs: over a pipe of another kind the stack stays on the reactor it began on; what it reads and flushes crosses
     // to the connection's.
-    private static void StaysWhereItBegan(bool native, Foreign over)
+    private static void StaysWhereItBegan()
     {
         Reactor? beganOn = null;
-        using var fleet = ForeignFleet(2, over, pipe => native
-                ? new Nghttp2Connection(pipe).RunAsync(_ => Nghttp2Response.Text($"{Reactor.Current?.ShardIndex}"))
-                : new Http2Connection(pipe).RunAsync(_ => Http2Response.Text($"{Reactor.Current?.ShardIndex}")),
+        using var fleet = ForeignFleet(2, pipe => new Http2Connection(pipe).RunAsync(_ => Http2Response.Text($"{Reactor.Current?.ShardIndex}")),
             (_, reactor) => beganOn = reactor);
-        using HttpClient client = H2Client(fleet.Port, over != Foreign.Around);
+        using HttpClient client = H2Client(fleet.Port, tls: false);
         string first = Get(client, "/");
         TcpConnection conn = fleet.TakeAccepted();
         Assert.True(beganOn is not null, "the stack began off every reactor");
@@ -495,14 +380,12 @@ internal static class MoveHttp2OverPipesTests
 
     // Over a pipe of another kind the stack is the reactor's it began on, wherever its connection is: once that reactor has
     // stopped, what does the connection, alive on another, do with the next request?
-    private static void BeganOnStops(bool native, Foreign over)
+    private static void BeganOnStops()
     {
         Reactor? beganOn = null;
-        using var fleet = ForeignFleet(2, over, pipe => native
-                ? new Nghttp2Connection(pipe).RunAsync(_ => Nghttp2Response.Text($"{Reactor.Current?.ShardIndex}"))
-                : new Http2Connection(pipe).RunAsync(_ => Http2Response.Text($"{Reactor.Current?.ShardIndex}")),
+        using var fleet = ForeignFleet(2, pipe => new Http2Connection(pipe).RunAsync(_ => Http2Response.Text($"{Reactor.Current?.ShardIndex}")),
             (_, reactor) => beganOn = reactor);
-        using HttpClient client = H2Client(fleet.Port, over != Foreign.Around);
+        using HttpClient client = H2Client(fleet.Port, tls: false);
         Assert.Equal("", Get(client, "/").Trim('0', '1'));
         TcpConnection conn = fleet.TakeAccepted();
         Reactor home = beganOn!;
@@ -529,32 +412,25 @@ internal static class MoveHttp2OverPipesTests
 
     // Given the connection or ioxide's pipe, the stack follows it: the reactor it was accepted on (and began on) stopping
     // later is nothing to it.
-    private static void AcceptedOnStops(bool native, Ours ours)
+    private static void AcceptedOnStops(Ours ours)
     {
         var services = new ioxide.tls.TlsService[2];
         using var fleet = new MoveFleet(2, async conn =>
         {
-            try
+            switch (ours)
             {
-                switch (ours)
-                {
-                    case Ours.Connection:
-                        await ServeShard(native, null, conn);
-                        break;
-                    case Ours.Pipe:
-                        await ServeShard(native, new TcpConnectionDualPipe(conn), conn);
-                        break;
-                    default:
-                        await using (var tls = new ioxide.tls.TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
-                        {
-                            await ServeShard(native, tls, conn);
-                        }
-                        break;
-                }
-            }
-            finally
-            {
-                conn.DecRef();
+                case Ours.Connection:
+                    await ServeShard(null, conn);
+                    break;
+                case Ours.Pipe:
+                    await ServeShard(new TcpConnectionDualPipe(conn), conn);
+                    break;
+                default:
+                    await using (var tls = new ioxide.tls.TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
+                    {
+                        await ServeShard(tls, conn);
+                    }
+                    break;
             }
         }, null, ours == Ours.Tls ? (i, reactor) => services[i] = ioxide.tls.TlsService.Start(reactor, TlsOptions()) : null);
         using HttpClient client = H2Client(fleet.Port, tls: ours == Ours.Tls);
@@ -577,16 +453,8 @@ internal static class MoveHttp2OverPipesTests
         }
     }
 
-    private static Task ServeShard(bool native, IDuplexPipe? pipe, TcpConnection conn)
+    private static Task ServeShard(IDuplexPipe? pipe, TcpConnection conn)
     {
-        if (native)
-        {
-            return (pipe is null ? new Nghttp2Connection(conn) : new Nghttp2Connection(pipe)).RunAsync(async r =>
-            {
-                await Wait(PathOf(r.Path));
-                return Nghttp2Response.Text($"{Reactor.Current?.ShardIndex}");
-            });
-        }
         return (pipe is null ? new Http2Connection(conn) : new Http2Connection(pipe)).RunAsync(async r =>
         {
             await Wait(PathOf(r.Path));
@@ -607,7 +475,7 @@ internal static class MoveHttp2OverPipesTests
         foreach (bool moves in new[] { true, false })
         {
             string where = moves ? "while its connection is between two reactors" : "control: without a move, its reactor held";
-            runner.Test($"move pipe: a flush asked for from another thread, then cancelled, is told so once sent, and the next is not ({where})", () =>
+            runner.Test($"move pipe: a flush asked for from another thread, then cancelled, ends, and the cancel aborts the connection ({where})", () =>
                 PipeWriterInTransit(moves, complete: false));
             runner.Test($"move pipe: a flush asked for from another thread, then the writer completed, is told the writer is complete once sent ({where})", () =>
                 PipeWriterInTransit(moves, complete: true));
@@ -621,15 +489,8 @@ internal static class MoveHttp2OverPipesTests
         using var fleet = new MoveFleet(2, async conn =>
         {
             TcpConnectionDualPipe own = pipes[conn] = new TcpConnectionDualPipe(conn);
-            try
+            while (!(await own.Input.ReadAsync()).IsCompleted)
             {
-                while (!(await own.Input.ReadAsync()).IsCompleted)
-                {
-                }
-            }
-            finally
-            {
-                conn.DecRef();
             }
         });
         (System.Net.Sockets.Socket client, TcpConnection conn) = fleet.Connect();
@@ -665,17 +526,48 @@ internal static class MoveHttp2OverPipesTests
         }
 
         Assert.True(first.Wait(5_000), "the flush never completed");
-        Assert.Equal("push", MoveFleet.Receive(client, 4));
         if (complete)
         {
+            Assert.Equal("push", MoveFleet.Receive(client, 4));
             Assert.True(first.Result.IsCompleted, "a flush pending when the writer was completed reported it open");
             return;
         }
-        Assert.True(first.Result.IsCanceled, "the cancelled flush was not reported cancelled");
-        Task<FlushResult> second = pipe!.Output.WriteAsync("more"u8.ToArray()).AsTask();
-        Assert.True(second.Wait(5_000), "the flush after the cancelled one never completed");
-        Assert.True(!second.Result.IsCanceled, "the flush after the cancelled one was cancelled too");
-        Assert.Equal("more", MoveFleet.Receive(client, 4));
+
+        // The cancel aborts the connection. The reactor that takes the connection sends the flush and takes the abort in
+        // the same pass, so the client reads "push" before the end, or the abort's shutdown fails the send first and it
+        // reads nothing.
+        string got = ReadToEnd(client);
+        Assert.True(got is "" or "push", $"the client read '{got}' before the connection ended");
+
+        // Its handler's read saw the end, and the connection was let go: the writer is past its life now.
+        Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(fleet.A) + Moves.LiveOn(fleet.B) == 0, 5_000),
+            $"the connection was never let go: {Moves.Describe(conn)}");
+    }
+
+    // Everything the client reads until the connection ends, which it must within 5 s.
+    private static string ReadToEnd(System.Net.Sockets.Socket client)
+    {
+        client.ReceiveTimeout = 5_000;
+        var got = new MemoryStream();
+        var buffer = new byte[64];
+        try
+        {
+            int n;
+            while ((n = client.Receive(buffer)) > 0)
+            {
+                got.Write(buffer, 0, n);
+            }
+        }
+        catch (System.Net.Sockets.SocketException e) when (e.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionReset)
+        {
+            // ended by a reset
+        }
+        catch (System.Net.Sockets.SocketException e)
+            when (e.SocketErrorCode is System.Net.Sockets.SocketError.TimedOut or System.Net.Sockets.SocketError.WouldBlock)
+        {
+            return Encoding.ASCII.GetString(got.ToArray()) + " (still open)";
+        }
+        return Encoding.ASCII.GetString(got.ToArray());
     }
 
     // ---- a raw h2c client, for frames HttpClient would batch ------------------------------------------------------------
@@ -738,7 +630,7 @@ internal static class MoveHttp2OverPipesTests
     }
 
     // PINGs written one at a time, a millisecond apart, so each is a delivery of its own, while the stack's reactor is busy.
-    private static void PingsWhileStackBusy(bool native, bool follows, bool pinned)
+    private static void PingsWhileStackBusy(bool follows, bool pinned)
     {
         const int pings = 300;   // three times the queue's 64 deliveries even if the kernel merges two writes in three
         Reactor? beganOn = null;
@@ -749,15 +641,14 @@ internal static class MoveHttp2OverPipesTests
                 try
                 {
                     beganOn = Reactor.Current;
-                    await ServeLength(native, new TcpConnectionDualPipe(conn));
+                    await ServeLength(new TcpConnectionDualPipe(conn));
                 }
                 finally
                 {
                     overflowed |= conn.RecvOverflowed;
-                    conn.DecRef();
                 }
             })
-            : ForeignFleet(2, Foreign.Around, pipe => ServeLength(native, pipe), (conn, reactor) =>
+            : ForeignFleet(2, pipe => ServeLength(pipe), (conn, reactor) =>
             {
                 beganOn = reactor;
                 conn.Pinned = pinned;
@@ -819,19 +710,18 @@ internal static class MoveHttp2OverPipesTests
     private const int UploadsAtOnce = 6;
     private const int UploadLength = 400 * 1024;
 
-    private static Task ServeLength(bool native, IDuplexPipe pipe) => native
-        ? new Nghttp2Connection(pipe).RunAsync(request => Nghttp2Response.Text($"{request.Body.Length}"))
-        : new Http2Connection(pipe).RunAsync(request => Http2Response.Text($"{request.Body.Length}"));
+    private static Task ServeLength(IDuplexPipe pipe)
+        => new Http2Connection(pipe).RunAsync(request => Http2Response.Text($"{request.Body.Length}"));
 
     // The stack's reactor is busy (Moves.Hold) for half a second while a few uploads are sent, each answered with the length
     // that arrived. Over a pipe of another kind, unpinned, the connection is first moved off the reactor the stack began on,
     // which is what Rebalance does to a connection of a busy reactor.
-    private static void UploadsWhileStackBusy(bool native, Foreign? over, bool pinned, int chunk = 8 * 1024)
+    private static void UploadsWhileStackBusy(bool foreign, bool pinned, int chunk = 8 * 1024)
     {
         Reactor? beganOn = null;
         bool overflowed = false;
-        MoveFleet fleet = over is { } foreign
-            ? ForeignFleet(2, foreign, pipe => ServeLength(native, pipe), (conn, reactor) =>
+        MoveFleet fleet = foreign
+            ? ForeignFleet(2, pipe => ServeLength(pipe), (conn, reactor) =>
             {
                 beganOn = reactor;
                 conn.Pinned = pinned;
@@ -841,23 +731,22 @@ internal static class MoveHttp2OverPipesTests
                 try
                 {
                     beganOn = Reactor.Current;
-                    await ServeLength(native, new TcpConnectionDualPipe(conn));
+                    await ServeLength(new TcpConnectionDualPipe(conn));
                 }
                 finally
                 {
                     overflowed |= conn.RecvOverflowed;
-                    conn.DecRef();
                 }
             });
         using (fleet)
         {
-            using HttpClient client = H2Client(fleet.Port, over is Foreign.Ssl or Foreign.SslUnpinned);
+            using HttpClient client = H2Client(fleet.Port, tls: false);
             Assert.Equal("0", Get(client, "/"));
             TcpConnection conn = fleet.TakeAccepted();
             Reactor home = beganOn!;
             Reactor other = fleet.Reactors.Single(r => r != home);
             Reactor busy = home;
-            if (over is null)
+            if (!foreign)
             {
                 Moves.To(conn, other);   // the stack follows it
                 busy = other;

@@ -336,7 +336,6 @@ internal static class AlpnNegotiationTests
         finally
         {
             session?.Dispose();
-            connection.DecRef();
         }
     }
 }

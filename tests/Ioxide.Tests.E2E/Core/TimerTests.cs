@@ -43,41 +43,34 @@ internal static class TimerTests
     private static async Task QueueThenGrow(TcpConnection conn)
     {
         Reactor r = conn.Reactor;
-        try
+        RecvSnapshot snapshot = await conn.ReadAsync();
+        if (!int.TryParse(Wire.ReadPath(conn, snapshot).TrimStart('/'), out int others))
         {
-            RecvSnapshot snapshot = await conn.ReadAsync();
-            if (!int.TryParse(Wire.ReadPath(conn, snapshot).TrimStart('/'), out int others))
-            {
-                return;   // the harness's readiness probe, which sends no request
-            }
-
-            long armed = Stopwatch.GetTimestamp();
-            Task<string> first = Timed(new RingTimer(r).DelayAsync(20), armed);
-            nint block = DeadlinesAt(r);
-
-            // Right behind the block, so the growth normally cannot extend it and has to move it.
-            nint fence = NativeAlloc(16 * 1024);
-
-            var rest = new Task<int>[others];
-            for (int i = 0; i < others; i++)
-            {
-                rest[i] = new RingTimer(r).DelayAsync(1).AsTask();
-            }
-            bool moved = DeadlinesAt(r) != block;
-
-            // Armed after the growth, so it fires: a wait that never does is reported, not hung.
-            Task<int> bound = new RingTimer(r).DelayAsync(5_000).AsTask();
-            await Task.WhenAny(Task.WhenAll(rest.Append<Task>(first)), bound);
-            NativeFree(fence);
-
-            int expired = rest.Count(t => t.IsCompleted && RingTimer.Expired(t.Result));
-            Wire.Write(conn, 200, $"{(first.IsCompleted ? first.Result : "never -1")} {expired} {moved}");
-            await conn.FlushAsync();
+            return;   // the harness's readiness probe, which sends no request
         }
-        finally
+
+        long armed = Stopwatch.GetTimestamp();
+        Task<string> first = Timed(new RingTimer(r).DelayAsync(20), armed);
+        nint block = DeadlinesAt(r);
+
+        // Right behind the block, so the growth normally cannot extend it and has to move it.
+        nint fence = NativeAlloc(16 * 1024);
+
+        var rest = new Task<int>[others];
+        for (int i = 0; i < others; i++)
         {
-            conn.DecRef();
+            rest[i] = new RingTimer(r).DelayAsync(1).AsTask();
         }
+        bool moved = DeadlinesAt(r) != block;
+
+        // Armed after the growth, so it fires: a wait that never does is reported, not hung.
+        Task<int> bound = new RingTimer(r).DelayAsync(5_000).AsTask();
+        await Task.WhenAny(Task.WhenAll(rest.Append<Task>(first)), bound);
+        NativeFree(fence);
+
+        int expired = rest.Count(t => t.IsCompleted && RingTimer.Expired(t.Result));
+        Wire.Write(conn, 200, $"{(first.IsCompleted ? first.Result : "never -1")} {expired} {moved}");
+        await conn.FlushAsync();
     }
 
     // "<result> <whole ms>", stamped inline on the reactor as the wait completes.
@@ -102,27 +95,20 @@ internal static class TimerTests
     {
         Reactor r = conn.Reactor;
         var timer = new RingTimer(r);
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            string path = Wire.ReadPath(conn, snapshot);
+            int ms = int.TryParse(path.TrimStart('/'), out int parsed) ? parsed : 0;
+
+            int result = ms > 0 ? await timer.DelayAsync(ms) : RingTimer.ETime;
+            Wire.Write(conn, 200, RingTimer.Expired(result) ? ms.ToString() : $"errno {result}");
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed)
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                string path = Wire.ReadPath(conn, snapshot);
-                int ms = int.TryParse(path.TrimStart('/'), out int parsed) ? parsed : 0;
-
-                int result = ms > 0 ? await timer.DelayAsync(ms) : RingTimer.ETime;
-                Wire.Write(conn, 200, RingTimer.Expired(result) ? ms.ToString() : $"errno {result}");
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
+                return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
         }
     }
 

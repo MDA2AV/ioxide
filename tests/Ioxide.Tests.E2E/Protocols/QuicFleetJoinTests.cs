@@ -76,28 +76,21 @@ internal static class QuicFleetJoinTests
 
     private static async Task EchoHandler(QuicConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            QuicRecvSnapshot snap = await conn.ReadAsync();
+
+            while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
             {
-                QuicRecvSnapshot snap = await conn.ReadAsync();
-
-                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
-                {
-                    conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);
-                    conn.ReturnBuffer(in item);
-                }
-
-                if (snap.IsClosed)
-                {
-                    break;
-                }
-                conn.ResetRead();
+                conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);
+                conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            if (snap.IsClosed)
+            {
+                break;
+            }
+            conn.ResetRead();
         }
     }
 }

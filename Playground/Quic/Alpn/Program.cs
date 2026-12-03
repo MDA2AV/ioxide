@@ -94,8 +94,7 @@ for (int i = 0; i < threads.Length; i++)
 
         if (conn.NegotiatedProtocol == "h3")
         {
-            // Owns the handler ref (DecRef on exit). Routes by byte compare - no per-request
-            // strings on the hot path.
+            // Routes by byte compare - no per-request strings on the hot path.
             await new Nghttp3Connection(conn).RunAsync(
                 static request => request.Path.Span.SequenceEqual("/plaintext"u8)
                     ? Nghttp3Response.Text("Hello, World!")
@@ -124,26 +123,19 @@ foreach (Thread thread in threads)
 // handshake falls through with a completed reader and exits clean.
 static async Task PipeEcho(QuicConnection conn)
 {
-    try
+    var pipe = new QuicConnectionDualPipe(conn);
+    while (true)
     {
-        var pipe = new QuicConnectionDualPipe(conn);
-        while (true)
+        var result = await pipe.Input.ReadAsync();
+        foreach (ReadOnlyMemory<byte> segment in result.Buffer)
         {
-            var result = await pipe.Input.ReadAsync();
-            foreach (ReadOnlyMemory<byte> segment in result.Buffer)
-            {
-                pipe.Output.Write(segment.Span);
-            }
-            await pipe.Output.FlushAsync();
-            pipe.Input.AdvanceTo(result.Buffer.End);
-
-            if (result.IsCompleted) break;
+            pipe.Output.Write(segment.Span);
         }
-        pipe.Output.Complete();
-        pipe.Input.Complete();
+        await pipe.Output.FlushAsync();
+        pipe.Input.AdvanceTo(result.Buffer.End);
+
+        if (result.IsCompleted) break;
     }
-    finally
-    {
-        conn.DecRef();
-    }
+    pipe.Output.Complete();
+    pipe.Input.Complete();
 }

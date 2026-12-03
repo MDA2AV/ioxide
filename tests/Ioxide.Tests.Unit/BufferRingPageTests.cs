@@ -62,7 +62,6 @@ internal static class BufferRingPageTests
             {
                 TestServer.StartConfigured(static conn =>
                 {
-                    conn.DecRef();
                     return Task.CompletedTask;
                 }, new ServerConfig
                 {
@@ -140,42 +139,35 @@ internal static class BufferRingPageTests
     // connection, and so its ring, until the client leaves. The readiness probe never asks.
     private static Func<TcpConnection, Task> RecordRing(List<(string Ring, nint Start)> starts) => async conn =>
     {
-        try
+        bool recorded = false;
+        while (true)
         {
-            bool recorded = false;
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            bool asked = false;
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                bool asked = false;
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        asked = true;
-                        conn.ReturnBuffer(in item);
-                    }
-                }
-
-                if (asked && !recorded)
-                {
-                    recorded = true;
-                    lock (starts)
-                    {
-                        starts.Add(("connection", RingStart(conn)));
-                    }
-                    conn.Write("!"u8);
-                    await conn.FlushAsync();
-                }
-
-                if (snapshot.IsClosed)
-                {
-                    return;
+                    asked = true;
+                    conn.ReturnBuffer(in item);
                 }
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            if (asked && !recorded)
+            {
+                recorded = true;
+                lock (starts)
+                {
+                    starts.Add(("connection", RingStart(conn)));
+                }
+                conn.Write("!"u8);
+                await conn.FlushAsync();
+            }
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     };
 

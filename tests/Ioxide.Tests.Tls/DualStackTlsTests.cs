@@ -98,7 +98,6 @@ internal static class DualStackTlsTests
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     }
 }

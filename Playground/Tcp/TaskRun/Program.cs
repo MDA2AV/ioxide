@@ -64,37 +64,30 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async conn =>
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                {
-                    if (item.HasBuffer) conn.ReturnBuffer(in item);
-                }
-
-                // Ordinary thread-pool work, awaited from a reactor handler, then home again.
-                string json = await Task.Run(static () => JsonSerializer.Serialize("hello world"));
-                await new ReactorSwitch(conn.RingHost);
-
-                // We should be back on the reactor here. If not, say so once.
-                if (!conn.RingHost.OnReactorThread && Interlocked.Exchange(ref offReactorSeen, 1) == 0)
-                {
-                    Console.WriteLine("[taskrun] continuation resumed OFF the reactor");
-                }
-
-                conn.Write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\n"u8);
-                conn.Write(Encoding.UTF8.GetBytes(json));
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
+                if (item.HasBuffer) conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            // Ordinary thread-pool work, awaited from a reactor handler, then home again.
+            string json = await Task.Run(static () => JsonSerializer.Serialize("hello world"));
+            await new ReactorSwitch(conn.RingHost);
+
+            // We should be back on the reactor here. If not, say so once.
+            if (!conn.RingHost.OnReactorThread && Interlocked.Exchange(ref offReactorSeen, 1) == 0)
+            {
+                Console.WriteLine("[taskrun] continuation resumed OFF the reactor");
+            }
+
+            conn.Write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\n"u8);
+            conn.Write(Encoding.UTF8.GetBytes(json));
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 

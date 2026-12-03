@@ -195,6 +195,7 @@ internal static class ReadTimeoutTests
         return ssl;
     }
 
+    // At the handler's end: the reactor releases the connection once it returns.
     private static async Task Release(TcpConnection connection, TlsSession? session, TlsConnectionDualPipe? pipe)
     {
         if (pipe is not null)
@@ -205,7 +206,6 @@ internal static class ReadTimeoutTests
         {
             session?.Dispose();
         }
-        connection.DecRef();
     }
 
     private static int StartWith(bool kernelRx, Func<TcpConnection, Task> handle, int readTimeoutMs = ReadTimeoutMs)

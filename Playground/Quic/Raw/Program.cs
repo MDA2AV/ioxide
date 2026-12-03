@@ -88,33 +88,27 @@ for (int id = 0; id < threads.Length; id++)
 {
     var reactor = new Reactor(id, config);
 
+    // When the handler returns, or throws, the reactor lets go of the connection for it.
     reactor.QuicHandle = async conn =>
     {
-        try
+        while (true)
         {
-            while (true)
+            QuicRecvSnapshot snapshot = await conn.ReadAsync();
+
+            // Each delivery names its stream, so echoing back on delivery.StreamId keeps every
+            // stream independent - which is exactly what a multi-stream protocol needs. The
+            // peer's fin ends the echo too, so a finished stream gets a finished answer.
+            while (conn.TryGetDelivery(in snapshot, out QuicRecvRing.Delivery delivery))
             {
-                QuicRecvSnapshot snapshot = await conn.ReadAsync();
-
-                // Each delivery names its stream, so echoing back on delivery.StreamId keeps every
-                // stream independent - which is exactly what a multi-stream protocol needs. The
-                // peer's fin ends the echo too, so a finished stream gets a finished answer.
-                while (conn.TryGetDelivery(in snapshot, out QuicRecvRing.Delivery delivery))
+                if (delivery.Kind == QuicStreamEvent.Data)
                 {
-                    if (delivery.Kind == QuicStreamEvent.Data)
-                    {
-                        conn.SendStream(delivery.StreamId, delivery.AsSpan(), fin: delivery.Fin);
-                    }
-                    conn.ReturnBuffer(in delivery);
+                    conn.SendStream(delivery.StreamId, delivery.AsSpan(), fin: delivery.Fin);
                 }
-
-                if (snapshot.IsClosed) return;
-                conn.ResetRead();
+                conn.ReturnBuffer(in delivery);
             }
-        }
-        finally
-        {
-            conn.DecRef();   // the handler's ref - without it the connection is never recycled
+
+            if (snapshot.IsClosed) return;
+            conn.ResetRead();
         }
     };
 

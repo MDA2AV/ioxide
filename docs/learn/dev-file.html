@@ -223,7 +223,8 @@ public void Dispose()
     semantics) into native memory; opens are one-time and blocking (off the hot path), reads are the hot
     path and async. Nothing is cached, so every request reads its file: an <code>AssetReader</code> costs
     one copy (kernel → native buffer → write slab), and the core's <code>TcpConnection.ReadFileAsync</code>
-    none - it reads straight into the write slab, on a cleartext connection or under kTLS TX.</p>
+    none - it reads straight into the write slab, on a cleartext connection or a TLS connection whose
+    <code>TlsSession.KernelTx</code> is true, and throws on one BoringSSL encrypts.</p>
 
     <div class="next"><a href="overview.html">Back to the Guide →</a></div>
   </main>

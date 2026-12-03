@@ -194,7 +194,6 @@ internal static class MutualTlsConfigTests
 
     private static Task EmptyHandler(TcpConnection connection)
     {
-        connection.DecRef();
         return Task.CompletedTask;
     }
 }

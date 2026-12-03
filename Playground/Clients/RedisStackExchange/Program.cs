@@ -112,38 +112,31 @@ for (int i = 0; i < threads.Length; i++)
     {
         IDatabase db = (await conn.Reactor.GetService<Task<ConnectionMultiplexer>>()).GetDatabase();
 
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            string path = ReadPath(conn, snapshot);
+
+            try
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                string path = ReadPath(conn, snapshot);
-
-                try
+                string body = path switch
                 {
-                    string body = path switch
-                    {
-                        var p when p.StartsWith("/cache/", StringComparison.Ordinal)
-                                => await CacheAside(db, p["/cache/".Length..]),
-                        "/incr" => $"counter = {await db.StringIncrementAsync("play:counter")}",
-                        // The hot path: a single GET per request. wrk this one.
-                        _       => $"redis = {await db.StringGetAsync("play:bench")}",
-                    };
-                    WriteText(conn, "200 OK", body);
-                }
-                catch (RedisException e)
-                {
-                    WriteText(conn, "500 Internal Server Error", e.Message);
-                }
-
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
+                    var p when p.StartsWith("/cache/", StringComparison.Ordinal)
+                            => await CacheAside(db, p["/cache/".Length..]),
+                    "/incr" => $"counter = {await db.StringIncrementAsync("play:counter")}",
+                    // The hot path: a single GET per request. wrk this one.
+                    _       => $"redis = {await db.StringGetAsync("play:bench")}",
+                };
+                WriteText(conn, "200 OK", body);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            catch (RedisException e)
+            {
+                WriteText(conn, "500 Internal Server Error", e.Message);
+            }
+
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 

@@ -221,7 +221,6 @@ internal static class TruncationTests
             {
                 session?.Dispose();
             }
-            connection.DecRef();
         }
     }
 
@@ -426,7 +425,6 @@ internal static class TruncationTests
                 {
                     session?.Dispose();
                 }
-                connection.DecRef();
 
                 string? path = PathOf(request.ToString());
                 if (path is not null && reports.TryGetValue(path, out TaskCompletionSource<Ending>? report))
@@ -580,7 +578,6 @@ internal static class TruncationTests
             {
                 session?.Dispose();
             }
-            connection.DecRef();
         }
     }
 
@@ -624,7 +621,6 @@ internal static class TruncationTests
             finally
             {
                 session?.Dispose();
-                connection.DecRef();
             }
         };
 

@@ -83,7 +83,6 @@ internal static class IncrementalTests
                 finally
                 {
                     reader.Complete();
-                    conn.DecRef();
                 }
             }, Rings(bufferBytes: 32)).Port;
 
@@ -201,42 +200,35 @@ internal static class IncrementalTests
             {
                 var check = new Checker();
                 bool answered = false;
-                try
+                while (true)
                 {
-                    while (true)
+                    RecvSnapshot snapshot = await conn.ReadAsync();
+                    var items = new List<SpscRecvRing.Item>();
+                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                     {
-                        RecvSnapshot snapshot = await conn.ReadAsync();
-                        var items = new List<SpscRecvRing.Item>();
-                        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                        if (item.HasBuffer)
                         {
-                            if (item.HasBuffer)
-                            {
-                                check.Take(item.AsSpan());
-                                items.Add(item);
-                            }
-                        }
-                        if (items.Count > 0)
-                        {
-                            batches.Add((conn, items.ToArray()));
-                        }
-
-                        if (check.Got >= Total && !answered)
-                        {
-                            answered = true;
-                            report.TrySetResult(check.ToString());
-                            conn.Write("done"u8);
-                            await conn.FlushAsync();
-                        }
-
-                        if (snapshot.IsClosed)
-                        {
-                            return;
+                            check.Take(item.AsSpan());
+                            items.Add(item);
                         }
                     }
-                }
-                finally
-                {
-                    conn.DecRef();
+                    if (items.Count > 0)
+                    {
+                        batches.Add((conn, items.ToArray()));
+                    }
+
+                    if (check.Got >= Total && !answered)
+                    {
+                        answered = true;
+                        report.TrySetResult(check.ToString());
+                        conn.Write("done"u8);
+                        await conn.FlushAsync();
+                    }
+
+                    if (snapshot.IsClosed)
+                    {
+                        return;
+                    }
                 }
             }, Rings()).Port;
 
@@ -346,14 +338,7 @@ internal static class IncrementalTests
                 };
                 reader.Start();
 
-                try
-                {
-                    await done.Task;
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                await done.Task;
             }, Rings()).Port;
 
             using TcpClient client = Connect(port);
@@ -441,91 +426,77 @@ internal static class IncrementalTests
     private static Func<TcpConnection, Task> HoldThenDrain(Holder holder, int total) => async conn =>
     {
         Reactor reactor = conn.Reactor;
-        try
+        RecvSnapshot snapshot = await conn.ReadAsync();
+        var first = new List<SpscRecvRing.Item>();
+        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
         {
-            RecvSnapshot snapshot = await conn.ReadAsync();
-            var first = new List<SpscRecvRing.Item>();
+            if (item.HasBuffer)
+            {
+                first.Add(item);
+            }
+        }
+
+        if (first.Count == 0)
+        {
+            return;   // the harness's listen probe
+        }
+
+        if (Interlocked.Exchange(ref holder.Claimed, 1) != 0)
+        {
+            foreach (SpscRecvRing.Item item in first)
+            {
+                conn.Write(item.AsSpan());
+                conn.ReturnBuffer(in item);
+            }
+            await conn.FlushAsync();
+            await EchoUntilClosed(conn, snapshot);
+            return;
+        }
+
+        var check = new Checker();
+        var held = new List<(SpscRecvRing.Item Item, long At)>();
+        foreach (SpscRecvRing.Item item in first)
+        {
+            held.Add((item, check.Got));
+            check.Take(item.AsSpan());
+        }
+        holder.Holding.TrySetResult(conn);
+
+        var timer = new RingTimer(reactor);
+        while (Volatile.Read(ref holder.Released) == 0)
+        {
+            await timer.DelayAsync(5);
+        }
+
+        foreach ((SpscRecvRing.Item item, long at) in held)
+        {
+            check.Check(item.AsSpan(), at);
+            conn.ReturnBuffer(in item);
+        }
+
+        while (check.Got < total && !snapshot.IsClosed)
+        {
+            await timer.DelayAsync(1);
+            snapshot = await conn.ReadAsync();
             while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
                 if (item.HasBuffer)
                 {
-                    first.Add(item);
-                }
-            }
-
-            if (first.Count == 0)
-            {
-                return;   // the harness's listen probe
-            }
-
-            if (Interlocked.Exchange(ref holder.Claimed, 1) != 0)
-            {
-                foreach (SpscRecvRing.Item item in first)
-                {
-                    conn.Write(item.AsSpan());
+                    check.Take(item.AsSpan());
                     conn.ReturnBuffer(in item);
                 }
-                await conn.FlushAsync();
-                await EchoUntilClosed(conn, snapshot);
-                return;
             }
-
-            var check = new Checker();
-            var held = new List<(SpscRecvRing.Item Item, long At)>();
-            foreach (SpscRecvRing.Item item in first)
-            {
-                held.Add((item, check.Got));
-                check.Take(item.AsSpan());
-            }
-            holder.Holding.TrySetResult(conn);
-
-            var timer = new RingTimer(reactor);
-            while (Volatile.Read(ref holder.Released) == 0)
-            {
-                await timer.DelayAsync(5);
-            }
-
-            foreach ((SpscRecvRing.Item item, long at) in held)
-            {
-                check.Check(item.AsSpan(), at);
-                conn.ReturnBuffer(in item);
-            }
-
-            while (check.Got < total && !snapshot.IsClosed)
-            {
-                await timer.DelayAsync(1);
-                snapshot = await conn.ReadAsync();
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                {
-                    if (item.HasBuffer)
-                    {
-                        check.Take(item.AsSpan());
-                        conn.ReturnBuffer(in item);
-                    }
-                }
-            }
-
-            holder.Report.TrySetResult(check.ToString());
-            conn.Write("done"u8);
-            await conn.FlushAsync();
         }
-        finally
-        {
-            conn.DecRef();
-        }
+
+        holder.Report.TrySetResult(check.ToString());
+        conn.Write("done"u8);
+        await conn.FlushAsync();
     };
 
     // Echoes each slice and hands its buffer straight back.
     private static async Task Echo(TcpConnection conn)
     {
-        try
-        {
-            await EchoUntilClosed(conn, new RecvSnapshot(0, isClosed: false));
-        }
-        finally
-        {
-            conn.DecRef();
-        }
+        await EchoUntilClosed(conn, new RecvSnapshot(0, isClosed: false));
     }
 
     private static async Task EchoUntilClosed(TcpConnection conn, RecvSnapshot last)
@@ -548,36 +519,29 @@ internal static class IncrementalTests
     // Answers each request with the port its connection was accepted on.
     private static async Task AnswerListenerPort(TcpConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            bool request = false;
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                bool request = false;
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        request = true;
-                        conn.ReturnBuffer(in item);
-                    }
-                }
-
-                if (request)
-                {
-                    Wire.Write(conn, 200, conn.ListenerPort.ToString());
-                    await conn.FlushAsync();
-                }
-
-                if (snapshot.IsClosed)
-                {
-                    return;
+                    request = true;
+                    conn.ReturnBuffer(in item);
                 }
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            if (request)
+            {
+                Wire.Write(conn, 200, conn.ListenerPort.ToString());
+                await conn.FlushAsync();
+            }
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 
@@ -594,46 +558,39 @@ internal static class IncrementalTests
         int port = TestServer.StartConfigured(async conn =>
         {
             Reactor reactor = conn.Reactor;
-            try
+            var timer = new RingTimer(reactor);
+            while (Volatile.Read(ref released) == 0 && !conn.IsClosed)
             {
-                var timer = new RingTimer(reactor);
-                while (Volatile.Read(ref released) == 0 && !conn.IsClosed)
-                {
-                    await timer.DelayAsync(5);
-                }
+                await timer.DelayAsync(5);
+            }
 
-                var check = new Checker();
-                RecvSnapshot snapshot;
-                do
+            var check = new Checker();
+            RecvSnapshot snapshot;
+            do
+            {
+                snapshot = await conn.ReadAsync();
+                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                 {
-                    snapshot = await conn.ReadAsync();
-                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                    if (item.HasBuffer)
                     {
-                        if (item.HasBuffer)
-                        {
-                            check.Take(item.AsSpan());
-                            conn.ReturnBuffer(in item);
-                        }
+                        check.Take(item.AsSpan());
+                        conn.ReturnBuffer(in item);
                     }
                 }
-                while (check.Got < Bytes && !snapshot.IsClosed);
-
-                if (check.Got == 0)
-                {
-                    return;   // the harness's listen probe
-                }
-
-                string got = check.Got == Bytes && check.FirstWrong < 0 ? $"all {Bytes} bytes, in order" : check.ToString();
-                if (check.Got < Bytes)
-                {
-                    got += ", then the connection closed" + (conn.RecvOverflowed ? " on a receive-queue overflow" : "");
-                }
-                report.TrySetResult(got);
             }
-            finally
+            while (check.Got < Bytes && !snapshot.IsClosed);
+
+            if (check.Got == 0)
             {
-                conn.DecRef();
+                return;   // the harness's listen probe
             }
+
+            string got = check.Got == Bytes && check.FirstWrong < 0 ? $"all {Bytes} bytes, in order" : check.ToString();
+            if (check.Got < Bytes)
+            {
+                got += ", then the connection closed" + (conn.RecvOverflowed ? " on a receive-queue overflow" : "");
+            }
+            report.TrySetResult(got);
         }, Rings()).Port;
 
         using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };

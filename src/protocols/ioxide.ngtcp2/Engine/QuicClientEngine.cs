@@ -56,7 +56,9 @@ public sealed unsafe class QuicClientEngine : IDisposable
     /// <paramref name="reactor"/>: the handshake rides that reactor's ring, replies route back by
     /// connection ID, and the returned connection's read surface is awaitable straight away.
     /// Reactor thread only. Needs no server: if the app serves QUIC the connection shares that
-    /// socket, otherwise the reactor opens one on an ephemeral port for outbound use.
+    /// socket, otherwise the reactor opens one on an ephemeral port for outbound use. The caller holds
+    /// one of the connection's two refs (the transport the other) and lets go with
+    /// <see cref="QuicConnection.DecRef"/>, once, when done with it.
     /// </summary>
     public QuicEngineConnection Connect(Reactor reactor, string ipv4, ushort port, string serverName)
     {

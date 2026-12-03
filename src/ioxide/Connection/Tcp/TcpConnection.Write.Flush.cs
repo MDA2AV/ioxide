@@ -53,6 +53,17 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     /// </summary>
     internal bool FlushOutstanding => Volatile.Read(ref _flushInProgress) != 0;
 
+    /// <summary>
+    /// Sends what was written since the last flush, and completes when the send has, or when the connection closes under
+    /// it; at once when nothing was written or the connection is closed. One at a time: a flush while one is in flight
+    /// throws <see cref="InvalidOperationException"/>.
+    /// </summary>
+    /// <remarks>
+    /// Await it. What waits on it is resumed inline by the send's completion, inside the reactor's dispatch: an async
+    /// method's throw stays in its task, but a continuation hung on it by hand that throws ends the reactor and every
+    /// connection on it (<see cref="Reactor.OnFault"/>), where a ring op's completion that throws is caught
+    /// (<see cref="IRingCompletion.Complete"/>).
+    /// </remarks>
     public ValueTask FlushAsync()
     {
         if (Volatile.Read(ref _closed) == 1)
@@ -203,7 +214,8 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
 
         WriteInFlight = target;
 
-        // A segmented response that spilled past the primary slab is gathered into one SENDMSG.
+        // A segmented response that spilled past the primary slab is gathered into SENDMSG: one, or one per
+        // UIO_MAXIOV iovecs past that (BuildIovec).
         _flushVectored = _inOverflow;
         if (_flushVectored)
         {

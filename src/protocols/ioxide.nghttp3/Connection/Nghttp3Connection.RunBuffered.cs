@@ -13,7 +13,8 @@ public sealed partial class Nghttp3Connection
 {
     /// <summary>Buffered, synchronous: dispatch at end-of-stream with the whole body pre-assembled
     /// into <see cref="Nghttp3Request.Body"/>; the handler computes and returns - it must not wait
-    /// for anything (blocking would stall the reactor). Owns the handler's connection ref.</summary>
+    /// for anything (blocking would stall the reactor). Return this task from the QuicHandle: the reactor
+    /// lets go of the connection when it ends.</summary>
     public Task RunAsync(Func<Nghttp3Request, Nghttp3Response> handler)
         => RunCoreAsync(() =>
         {
@@ -23,7 +24,8 @@ public sealed partial class Nghttp3Connection
 
     /// <summary>Buffered, asynchronous: same end-of-stream dispatch and pre-assembled
     /// <see cref="Nghttp3Request.Body"/>, but the handler may await (a database, a cache - any
-    /// ioxide-native awaitable resumes inline on the reactor). Owns the handler's connection ref.</summary>
+    /// ioxide-native awaitable resumes inline on the reactor). Return this task from the QuicHandle: the
+    /// reactor lets go of the connection when it ends.</summary>
     public Task RunAsync(Func<Nghttp3Request, ValueTask<Nghttp3Response>> handler)
         => RunCoreAsync(() =>
         {
@@ -34,8 +36,8 @@ public sealed partial class Nghttp3Connection
     /// <summary>Streamed request body: dispatch at END-OF-HEADERS, the body pulled through the
     /// handler's <see cref="Nghttp3BodyReader"/> while the request stream is flow-control paced - a
     /// slow consumer freezes the peer's window instead of buffering (memory bound = one window, not
-    /// the body size). The handler must resume on the reactor (every ioxide await does). Owns the
-    /// handler's connection ref.</summary>
+    /// the body size). The handler must resume on the reactor (every ioxide await does). Return this task
+    /// from the QuicHandle: the reactor lets go of the connection when it ends.</summary>
     public Task RunAsync(Func<Nghttp3Request, Nghttp3BodyReader, ValueTask<Nghttp3Response>> handler)
     {
         _streamBodies = true;

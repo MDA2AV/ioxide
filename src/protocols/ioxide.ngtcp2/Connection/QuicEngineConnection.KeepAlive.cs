@@ -4,7 +4,7 @@ namespace ioxide.ngtcp2;
 /// While a request has arrived whole and is unanswered - a peer-opened bidi stream with the peer's
 /// FIN and not ours - keep-alive PINGs keep the peer answering, so neither the transport's read
 /// timeout nor the peer's own idle timer reaps a connection whose handler is just slow. Once the
-/// handler has let go nothing will answer, so the pings stop and the read timeout applies.
+/// handler's task has ended nothing will answer, so the pings stop and the read timeout applies.
 /// </summary>
 public unsafe partial class QuicEngineConnection
 {

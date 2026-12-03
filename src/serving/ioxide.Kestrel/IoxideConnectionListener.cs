@@ -147,8 +147,8 @@ internal sealed class IoxideConnectionListener : IConnectionListener
             }
             catch
             {
-                // Handshake failed (bad client, peer closed mid-handshake): drop the connection.
-                conn.DecRef();
+                // Handshake failed (bad client, peer closed mid-handshake): drop the connection. The reactor
+                // releases it when this returns.
                 return;
             }
         }
@@ -157,19 +157,18 @@ internal sealed class IoxideConnectionListener : IConnectionListener
 
         if (!_accepted.Writer.TryWrite(ctx))
         {
-            // Listener is shutting down: nobody will dequeue this. Release it (see below).
+            // Listener is shutting down: nobody will dequeue this. Released when this returns, behind the
+            // MarkClosed and ShutdownWrite the dispose posts.
             await ctx.DisposeAsync().ConfigureAwait(false);
-            reactor.ScheduleOnReactor(static c => ((TcpConnection)c!).DecRef(), conn);
             return;
         }
 
         ctx.StartPumps();
 
-        // Park until Kestrel disposes the connection, then release the handler-side ref (-> recycle) through the
-        // reactor's queue, behind the MarkClosed the pipe posted on dispose: released straight from a pool thread,
-        // the connection could be recycled first and that MarkClosed would close its next tenant.
+        // Park until Kestrel disposes the connection. The reactor releases the handler-side ref (-> recycle) when
+        // this returns, through its queue when this ends on a pool thread: behind the MarkClosed the pipe posted on
+        // dispose, which would otherwise close the connection's next tenant.
         await ctx.Completion.ConfigureAwait(false);
-        reactor.ScheduleOnReactor(static c => ((TcpConnection)c!).DecRef(), conn);
     }
 
     public async ValueTask<ConnectionContext?> AcceptAsync(CancellationToken cancellationToken = default)

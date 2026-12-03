@@ -23,7 +23,6 @@ internal static class MoveStreamTests
             ("raw", Raw),
             ("memories", Memories),
             ("pipes", Pipes),
-            ("a stream", Streamed),
             ("on the thread pool", OnPool),
             ("reading and writing at once", Duplex),
         ];
@@ -140,24 +139,17 @@ internal static class MoveStreamTests
 
     private static async Task Raw(TcpConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            if (Copy(conn, snapshot))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                if (Copy(conn, snapshot))
-                {
-                    await conn.FlushAsync();
-                }
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
+                await conn.FlushAsync();
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 
@@ -178,27 +170,20 @@ internal static class MoveStreamTests
 
     private static async Task Memories(TcpConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            UnmanagedMemoryManager[] memories = conn.GetSnapshotMemories(snapshot);
+            foreach (UnmanagedMemoryManager memory in memories)
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                UnmanagedMemoryManager[] memories = conn.GetSnapshotMemories(snapshot);
-                foreach (UnmanagedMemoryManager memory in memories)
-                {
-                    conn.Write(memory.GetSpan());
-                }
-                conn.ReturnBuffers(memories);
-                await conn.FlushAsync();
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
+                conn.Write(memory.GetSpan());
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            conn.ReturnBuffers(memories);
+            await conn.FlushAsync();
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 
@@ -225,51 +210,24 @@ internal static class MoveStreamTests
         finally
         {
             pipe.Input.Complete();
-            conn.DecRef();
-        }
-    }
-
-    private static async Task Streamed(TcpConnection conn)
-    {
-        var stream = new TcpConnectionStream(conn);
-        try
-        {
-            var buffer = new byte[3_000];
-            int n;
-            while ((n = await stream.ReadAsync(buffer)) > 0)
-            {
-                await stream.WriteAsync(buffer.AsMemory(0, n));
-            }
-        }
-        finally
-        {
-            stream.Dispose();
-            conn.DecRef();
         }
     }
 
     // Off the reactor between its reads: what it gives back, writes and flushes, it does from the thread pool.
     private static async Task OnPool(TcpConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync().ConfigureAwait(false);
+            await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            if (Copy(conn, snapshot))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync().ConfigureAwait(false);
-                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-                if (Copy(conn, snapshot))
-                {
-                    await conn.FlushAsync().ConfigureAwait(false);
-                }
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
+                await conn.FlushAsync().ConfigureAwait(false);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 
@@ -316,7 +274,6 @@ internal static class MoveStreamTests
         {
             chunks.Writer.Complete();
             await writing;
-            conn.DecRef();
         }
     }
 }

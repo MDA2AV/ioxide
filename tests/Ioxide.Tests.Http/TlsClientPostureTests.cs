@@ -432,40 +432,33 @@ internal static class TlsClientPostureTests
     private static async Task ProxyHandler(TcpConnection connection)
     {
         Reactor reactor = connection.Reactor;
-        try
-        {
-            HttpClientPool upstream = reactor.GetService<HttpClientPool>()!;
+        HttpClientPool upstream = reactor.GetService<HttpClientPool>()!;
 
-            while (true)
+        while (true)
+        {
+            RecvSnapshot snapshot = await connection.ReadAsync();
+            if (snapshot.IsClosed)
             {
-                RecvSnapshot snapshot = await connection.ReadAsync();
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
-                string path = Wire.ReadPath(connection, snapshot);
-
-                string detail;
-                int status;
-                try
-                {
-                    using HttpClientResponse response = await upstream.GetAsync(path);
-                    status = response.Status;
-                    detail = Encoding.ASCII.GetString(response.Body.Span);
-                }
-                catch (Exception e)
-                {
-                    status = 599;
-                    detail = e.Message;
-                }
-
-                Wire.Write(connection, 200, $"{status}|{detail}");
-                await connection.FlushAsync();
+                return;
             }
-        }
-        finally
-        {
-            connection.DecRef();
+            string path = Wire.ReadPath(connection, snapshot);
+
+            string detail;
+            int status;
+            try
+            {
+                using HttpClientResponse response = await upstream.GetAsync(path);
+                status = response.Status;
+                detail = Encoding.ASCII.GetString(response.Body.Span);
+            }
+            catch (Exception e)
+            {
+                status = 599;
+                detail = e.Message;
+            }
+
+            Wire.Write(connection, 200, $"{status}|{detail}");
+            await connection.FlushAsync();
         }
     }
 
@@ -473,42 +466,35 @@ internal static class TlsClientPostureTests
     private static async Task DirectConnectHandler(Reactor reactor, TcpConnection connection, int originPort,
         TlsClientContext tls)
     {
-        try
+        RecvSnapshot snapshot = await connection.ReadAsync();
+        if (snapshot.IsClosed)
         {
-            RecvSnapshot snapshot = await connection.ReadAsync();
-            if (snapshot.IsClosed)
-            {
-                return;
-            }
-            Wire.ReadPath(connection, snapshot);
-
-            string detail;
-            RingSocket socket = RingSocket.CreateTcp(reactor);
-            int connected = await socket.ConnectAsync("127.0.0.1", (ushort)originPort);
-            if (connected < 0)
-            {
-                socket.Dispose();
-                detail = $"connect failed: errno {-connected}";
-            }
-            else
-            {
-                try
-                {
-                    using TlsClientStream stream = await tls.ConnectAsync(socket);   // owns the socket from here
-                    detail = "handshake completed";
-                }
-                catch (IOException e)
-                {
-                    detail = e.Message;
-                }
-            }
-
-            Wire.Write(connection, 200, detail);
-            await connection.FlushAsync();
+            return;
         }
-        finally
+        Wire.ReadPath(connection, snapshot);
+
+        string detail;
+        RingSocket socket = RingSocket.CreateTcp(reactor);
+        int connected = await socket.ConnectAsync("127.0.0.1", (ushort)originPort);
+        if (connected < 0)
         {
-            connection.DecRef();
+            socket.Dispose();
+            detail = $"connect failed: errno {-connected}";
         }
+        else
+        {
+            try
+            {
+                using TlsClientStream stream = await tls.ConnectAsync(socket);   // owns the socket from here
+                detail = "handshake completed";
+            }
+            catch (IOException e)
+            {
+                detail = e.Message;
+            }
+        }
+
+        Wire.Write(connection, 200, detail);
+        await connection.FlushAsync();
     }
 }

@@ -177,7 +177,6 @@ internal static class QuicReadTimeoutTests
             finally
             {
                 torndown.TrySetResult();
-                conn.DecRef();
             }
         };
 
@@ -214,7 +213,6 @@ internal static class QuicReadTimeoutTests
             }
             finally
             {
-                conn.DecRef();
                 gone.TrySetResult();
             }
         };

@@ -125,28 +125,14 @@ internal static class HandlerFaultHookTests
             int streamed = TestServer.Start(async conn =>
             {
                 Reactor reactor = conn.Reactor;
-                try
-                {
-                    await new Http2Connection(conn, new Http2Options { OnHandlerFault = where.Note<Http2Request>("ioxide.http2 streamed", reactor) })
-                        .RunAsync((_, _) => ThrowFromPool());
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                await new Http2Connection(conn, new Http2Options { OnHandlerFault = where.Note<Http2Request>("ioxide.http2 streamed", reactor) })
+                    .RunAsync((_, _) => ThrowFromPool());
             });
             int buffered = TestServer.Start(async conn =>
             {
                 Reactor reactor = conn.Reactor;
-                try
-                {
-                    await new Http2Connection(conn, new Http2Options { OnHandlerFault = where.Note<Http2Request>("ioxide.http2 buffered", reactor) })
-                        .RunAsync(_ => ThrowFromPool<Http2Response>());
-                }
-                finally
-                {
-                    conn.DecRef();
-                }
+                await new Http2Connection(conn, new Http2Options { OnHandlerFault = where.Note<Http2Request>("ioxide.http2 buffered", reactor) })
+                    .RunAsync(_ => ThrowFromPool<Http2Response>());
             });
 
             using (HttpClient client = H2Client())
@@ -282,38 +268,24 @@ internal static class HandlerFaultHookTests
     private static int StartHttp2Streamed(Http2Options options)
         => TestServer.Start(async conn =>
         {
-            try
+            await new Http2Connection(conn, options).RunAsync(async (request, writer) =>
             {
-                await new Http2Connection(conn, options).RunAsync(async (request, writer) =>
+                writer.WriteHeaders(new Http2Response { Status = 200 });
+                if (Fails(request, "/fail"))
                 {
-                    writer.WriteHeaders(new Http2Response { Status = 200 });
-                    if (Fails(request, "/fail"))
-                    {
-                        writer.Write("partial"u8);
-                        await writer.FlushAsync();
-                        throw new InvalidOperationException("the body failed");
-                    }
-                    writer.Write("ok"u8);
-                });
-            }
-            finally
-            {
-                conn.DecRef();
-            }
+                    writer.Write("partial"u8);
+                    await writer.FlushAsync();
+                    throw new InvalidOperationException("the body failed");
+                }
+                writer.Write("ok"u8);
+            });
         });
 
     // "/before" throws before there is a task, "/after" from a later pass; anything else is answered "ok".
     private static int StartHttp2Buffered(Http2Options options)
         => TestServer.Start(async conn =>
         {
-            try
-            {
-                await new Http2Connection(conn, options).RunAsync(request => Fails(request, "/before") ? throw Failure() : AfterAwait(request));
-            }
-            finally
-            {
-                conn.DecRef();
-            }
+            await new Http2Connection(conn, options).RunAsync(request => Fails(request, "/before") ? throw Failure() : AfterAwait(request));
 
             static async ValueTask<Http2Response> AfterAwait(Http2Request request)
             {

@@ -258,7 +258,6 @@ internal static class QuicTeardownWireTests
             finally
             {
                 torndown.TrySetResult();
-                conn.DecRef();
             }
         };
 }

@@ -146,7 +146,6 @@ for (int id = 0; id < threads.Length; id++)
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     };
 

@@ -108,7 +108,7 @@ public sealed unsafe partial class Reactor
         _quicConnSet.Add(connection);
 
         // Two owners, like an accepted connection: this transport, and the caller that opened it.
-        connection.InitRefs();
+        connection.InitRefs(accepted: false);
         QuicArmTimer(connection);
     }
 }

@@ -171,25 +171,18 @@ for (int i = 0; i < threads.Length; i++)
     // ---- plain HTTP/1.1 on tcp :8080 ---------------------------------------------------------
     reactor.TcpHandle = async conn =>
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                {
-                    if (item.HasBuffer) conn.ReturnBuffer(in item);
-                }
-
-                conn.Write(tcpResponse);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
+                if (item.HasBuffer) conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            conn.Write(tcpResponse);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 

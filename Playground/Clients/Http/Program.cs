@@ -62,7 +62,7 @@ var config = new ServerConfig
         ListenBacklog    = 1024,                 // accept queue per SO_REUSEPORT listener
         WriteSlabSize    = 16 * 1024,            // per-connection write buffer
         PoolMax          = 1024,                 // connection objects recycled per reactor
-        WriteOverflow    = WriteOverflowStrategy.Grow,   // Segmented = chained slabs, one SENDMSG
+        WriteOverflow    = WriteOverflowStrategy.Grow,   // Segmented = chained slabs, vectored SENDMSG
         ZeroCopySend     = false,                // SEND_ZC; only pays off on large responses
         RecvQueueEntries = 64,                   // per-connection SPSC queue, power of two
         ReadTimeoutMs    = 60_000,               // close a connection whose read waits this long on a silent peer; 0 = off
@@ -91,45 +91,38 @@ for (int id = 0; id < threads.Length; id++)
     {
         HttpClientPool http = conn.Reactor.GetService<HttpClientPool>();
 
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            // This sample forwards a fixed path, so the request bytes are drained rather than
+            // parsed - the Proxy/* samples show real target extraction.
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                // This sample forwards a fixed path, so the request bytes are drained rather than
-                // parsed - the Proxy/* samples show real target extraction.
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
-                {
-                    if (item.HasBuffer) conn.ReturnBuffer(in item);
-                }
-
-                try
-                {
-                    // The response owns its bytes - dispose it when done.
-                    using HttpClientResponse response = await http.GetAsync(upstreamPath);
-
-                    conn.Write(Encoding.ASCII.GetBytes(
-                        $"HTTP/1.1 {response.Status} OK\r\nContent-Length: {response.Body.Length}\r\n\r\n"));
-                    conn.Write(response.Body.Span);   // bytes straight through, no decode
-                }
-                catch (Exception e)
-                {
-                    // A dead origin surfaces here rather than hanging: the pool bounds the acquire.
-                    byte[] message = Encoding.ASCII.GetBytes($"upstream: {e.Message}");
-                    conn.Write(Encoding.ASCII.GetBytes(
-                        $"HTTP/1.1 502 Bad Gateway\r\nContent-Length: {message.Length}\r\n\r\n"));
-                    conn.Write(message);
-                }
-
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
+                if (item.HasBuffer) conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            try
+            {
+                // The response owns its bytes - dispose it when done.
+                using HttpClientResponse response = await http.GetAsync(upstreamPath);
+
+                conn.Write(Encoding.ASCII.GetBytes(
+                    $"HTTP/1.1 {response.Status} OK\r\nContent-Length: {response.Body.Length}\r\n\r\n"));
+                conn.Write(response.Body.Span);   // bytes straight through, no decode
+            }
+            catch (Exception e)
+            {
+                // A dead origin surfaces here rather than hanging: the pool bounds the acquire.
+                byte[] message = Encoding.ASCII.GetBytes($"upstream: {e.Message}");
+                conn.Write(Encoding.ASCII.GetBytes(
+                    $"HTTP/1.1 502 Bad Gateway\r\nContent-Length: {message.Length}\r\n\r\n"));
+                conn.Write(message);
+            }
+
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 

@@ -199,7 +199,6 @@ internal static class SessionLifetimeTests
         finally
         {
             tls?.Dispose();
-            conn.DecRef();
         }
     }
 
@@ -258,7 +257,6 @@ internal static class SessionLifetimeTests
         }
         catch (IOException)
         {
-            connection.DecRef();
             reuse.ProbeGone.Set();   // the harness's readiness probe never completes a handshake
             return;
         }
@@ -269,8 +267,7 @@ internal static class SessionLifetimeTests
             reuse.First = connection;
             reuse.FirstFd = connection.ClientFd;
             reuse.Parked = session;
-            connection.DecRef();
-            reuse.FirstReleased.Set();
+            reuse.FirstReleased.Set();   // released as this returns
             return;
         }
 
@@ -281,7 +278,6 @@ internal static class SessionLifetimeTests
         finally
         {
             session.Dispose();
-            connection.DecRef();
         }
     }
 

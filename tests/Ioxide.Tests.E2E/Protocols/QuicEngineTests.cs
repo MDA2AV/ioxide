@@ -403,49 +403,42 @@ internal static class QuicEngineTests
             Reactor reactor = conn.Reactor;
             var timer = new RingTimer(reactor);
             var pipe = new QuicConnectionDualPipe(conn);
-            try
+            ReadResult request;
+            do
             {
-                ReadResult request;
-                do
+                request = await pipe.Input.ReadAsync();
+                pipe.Input.AdvanceTo(request.Buffer.End);
+            }
+            while (!request.IsCompleted);
+            pipe.Input.Complete();
+
+            _ = WatchAsync(conn);
+
+            for (int i = 0; i < chunks; i++)
+            {
+                pipe.Output.GetSpan(chunkBytes)[..chunkBytes].Fill((byte)'x');
+                pipe.Output.Advance(chunkBytes);
+
+                ValueTask<FlushResult> flush = pipe.Output.FlushAsync();
+                bool waited = !flush.IsCompleted;
+                Interlocked.Increment(ref Flushes);
+                if (waited)
                 {
-                    request = await pipe.Input.ReadAsync();
-                    pipe.Input.AdvanceTo(request.Buffer.End);
-                }
-                while (!request.IsCompleted);
-                pipe.Input.Complete();
-
-                _ = WatchAsync(conn);
-
-                for (int i = 0; i < chunks; i++)
-                {
-                    pipe.Output.GetSpan(chunkBytes)[..chunkBytes].Fill((byte)'x');
-                    pipe.Output.Advance(chunkBytes);
-
-                    ValueTask<FlushResult> flush = pipe.Output.FlushAsync();
-                    bool waited = !flush.IsCompleted;
-                    Interlocked.Increment(ref Flushes);
-                    if (waited)
-                    {
-                        Interlocked.Increment(ref Waits);
-                    }
-
-                    if ((await flush).IsCompleted)
-                    {
-                        Told.TrySetResult((waited, Gone.Task.IsCompleted));
-                        break;
-                    }
-                    if (pauseMs > 0)
-                    {
-                        await timer.DelayAsync(pauseMs);
-                    }
+                    Interlocked.Increment(ref Waits);
                 }
 
-                pipe.Output.Complete();
+                if ((await flush).IsCompleted)
+                {
+                    Told.TrySetResult((waited, Gone.Task.IsCompleted));
+                    break;
+                }
+                if (pauseMs > 0)
+                {
+                    await timer.DelayAsync(pauseMs);
+                }
             }
-            finally
-            {
-                conn.DecRef();
-            }
+
+            pipe.Output.Complete();
         }
 
         // The pipe reader has finished with the connection's read surface, which still reports its end.
@@ -472,35 +465,28 @@ internal static class QuicEngineTests
     // Complete() half-closes with the server's own fin (which RequestEcho waits for).
     private static async Task PipeEchoHandler(QuicConnection conn)
     {
-        try
-        {
-            var pipe = new QuicConnectionDualPipe(conn);
+        var pipe = new QuicConnectionDualPipe(conn);
 
-            while (true)
+        while (true)
+        {
+            System.IO.Pipelines.ReadResult result = await pipe.Input.ReadAsync();
+
+            foreach (ReadOnlyMemory<byte> segment in result.Buffer)
             {
-                System.IO.Pipelines.ReadResult result = await pipe.Input.ReadAsync();
-
-                foreach (ReadOnlyMemory<byte> segment in result.Buffer)
-                {
-                    pipe.Output.Write(segment.Span);
-                }
-                await pipe.Output.FlushAsync();
-
-                pipe.Input.AdvanceTo(result.Buffer.End);
-
-                if (result.IsCompleted)
-                {
-                    break;
-                }
+                pipe.Output.Write(segment.Span);
             }
+            await pipe.Output.FlushAsync();
 
-            pipe.Output.Complete();
-            pipe.Input.Complete();
+            pipe.Input.AdvanceTo(result.Buffer.End);
+
+            if (result.IsCompleted)
+            {
+                break;
+            }
         }
-        finally
-        {
-            conn.DecRef();
-        }
+
+        pipe.Output.Complete();
+        pipe.Input.Complete();
     }
 
     // Server side, the delegate model: await stream events, echo each back on its own stream.
@@ -512,36 +498,29 @@ internal static class QuicEngineTests
     /// </summary>
     private static async Task EchoThenCloseHandler(QuicConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            QuicRecvSnapshot snap = await conn.ReadAsync();
+
+            bool answered = false;
+            while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
             {
-                QuicRecvSnapshot snap = await conn.ReadAsync();
-
-                bool answered = false;
-                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
-                {
-                    conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);
-                    conn.ReturnBuffer(in item);
-                    answered = true;
-                }
-
-                if (answered)
-                {
-                    conn.Close(0);   // same cycle as the SendStream above
-                    return;
-                }
-
-                if (snap.IsClosed)
-                {
-                    break;
-                }
-                conn.ResetRead();
+                conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);
+                conn.ReturnBuffer(in item);
+                answered = true;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            if (answered)
+            {
+                conn.Close(0);   // same cycle as the SendStream above
+                return;
+            }
+
+            if (snap.IsClosed)
+            {
+                break;
+            }
+            conn.ResetRead();
         }
     }
 
@@ -573,40 +552,32 @@ internal static class QuicEngineTests
             finally
             {
                 torndown.TrySetResult();
-                conn.DecRef();
             }
         };
 
     /// <summary>Answers each request with three writes in the same cycle: head, body, then a bare FIN.</summary>
     private static async Task ThreeWritesHandler(QuicConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            QuicRecvSnapshot snap = await conn.ReadAsync();
+
+            while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
             {
-                QuicRecvSnapshot snap = await conn.ReadAsync();
-
-                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+                if (item.Kind == QuicStreamEvent.Data && item.Fin)
                 {
-                    if (item.Kind == QuicStreamEvent.Data && item.Fin)
-                    {
-                        conn.SendStream(item.StreamId, "head"u8, fin: false);
-                        conn.SendStream(item.StreamId, "the body"u8, fin: false);
-                        conn.SendStream(item.StreamId, ReadOnlySpan<byte>.Empty, fin: true);
-                    }
-                    conn.ReturnBuffer(in item);
+                    conn.SendStream(item.StreamId, "head"u8, fin: false);
+                    conn.SendStream(item.StreamId, "the body"u8, fin: false);
+                    conn.SendStream(item.StreamId, ReadOnlySpan<byte>.Empty, fin: true);
                 }
-
-                if (snap.IsClosed)
-                {
-                    break;
-                }
-                conn.ResetRead();
+                conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            if (snap.IsClosed)
+            {
+                break;
+            }
+            conn.ResetRead();
         }
     }
 
@@ -616,64 +587,50 @@ internal static class QuicEngineTests
     /// </summary>
     private static async Task FinBehindFullWindowHandler(QuicConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            QuicRecvSnapshot snap = await conn.ReadAsync();
+
+            while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
             {
-                QuicRecvSnapshot snap = await conn.ReadAsync();
-
-                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+                if (item.Kind == QuicStreamEvent.Data && item.Fin && item.StreamId == 0)
                 {
-                    if (item.Kind == QuicStreamEvent.Data && item.Fin && item.StreamId == 0)
-                    {
-                        conn.SendStream(0, "A"u8, fin: false);
-                    }
-                    else if (item.Kind == QuicStreamEvent.Data && item.Fin && item.StreamId == 4)
-                    {
-                        conn.SendStream(4, new byte[1 << 20], fin: true);
-                        conn.ResetStream(4, 0);
-                        conn.SendStream(0, ReadOnlySpan<byte>.Empty, fin: true);
-                    }
-                    conn.ReturnBuffer(in item);
+                    conn.SendStream(0, "A"u8, fin: false);
                 }
-
-                if (snap.IsClosed)
+                else if (item.Kind == QuicStreamEvent.Data && item.Fin && item.StreamId == 4)
                 {
-                    break;
+                    conn.SendStream(4, new byte[1 << 20], fin: true);
+                    conn.ResetStream(4, 0);
+                    conn.SendStream(0, ReadOnlySpan<byte>.Empty, fin: true);
                 }
-                conn.ResetRead();
+                conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            if (snap.IsClosed)
+            {
+                break;
+            }
+            conn.ResetRead();
         }
     }
 
     private static async Task EchoHandler(QuicConnection conn)
     {
-        try
+        while (true)
         {
-            while (true)
+            QuicRecvSnapshot snap = await conn.ReadAsync();
+
+            while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
             {
-                QuicRecvSnapshot snap = await conn.ReadAsync();
-
-                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
-                {
-                    conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);
-                    conn.ReturnBuffer(in item);
-                }
-
-                if (snap.IsClosed)
-                {
-                    break;
-                }
-                conn.ResetRead();
+                conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);
+                conn.ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            if (snap.IsClosed)
+            {
+                break;
+            }
+            conn.ResetRead();
         }
     }
 }
@@ -707,37 +664,30 @@ internal sealed class RetentionProbe(QuicEngine engine) : QuicEngineConnection(e
 
     public async Task RunLateResend(int lateBytes)
     {
-        try
+        while (true)
         {
-            while (true)
+            QuicRecvSnapshot snap = await ReadAsync();
+            while (TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
             {
-                QuicRecvSnapshot snap = await ReadAsync();
-                while (TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+                if (item.Kind == QuicStreamEvent.Data && item.Fin)
                 {
-                    if (item.Kind == QuicStreamEvent.Data && item.Fin)
-                    {
-                        SendStream(item.StreamId, "ok"u8, fin: true);
+                    SendStream(item.StreamId, "ok"u8, fin: true);
 
-                        // Send onto a stream already reported closed: ngtcp2 has forgotten it, so
-                        // this is the STREAM_NOT_FOUND write whose bytes used to stay retained.
-                        if (lateBytes > 0 && _closed.TryDequeue(out long closed))
-                        {
-                            SendStream(closed, new byte[lateBytes], fin: false);
-                            LateSends++;
-                        }
+                    // Send onto a stream already reported closed: ngtcp2 has forgotten it, so
+                    // this is the STREAM_NOT_FOUND write whose bytes used to stay retained.
+                    if (lateBytes > 0 && _closed.TryDequeue(out long closed))
+                    {
+                        SendStream(closed, new byte[lateBytes], fin: false);
+                        LateSends++;
                     }
-                    ReturnBuffer(in item);
                 }
-                if (snap.IsClosed)
-                {
-                    break;
-                }
-                ResetRead();
+                ReturnBuffer(in item);
             }
-        }
-        finally
-        {
-            DecRef();
+            if (snap.IsClosed)
+            {
+                break;
+            }
+            ResetRead();
         }
     }
 }

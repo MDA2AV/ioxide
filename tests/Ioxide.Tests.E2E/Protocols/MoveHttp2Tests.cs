@@ -6,14 +6,13 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using ioxide;
 using ioxide.http2;
-using ioxide.nghttp2;
 using ioxide.timer;
 using ioxide.tls;
 
 namespace Ioxide.Tests;
 
 /// <summary>
-/// HTTP/2 over a connection that changes reactors, on both stacks: requests in progress, uploads and responses under way
+/// HTTP/2 over a connection that changes reactors: requests in progress, uploads and responses under way
 /// go on, and the connection's state is only ever touched on the reactor it is on.
 /// </summary>
 internal static class MoveHttp2Tests
@@ -25,7 +24,6 @@ internal static class MoveHttp2Tests
         foreach (Over over in Enum.GetValues<Over>())
         {
             Register(runner, new Managed(over));
-            Register(runner, new Native(over));
         }
     }
 
@@ -219,27 +217,20 @@ internal static class MoveHttp2Tests
 
     private static async Task Serve(TcpConnection conn, Over over, TlsService[] services, Serving serve)
     {
-        try
+        switch (over)
         {
-            switch (over)
-            {
-                case Over.Connection:
-                    await serve(conn, null);
-                    break;
-                case Over.Pipe:
-                    await serve(conn, new TcpConnectionDualPipe(conn));
-                    break;
-                case Over.Tls or Over.KtlsSend or Over.KtlsBoth:
-                    await using (var pipe = new TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
-                    {
-                        await serve(conn, pipe);
-                    }
-                    break;
-            }
-        }
-        finally
-        {
-            conn.DecRef();
+            case Over.Connection:
+                await serve(conn, null);
+                break;
+            case Over.Pipe:
+                await serve(conn, new TcpConnectionDualPipe(conn));
+                break;
+            case Over.Tls or Over.KtlsSend or Over.KtlsBoth:
+                await using (var pipe = new TlsConnectionDualPipe(conn, await services[Reactor.Current!.ShardIndex].AcceptAsync(conn)))
+                {
+                    await serve(conn, pipe);
+                }
+                break;
         }
     }
 
@@ -337,25 +328,6 @@ internal static class MoveHttp2Tests
             => (conn, pipe) => On(conn, pipe).RunAsync((_, writer) =>
             {
                 writer.WriteHeaders(new Http2Response { Status = 200 });
-                return WriteOnAndOn(stop, writer, writer.FlushAsync);
-            });
-    }
-
-    private sealed class Native(Over over) : Stack("nghttp2", over)
-    {
-        private static Nghttp2Connection On(TcpConnection conn, IDuplexPipe? pipe) => pipe is null ? new Nghttp2Connection(conn) : new Nghttp2Connection(pipe);
-
-        public override Serving Answer(Func<string, ValueTask<string>> answer)
-            => (conn, pipe) => On(conn, pipe).RunAsync(async request => Nghttp2Response.Text(await answer(Encoding.ASCII.GetString(request.Path.Span))));
-
-        public override Serving Echo(bool pool)
-            => (conn, pipe) => On(conn, pipe).RunAsync((_, body, writer) =>
-                EchoBody(pool, body.ReadAsync, () => writer.WriteHeaders(new Nghttp2Response { Status = 200 }), writer, writer.FlushAsync));
-
-        public override Serving Endless(Task stop)
-            => (conn, pipe) => On(conn, pipe).RunAsync((_, writer) =>
-            {
-                writer.WriteHeaders(new Nghttp2Response { Status = 200 });
                 return WriteOnAndOn(stop, writer, writer.FlushAsync);
             });
     }

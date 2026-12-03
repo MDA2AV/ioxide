@@ -4,7 +4,6 @@ using System.Net.Security;
 using System.Text;
 using ioxide;
 using ioxide.http2;
-using ioxide.nghttp2;
 using ioxide.timer;
 using ioxide.tls;
 
@@ -36,88 +35,71 @@ internal static class MoveWrappedTlsHttp2Tests
         ];
         foreach ((string mode, bool kernelTx, bool kernelRx, bool skip) in modes)
         {
-            foreach (bool native in new[] { false, true })
+            runner.Test($"move h2 (http2, over a pipe around a TLS one, {mode}): many requests while it is moved all the time are each answered", () =>
             {
-                runner.Test($"move h2 ({(native ? "nghttp2" : "http2")}, over a pipe around a TLS one, {mode}): many requests while it is moved all the time are each answered", () =>
+                static async ValueTask<string> Answer(string path)
                 {
-                    static async ValueTask<string> Answer(string path)
+                    if (path.Length % 2 == 0)
                     {
-                        if (path.Length % 2 == 0)
-                        {
-                            await new RingTimer(Reactor.Current!).DelayAsync(1);
-                        }
-                        else
-                        {
-                            await Task.Delay(1).ConfigureAwait(false);
-                        }
-                        return path;
+                        await new RingTimer(Reactor.Current!).DelayAsync(1);
                     }
-                    (string certificate, string key) = TestCert.Ensure();
-                    var services = new TlsService[4];
-                    using var fleet = new MoveFleet(4, async conn =>
+                    else
                     {
+                        await Task.Delay(1).ConfigureAwait(false);
+                    }
+                    return path;
+                }
+                (string certificate, string key) = TestCert.Ensure();
+                var services = new TlsService[4];
+                using var fleet = new MoveFleet(4, async conn =>
+                {
+                    ioxide.tls.TlsSession session;
+                    try
+                    {
+                        session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
+                    }
+                    catch (IOException)
+                    {
+                        return;
+                    }
+                    await using var tls = new TlsConnectionDualPipe(conn, session);
+                    var pipe = new Around(tls);
+                    await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
+                }, null, (i, reactor) => services[i] = TlsService.Start(reactor, new TlsOptions
+                {
+                    CertificatePath = certificate, KeyPath = key, Alpn = ["h2"], KernelTx = kernelTx, KernelRx = kernelRx,
+                }));
+                using HttpClient client = new(new SocketsHttpHandler { SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true } })
+                {
+                    DefaultRequestVersion = HttpVersion.Version20,
+                    DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                    Timeout = TimeSpan.FromSeconds(8),
+                };
+                using var shuffle = new Moves.Shuffle(fleet.Reactors);
+                int done = 0, failed = 0;
+                string first = "";
+                Task[] callers = Enumerable.Range(0, 16).Select(i => Task.Run(async () =>
+                {
+                    for (int n = 0; n < 120; n++)
+                    {
+                        string path = $"/{i}/{n}";
                         try
                         {
-                            ioxide.tls.TlsSession session;
-                            try
-                            {
-                                session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
-                            }
-                            catch (IOException)
-                            {
-                                return;
-                            }
-                            await using var tls = new TlsConnectionDualPipe(conn, session);
-                            var pipe = new Around(tls);
-                            if (native)
-                            {
-                                await new Nghttp2Connection(pipe).RunAsync(async r => Nghttp2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
-                            }
-                            else
-                            {
-                                await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
-                            }
+                            Assert.Equal(path, await client.GetStringAsync($"https://127.0.0.1:{fleet.Port}{path}"));
+                            Interlocked.Increment(ref done);
                         }
-                        finally
+                        catch (Exception e)
                         {
-                            conn.DecRef();
+                            if (Interlocked.Increment(ref failed) == 1) first = e.GetType().Name + ": " + e.Message;
+                            return;
                         }
-                    }, null, (i, reactor) => services[i] = TlsService.Start(reactor, new TlsOptions
-                    {
-                        CertificatePath = certificate, KeyPath = key, Alpn = ["h2"], KernelTx = kernelTx, KernelRx = kernelRx,
-                    }));
-                    using HttpClient client = new(new SocketsHttpHandler { SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true } })
-                    {
-                        DefaultRequestVersion = HttpVersion.Version20,
-                        DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-                        Timeout = TimeSpan.FromSeconds(8),
-                    };
-                    using var shuffle = new Moves.Shuffle(fleet.Reactors);
-                    int done = 0, failed = 0;
-                    string first = "";
-                    Task[] callers = Enumerable.Range(0, 16).Select(i => Task.Run(async () =>
-                    {
-                        for (int n = 0; n < 120; n++)
-                        {
-                            string path = $"/{i}/{n}";
-                            try
-                            {
-                                Assert.Equal(path, await client.GetStringAsync($"https://127.0.0.1:{fleet.Port}{path}"));
-                                Interlocked.Increment(ref done);
-                            }
-                            catch (Exception e)
-                            {
-                                if (Interlocked.Increment(ref failed) == 1) first = e.GetType().Name + ": " + e.Message;
-                                return;
-                            }
-                        }
-                    })).ToArray();
-                    Task.WaitAll(callers, 60_000);
-                    Console.WriteLine($"   {done} answered, {failed} of 16 callers gave up ({first}), {shuffle.Made} moves");
-                    Assert.True(failed == 0, $"{failed} callers never got an answer");
-                    Assert.True(shuffle.Made > 10, $"only {shuffle.Made} moves were made");
-                }, skip);
-            }
+                    }
+                })).ToArray();
+                Task.WaitAll(callers, 60_000);
+                Console.WriteLine($"   {done} answered, {failed} of 16 callers gave up ({first}), {shuffle.Made} moves");
+                Assert.True(failed == 0, $"{failed} callers never got an answer");
+                Assert.True(shuffle.Made > 10, $"only {shuffle.Made} moves were made");
+            }, skip);
         }
     }
 }

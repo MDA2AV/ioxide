@@ -288,74 +288,67 @@ internal static class HttpClientTests
     private static async Task ProxyHandler(TcpConnection connection)
     {
         Reactor reactor = connection.Reactor;
-        try
-        {
-            HttpClientPool upstream = reactor.GetService<HttpClientPool>()!;
+        HttpClientPool upstream = reactor.GetService<HttpClientPool>()!;
 
-            while (true)
+        while (true)
+        {
+            RecvSnapshot snapshot = await connection.ReadAsync();
+            string path = Wire.ReadPath(connection, snapshot);
+
+            if (path == "/poolstats")
             {
-                RecvSnapshot snapshot = await connection.ReadAsync();
-                string path = Wire.ReadPath(connection, snapshot);
-
-                if (path == "/poolstats")
-                {
-                    Wire.Write(connection, 200, $"live={upstream.ConnectionCount}");
-                }
-                else if (path == "/frompool")
-                {
-                    Wire.Write(connection, 200, await CallFromPool(upstream));
-                }
-                else if (path == "/dispose")
-                {
-                    upstream.Dispose();
-                    Wire.Write(connection, 200, $"live={upstream.ConnectionCount}");
-                }
-                else
-                {
-                    string detail;
-                    int upstreamStatus;
-                    try
-                    {
-                        using HttpClientResponse response = path switch
-                        {
-                            "/post" => await upstream.PostAsync("/post"u8.ToArray(), "hello world"u8.ToArray()),
-                            // Forwarded as a real HEAD so the response's Content-Length has a
-                            // request method to be interpreted against.
-                            "/head" => await upstream.SendAsync(
-                                new HttpClientRequest(HttpMethods.Head, "/head")),
-                            _ => await upstream.GetAsync(path),
-                        };
-
-                        upstreamStatus = response.Status;
-                        detail = path switch
-                        {
-                            "/big" or "/huge" => response.Body.Length.ToString(),
-                            "/headers" => response.TryGetHeader("x-demo"u8, out ReadOnlyMemory<byte> demo)
-                                ? $"x-demo={Encoding.ASCII.GetString(demo.Span)}"
-                                : "x-demo=MISSING",
-                            _ => Encoding.ASCII.GetString(response.Body.Span),
-                        };
-                    }
-                    catch (Exception e)
-                    {
-                        upstreamStatus = 599;
-                        detail = e.Message;
-                    }
-
-                    Wire.Write(connection, 200, $"{upstreamStatus}|{detail}");
-                }
-
-                await connection.FlushAsync();
-
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
+                Wire.Write(connection, 200, $"live={upstream.ConnectionCount}");
             }
-        }
-        finally
-        {
-            connection.DecRef();
+            else if (path == "/frompool")
+            {
+                Wire.Write(connection, 200, await CallFromPool(upstream));
+            }
+            else if (path == "/dispose")
+            {
+                upstream.Dispose();
+                Wire.Write(connection, 200, $"live={upstream.ConnectionCount}");
+            }
+            else
+            {
+                string detail;
+                int upstreamStatus;
+                try
+                {
+                    using HttpClientResponse response = path switch
+                    {
+                        "/post" => await upstream.PostAsync("/post"u8.ToArray(), "hello world"u8.ToArray()),
+                        // Forwarded as a real HEAD so the response's Content-Length has a
+                        // request method to be interpreted against.
+                        "/head" => await upstream.SendAsync(
+                            new HttpClientRequest(HttpMethods.Head, "/head")),
+                        _ => await upstream.GetAsync(path),
+                    };
+
+                    upstreamStatus = response.Status;
+                    detail = path switch
+                    {
+                        "/big" or "/huge" => response.Body.Length.ToString(),
+                        "/headers" => response.TryGetHeader("x-demo"u8, out ReadOnlyMemory<byte> demo)
+                            ? $"x-demo={Encoding.ASCII.GetString(demo.Span)}"
+                            : "x-demo=MISSING",
+                        _ => Encoding.ASCII.GetString(response.Body.Span),
+                    };
+                }
+                catch (Exception e)
+                {
+                    upstreamStatus = 599;
+                    detail = e.Message;
+                }
+
+                Wire.Write(connection, 200, $"{upstreamStatus}|{detail}");
+            }
+
+            await connection.FlushAsync();
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 
@@ -406,110 +399,103 @@ internal static class HttpClientTests
     // The origin: raw byte responses, so the client meets shapes a normal handler wouldn't emit.
     private static async Task OriginHandler(TcpConnection connection)
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await connection.ReadAsync();
+            string path = Wire.ReadPath(connection, snapshot);
+
+            switch (path)
             {
-                RecvSnapshot snapshot = await connection.ReadAsync();
-                string path = Wire.ReadPath(connection, snapshot);
+                case "/chunked":
+                    connection.Write(Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                        + "9\r\nchunk-one\r\n"
+                        + "A\r\n chunk-two\r\n"
+                        + "C\r\n chunk-three\r\n"
+                        + "0\r\n\r\n"));
+                    break;
 
-                switch (path)
-                {
-                    case "/chunked":
-                        connection.Write(Encoding.ASCII.GetBytes(
-                            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
-                            + "9\r\nchunk-one\r\n"
-                            + "A\r\n chunk-two\r\n"
-                            + "C\r\n chunk-three\r\n"
-                            + "0\r\n\r\n"));
-                        break;
+                case "/nocontent":
+                    connection.Write("HTTP/1.1 204 No Content\r\n\r\n"u8);
+                    break;
 
-                    case "/nocontent":
-                        connection.Write("HTTP/1.1 204 No Content\r\n\r\n"u8);
-                        break;
+                // ---- Responses a hardened client has to refuse ----
 
-                    // ---- Responses a hardened client has to refuse ----
+                // Both framings at once: whoever reads this next disagrees with us about where
+                // it ends, and the remainder becomes the head of the following response.
+                case "/smuggle":
+                    connection.Write(Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 6\r\n\r\n"
+                        + "0\r\n\r\nSTOLEN"));
+                    break;
 
-                    // Both framings at once: whoever reads this next disagrees with us about where
-                    // it ends, and the remainder becomes the head of the following response.
-                    case "/smuggle":
-                        connection.Write(Encoding.ASCII.GetBytes(
-                            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 6\r\n\r\n"
-                            + "0\r\n\r\nSTOLEN"));
-                        break;
+                // Two Content-Lengths that disagree - same desync, spelled differently.
+                case "/twolengths":
+                    connection.Write(Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 11\r\n\r\nabcdefghijk"));
+                    break;
 
-                    // Two Content-Lengths that disagree - same desync, spelled differently.
-                    case "/twolengths":
-                        connection.Write(Encoding.ASCII.GetBytes(
-                            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 11\r\n\r\nabcdefghijk"));
-                        break;
+                // obs-fold: a continuation line, deprecated by RFC 9112 §5.2 precisely because
+                // intermediaries disagree about how to unfold it.
+                case "/obsfold":
+                    connection.Write(Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Split: one\r\n  two\r\n\r\nhi"));
+                    break;
 
-                    // obs-fold: a continuation line, deprecated by RFC 9112 §5.2 precisely because
-                    // intermediaries disagree about how to unfold it.
-                    case "/obsfold":
-                        connection.Write(Encoding.ASCII.GetBytes(
-                            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Split: one\r\n  two\r\n\r\nhi"));
-                        break;
+                // A bare LF INSIDE a header line, in a block that is otherwise properly
+                // terminated. Whether this splits one header or two is exactly what
+                // implementations disagree about, which is the vector. (A block with no CRLFCRLF
+                // at all is a different thing - incomplete rather than invalid - so the client
+                // waits for more bytes there, as it should.)
+                case "/barelf":
+                    connection.Write(Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 200 OK\r\nX-Bad: one\ntwo\r\nContent-Length: 2\r\n\r\nhi"));
+                    break;
 
-                    // A bare LF INSIDE a header line, in a block that is otherwise properly
-                    // terminated. Whether this splits one header or two is exactly what
-                    // implementations disagree about, which is the vector. (A block with no CRLFCRLF
-                    // at all is a different thing - incomplete rather than invalid - so the client
-                    // waits for more bytes there, as it should.)
-                    case "/barelf":
-                        connection.Write(Encoding.ASCII.GetBytes(
-                            "HTTP/1.1 200 OK\r\nX-Bad: one\ntwo\r\nContent-Length: 2\r\n\r\nhi"));
-                        break;
+                // A HEAD response: Content-Length describes the body a GET would have
+                // returned, and there is no body. A client that frames on it reads the NEXT
+                // response as this one's content.
+                case "/head":
+                    connection.Write("HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n"u8);
+                    break;
 
-                    // A HEAD response: Content-Length describes the body a GET would have
-                    // returned, and there is no body. A client that frames on it reads the NEXT
-                    // response as this one's content.
-                    case "/head":
-                        connection.Write("HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n"u8);
-                        break;
+                case "/closeme":
+                    WriteFixed(connection, "closing now", extraHeaders: "Connection: close\r\n");
+                    break;
 
-                    case "/closeme":
-                        WriteFixed(connection, "closing now", extraHeaders: "Connection: close\r\n");
-                        break;
+                case "/big":
+                    connection.Write(Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 200 OK\r\nContent-Length: {100_000}\r\n\r\n" + new string('x', 100_000)));
+                    break;
 
-                    case "/big":
-                        connection.Write(Encoding.ASCII.GetBytes(
-                            $"HTTP/1.1 200 OK\r\nContent-Length: {100_000}\r\n\r\n" + new string('x', 100_000)));
-                        break;
+                // Past the 8 MiB that used to be the shared response arena's default ceiling,
+                // so a client raising MaxResponseBytes above it has something to prove itself
+                // against.
+                case "/huge":
+                    connection.Write(Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 200 OK\r\nContent-Length: {HugeBodyBytes}\r\n\r\n"
+                        + new string('h', HugeBodyBytes)));
+                    break;
 
-                    // Past the 8 MiB that used to be the shared response arena's default ceiling,
-                    // so a client raising MaxResponseBytes above it has something to prove itself
-                    // against.
-                    case "/huge":
-                        connection.Write(Encoding.ASCII.GetBytes(
-                            $"HTTP/1.1 200 OK\r\nContent-Length: {HugeBodyBytes}\r\n\r\n"
-                            + new string('h', HugeBodyBytes)));
-                        break;
+                case "/post":
+                    WriteFixed(connection, "got 11 bytes");
+                    break;
 
-                    case "/post":
-                        WriteFixed(connection, "got 11 bytes");
-                        break;
+                case "/headers":
+                    WriteFixed(connection, "ok", extraHeaders: "X-Demo: Value-Kept\r\n");
+                    break;
 
-                    case "/headers":
-                        WriteFixed(connection, "ok", extraHeaders: "X-Demo: Value-Kept\r\n");
-                        break;
-
-                    default:
-                        WriteFixed(connection, "hello from origin");
-                        break;
-                }
-
-                await connection.FlushAsync();
-
-                if (snapshot.IsClosed)
-                {
-                    return;
-                }
+                default:
+                    WriteFixed(connection, "hello from origin");
+                    break;
             }
-        }
-        finally
-        {
-            connection.DecRef();
+
+            await connection.FlushAsync();
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
         }
     }
 }

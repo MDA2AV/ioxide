@@ -102,7 +102,6 @@ for (int i = 0; i < threads.Length; i++)
         finally
         {
             reader.Complete();
-            conn.DecRef();
         }
     };
 

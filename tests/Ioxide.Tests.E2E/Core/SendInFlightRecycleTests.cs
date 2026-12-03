@@ -173,10 +173,6 @@ internal static class SendInFlightRecycleTests
                 {
                     // The peer goes away mid-send by design; the fd accounting is what is on trial.
                 }
-                finally
-                {
-                    conn.DecRef();
-                }
             }, Config(tcp)).Port;
 
             Round(port);                 // warm up: pool, slab and JIT settle before the baseline
@@ -203,37 +199,30 @@ internal static class SendInFlightRecycleTests
         {
             byte[]? cached = null;
 
-            try
+            while (true)
             {
-                while (true)
+                RecvSnapshot snapshot = await conn.ReadAsync();
+
+                int requests = 0;
+                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                 {
-                    RecvSnapshot snapshot = await conn.ReadAsync();
-
-                    int requests = 0;
-                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                    if (item.HasBuffer)
                     {
-                        if (item.HasBuffer)
-                        {
-                            requests += Count(item.AsSpan(), (byte)'\n');
-                            conn.ReturnBuffer(in item);
-                        }
-                    }
-
-                    for (int i = 0; i < requests; i++)
-                    {
-                        conn.Write(next(ref cached));
-                        await conn.FlushAsync();
-                    }
-
-                    if (snapshot.IsClosed)
-                    {
-                        return;
+                        requests += Count(item.AsSpan(), (byte)'\n');
+                        conn.ReturnBuffer(in item);
                     }
                 }
-            }
-            finally
-            {
-                conn.DecRef();
+
+                for (int i = 0; i < requests; i++)
+                {
+                    conn.Write(next(ref cached));
+                    await conn.FlushAsync();
+                }
+
+                if (snapshot.IsClosed)
+                {
+                    return;
+                }
             }
         }, Config(tcp)).Port;
 
@@ -301,7 +290,7 @@ internal static class SendInFlightRecycleTests
         Thread.Sleep(100);
         Drain(client, ParkingBytes);
 
-        // Past the handler's delay, so its DecRef and the recycle have run before the count.
+        // Past the handler's delay, so its end, its release and the recycle have run before the count.
         Thread.Sleep(HandlerParkMs);
     }
 

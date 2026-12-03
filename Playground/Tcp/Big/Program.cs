@@ -33,7 +33,8 @@ bool zeroCopy = false;
 int slabSize = 256 * 1024;
 
 // What overflow does: Grow reallocates the slab in place, Segmented chains extra segments and
-// sends them as one SENDMSG. Same bytes on the wire either way - checksum both and see.
+// sends them by vectored SENDMSG, up to 1,024 a call. Same bytes on the wire either way -
+// checksum both and see.
 WriteOverflowStrategy overflow = WriteOverflowStrategy.Grow;
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -80,31 +81,24 @@ for (int i = 0; i < threads.Length; i++)
 
     reactor.TcpHandle = async conn =>
     {
-        try
+        while (true)
         {
-            while (true)
+            RecvSnapshot snapshot = await conn.ReadAsync();
+
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-
-                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                if (item.HasBuffer)
                 {
-                    if (item.HasBuffer)
-                    {
-                        conn.ReturnBuffer(in item);
-                    }
+                    conn.ReturnBuffer(in item);
                 }
-
-                // With ZC on, this await is the buffer-release notification, not just the
-                // submit - which is exactly why the next Write may safely reuse the slab.
-                conn.Write(response);
-                await conn.FlushAsync();
-
-                if (snapshot.IsClosed) return;
             }
-        }
-        finally
-        {
-            conn.DecRef();
+
+            // With ZC on, this await is the buffer-release notification, not just the
+            // submit - which is exactly why the next Write may safely reuse the slab.
+            conn.Write(response);
+            await conn.FlushAsync();
+
+            if (snapshot.IsClosed) return;
         }
     };
 

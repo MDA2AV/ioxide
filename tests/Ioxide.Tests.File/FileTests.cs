@@ -66,7 +66,7 @@ internal static class FileTests
             // A reactor has one pool of a type: one reactor whose reader is idle, and one whose reader is held, with a
             // renter waiting.
             (_, Reactor quiet, Thread quietThread) = TestServer.StartConfigured(
-                static conn => { conn.DecRef(); return Task.CompletedTask; },
+                static conn => Task.CompletedTask,
                 new ServerConfig { Tcp = new TcpOptions() },
                 r =>
                 {
@@ -75,7 +75,7 @@ internal static class FileTests
                     RingPool<AssetReader>.Return(idle);
                 });
             (_, Reactor busy, Thread busyThread) = TestServer.StartConfigured(
-                static conn => { conn.DecRef(); return Task.CompletedTask; },
+                static conn => Task.CompletedTask,
                 new ServerConfig { Tcp = new TcpOptions() },
                 r =>
                 {
@@ -98,7 +98,7 @@ internal static class FileTests
         {
             RingPool<AssetReader> pool = null!;
             (_, Reactor reactor, Thread _) = TestServer.StartConfigured(
-                static conn => { conn.DecRef(); return Task.CompletedTask; },
+                static conn => Task.CompletedTask,
                 new ServerConfig { Tcp = new TcpOptions() },
                 r => pool = AssetReader.CreatePool(r, readers: 1, bufferBytes: 4096));
 
@@ -118,7 +118,7 @@ internal static class FileTests
             string path = Path.Combine(dir, "hello.txt");
             string controlPath = Path.Combine(dir, "big.txt");
             RingFile? file = null;
-            TestServer.Start(static conn => { conn.DecRef(); return Task.CompletedTask; }, r => file = RingFile.Open(r, path));
+            TestServer.Start(static conn => Task.CompletedTask, r => file = RingFile.Open(r, path));
 
             // The control: a file opened without close-on-exec is inherited, so a leak would be seen.
             int plain = open(controlPath, 0 /* O_RDONLY */, 0);

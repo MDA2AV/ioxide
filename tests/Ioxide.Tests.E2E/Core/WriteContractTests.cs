@@ -143,7 +143,6 @@ internal static class WriteContractTests
                 finally
                 {
                     writer.Complete();
-                    conn.DecRef();
                 }
             }, Config(WriteOverflowStrategy.Grow)).Port;
 
@@ -386,10 +385,6 @@ internal static class WriteContractTests
                 {
                     outcome.TrySetResult($"threw {e.GetType().Name}: {e.Message}");
                 }
-                finally
-                {
-                    conn.DecRef();
-                }
             }, Config(WriteOverflowStrategy.Grow)).Port;
 
             using (var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveTimeout = 10_000 })
@@ -614,7 +609,6 @@ internal static class WriteContractTests
             finally
             {
                 writer.Complete();
-                conn.DecRef();
                 if (peerSent)
                 {
                     recorded.TrySetResult(notes);

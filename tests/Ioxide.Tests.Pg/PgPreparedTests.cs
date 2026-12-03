@@ -40,47 +40,40 @@ internal static class PgPreparedTests
 
     private static async Task Handle(Reactor r, TcpConnection conn, PgOptions options, string sql, string[] values)
     {
+        RecvSnapshot snapshot = await conn.ReadAsync();
+        if (Wire.ReadPath(conn, snapshot) != "/run")
+        {
+            return;   // the harness's listen probe
+        }
+
+        string body;
+        PgConnection pg = await PgConnection.ConnectAsync(r, options);
         try
         {
-            RecvSnapshot snapshot = await conn.ReadAsync();
-            if (Wire.ReadPath(conn, snapshot) != "/run")
+            var outcomes = new List<string>();
+            foreach (string value in values)
             {
-                return;   // the harness's listen probe
-            }
-
-            string body;
-            PgConnection pg = await PgConnection.ConnectAsync(r, options);
-            try
-            {
-                var outcomes = new List<string>();
-                foreach (string value in values)
+                try
                 {
-                    try
-                    {
-                        outcomes.Add((await pg.QueryAsync(sql, [PgParam.Text(value)])).Value ?? "null");
-                    }
-                    catch (PgException e)
-                    {
-                        outcomes.Add(e.SqlState ?? e.Message);
-                    }
+                    outcomes.Add((await pg.QueryAsync(sql, [PgParam.Text(value)])).Value ?? "null");
                 }
-
-                PgResult held = await pg.QueryAsync(
-                    $"SELECT count(*) FROM pg_prepared_statements WHERE statement = '{sql}'");
-                body = $"{string.Join(',', outcomes)};statements={held.Value}";
-            }
-            finally
-            {
-                pg.Dispose();
+                catch (PgException e)
+                {
+                    outcomes.Add(e.SqlState ?? e.Message);
+                }
             }
 
-            Wire.Write(conn, 200, body);
-            await conn.FlushAsync();
+            PgResult held = await pg.QueryAsync(
+                $"SELECT count(*) FROM pg_prepared_statements WHERE statement = '{sql}'");
+            body = $"{string.Join(',', outcomes)};statements={held.Value}";
         }
         finally
         {
-            conn.DecRef();
+            pg.Dispose();
         }
+
+        Wire.Write(conn, 200, body);
+        await conn.FlushAsync();
     }
 
     private static PgOptions Options((string Host, int Port) pg) => new()
