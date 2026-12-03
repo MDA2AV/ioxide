@@ -10,7 +10,12 @@ public enum WriteOverflowStrategy
     /// <summary>Grow the single contiguous slab (realloc + copy); the flush stays one SEND.</summary>
     Grow,
 
-    /// <summary>Chain the connection's own segments and flush them with one vectored SENDMSG (no realloc copies).</summary>
+    /// <summary>
+    /// Chain the connection's own segments and flush them with vectored SENDMSG (no realloc copies): one, or one per
+    /// 1,024 iovecs, the most the kernel takes in one, for a response spilled into more segments than that. One flush
+    /// sends int.MaxValue bytes at most: a write that would stage more before it is refused whole, with an
+    /// <see cref="OutOfMemoryException"/>, as <see cref="WriteOverflowStrategy.Grow"/> refuses one past its cap.
+    /// </summary>
     Segmented,
 }
 
@@ -48,7 +53,7 @@ public sealed record TcpOptions
     public int PoolMax       { get; init; } = 1024;
 
     // How a response larger than WriteSlabSize is buffered: grow the slab (default) or chain the
-    // connection's own segments, flushed with one vectored SENDMSG.
+    // connection's own segments, flushed with vectored SENDMSG.
     public WriteOverflowStrategy WriteOverflow { get; init; } = WriteOverflowStrategy.Grow;
 
     // Inject IORING_OP_SEND_ZC (zero-copy send) for the response path instead of IORING_OP_SEND.
@@ -107,11 +112,12 @@ public sealed record TcpOptions
     /// </summary>
     /// <remarks>
     /// This is the deadline for the WHOLE flush, not for progress within it, because MSG_WAITALL
-    /// (the default - see <see cref="SendWaitAll"/>) coalesces a flush into a single completion:
-    /// there is no per-chunk signal to measure progress against. With it off the clock still starts
-    /// once per flush, not at each short send. So set it against the slowest legitimate full
-    /// response, not against a stall - a large body over a slow link is the false positive to watch
-    /// for.
+    /// (the default - see <see cref="SendWaitAll"/>) coalesces a flush into a single completion, or a
+    /// <see cref="WriteOverflowStrategy.Segmented"/> one spilled past 1,024 iovecs into one per 1,024:
+    /// there is no per-chunk signal to measure progress against. The clock starts once per flush, not
+    /// at each of those completions, nor at each short send with MSG_WAITALL off. So set it against the
+    /// slowest legitimate full response, not against a stall - a large body over a slow link is the
+    /// false positive to watch for.
     ///
     /// It is deliberately not folded into <see cref="ReadTimeoutMs"/>: a peer that keeps SENDING
     /// while it has stopped READING restarts the read clock on every inbound completion, so it
