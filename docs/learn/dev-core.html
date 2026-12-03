@@ -203,7 +203,13 @@ int    low  = (int)(uint)cqe.user_data;   // recv and send: the connection's slo
       start the handler via <code>RunHandlerAsync</code>. Incremental mode also registers the
       per-connection buffer ring here.</li>
       <li><b>client</b> - free the op slot <em>before</em> invoking the completion, so the inline
-      continuation can submit its next op into the same slot without aliasing.</li>
+      continuation can submit its next op into the same slot without aliasing. The call goes through
+      <code>CompleteClientOp</code>, which catches a throw (the completion's, or a continuation's it
+      resumes inline), writes it to stderr and lets the batch go on; the stop's drain and the thread
+      pool, which complete with <code>-ECANCELED</code> the ops a stop handed over or never took, call
+      it too. <b>recv</b> and <b>send</b> resume a connection's waiters with no such guard, so a
+      continuation hung by hand on <code>ReadAsync</code> or <code>FlushAsync</code> that throws ends
+      the reactor.</li>
       <li><b>wake</b> - drain the eventfd counter (the queues drain at the top of the next iteration);
       re-arm the multishot poll if needed.</li>
       <li><b>timer</b> - run the registered tickers, then re-arm. See below.</li>

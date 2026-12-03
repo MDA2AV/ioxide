@@ -66,6 +66,16 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     internal static IOException RecvOverflowError()
         => new("The connection's receive queue overflowed (TcpOptions.RecvQueueEntries): data was dropped and the connection closed.");
 
+    /// <summary>
+    /// Waits for what the peer sends: completes with a snapshot of the receive queue once it holds something or the
+    /// connection has closed, at once if it already does.
+    /// </summary>
+    /// <remarks>
+    /// Await it. What waits on it is resumed inline by the receive's completion, inside the reactor's dispatch: an async
+    /// method's throw stays in its task, but a continuation hung on it by hand that throws ends the reactor and every
+    /// connection on it (<see cref="Reactor.OnFault"/>), where a ring op's completion that throws is caught
+    /// (<see cref="IRingCompletion.Complete"/>).
+    /// </remarks>
     public ValueTask<RecvSnapshot> ReadAsync()
     {
         // Generation is the IVTS token: a Clear() during pool recycle invalidates this awaiter.

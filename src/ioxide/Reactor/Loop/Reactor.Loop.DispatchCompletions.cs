@@ -124,7 +124,10 @@ public sealed unsafe partial class Reactor
         _opFree[_opFreeTop++] = slot;
 
         // The slot is free before Complete - the inline continuation may submit its next op.
-        target?.Complete(result);
+        if (target != null)
+        {
+            CompleteClientOp(target, result);
+        }
     }
 
 #endregion

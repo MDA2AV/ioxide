@@ -56,6 +56,7 @@ internal static class Program
         StopParkedTests.Register(runner);
         StopDrainTests.Register(runner);
         ReactorStartTests.Register(runner);
+        ReactorLoopTests.Register(runner);
         UdpTests.Register(runner);
         QuicTests.Register(runner);
         QuicEngineTests.Register(runner);
