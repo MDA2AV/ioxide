@@ -99,6 +99,7 @@ internal static class Program
         MoveHttp2GivenHostTests.Register(runner);
         Http2StreamedFaultTests.Register(runner);
         Http2BufferedFaultTests.Register(runner);
+        Http2PeerGoAwayWireTests.Register(runner);
         StreamedPeerGoneTests.Register(runner);
         EarlyAnswerTests.Register(runner);
         Http3EarlyAnswerTests.Register(runner);

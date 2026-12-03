@@ -107,6 +107,9 @@ public sealed partial class Http2Connection : IDisposable
     private bool _disposed;
     private bool _failed;
 
+    // The client has sent GOAWAY(NO_ERROR): it waits for the streams it has open, and the connection closes once they are done.
+    private bool _peerGoingAway;
+
     // The peer's flow-control windows, as WE must respect them when sending. 65535 until its
     // SETTINGS say otherwise, which is the RFC's default rather than a guess.
     private int _peerConnectionWindow = 65535;
@@ -325,6 +328,12 @@ public sealed partial class Http2Connection : IDisposable
                     // read stages then ride the same flush as everything else, so credit gets back
                     // to the peer without a write of its own.
                     FireBodyWakes();
+
+                    // After the client's GOAWAY, this pass may have ended the last of its streams, or it had none.
+                    if (_peerGoingAway)
+                    {
+                        CloseIfDrained();
+                    }
 
                     _passFlushPending = false;
                     await FlushPassAsync();
@@ -578,6 +587,40 @@ public sealed partial class Http2Connection : IDisposable
         if (reset && !_passFlushPending && !_flushing)
         {
             _ = FlushDetachedAsync();
+        }
+
+        if (_peerGoingAway)
+        {
+            CloseIfDrained();   // this may have been the last stream the client waits on
+        }
+    }
+
+    /// <summary>
+    /// After the client's GOAWAY(NO_ERROR): once none of its streams is left, none arriving and none being
+    /// answered, the connection closes. A GOAWAY of ours goes first, as RFC 9113 6.8 asks of a receiver with
+    /// no more use for the connection, and its last stream is the highest the client opened.
+    /// </summary>
+    private void CloseIfDrained()
+    {
+        // A request has its response window from the moment it is ready, so _responseWindows covers _ready too.
+        if (IsBroken || _streams.Count > 0 || _responseWindows.Count > 0)
+        {
+            return;
+        }
+
+        GoAway(Http2Error.NoError);
+
+        // Outside a pass nothing else writes it, and the read loop waits on a read the client has no reason to end.
+        // The cancel ends that read: a default Pipe's cancel reaches a read already waiting, and on ioxide's TCP and TLS
+        // pipes it aborts the connection, which sends what was flushed before it first. The flush is started first, as
+        // the cancel can resume the loop before it returns, and the loop waits for that flush before its teardown.
+        if (!_passFlushPending)
+        {
+            if (!_flushing)
+            {
+                _ = FlushDetachedAsync();
+            }
+            _pipe.Input.CancelPendingRead();
         }
     }
 
