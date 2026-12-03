@@ -122,7 +122,9 @@
     would be as long as the highest one open anywhere. The generation is what makes slot reuse safe:
     a straggler CQE from the old life would otherwise reach the new tenant. Stale generation → the
     CQE is dropped and its buffer returned. The same guard rides the flush queue and incremental
-    buffer returns.</p>
+    buffer returns. A straggler CQE is stale for a pass at most, but a buffer can be handed back any
+    time: a handler hands every buffer back before it ends, as one handed back 65,536 connections
+    later can count for the slot's tenant then, whose 16 bits are the same.</p>
     <p>Teardown also submits an <code>ASYNC_CANCEL</code> for the connection's multishot recv
     (matched by exact user_data), so a dead connection can't keep consuming buffers or race the
     slot's next tenant. If a connection's recv queue overflows - the handler isn't draining - the

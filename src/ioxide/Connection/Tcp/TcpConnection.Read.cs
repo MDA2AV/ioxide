@@ -239,6 +239,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     }
 
     /// <summary>Return every buffer obtained from <see cref="GetSnapshotMemories"/> to its ring.</summary>
+    /// <remarks>Before the handler ends, as <see cref="ReturnBuffer"/> says.</remarks>
     public void ReturnBuffers(UnmanagedMemoryManager[] memories)
     {
         if (Movable)
@@ -252,7 +253,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
 
         foreach (UnmanagedMemoryManager memory in memories)
         {
-            if (IncrementalMode)
+            if (_reactor.Incremental)   // the reactor's mode, as ReturnBuffer routes by (#714)
             {
                 _reactor.EnqueueReturnQIncremental(Slot, memory.Gen, memory.BufferId);
             }

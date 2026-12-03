@@ -17,6 +17,10 @@ public sealed unsafe partial class Reactor
     // Loop Mode
     private readonly bool _incremental;
 
+    // Whether its connections have rings of their own (ServerConfig.Incremental), for as long as it lives: a connection
+    // routes what it hands back by this, not by its own IncrementalMode, which its recycle clears (#714).
+    internal bool Incremental => _incremental;
+
     /// <summary>
     /// The reactor lifecycle, on the caller's (= the reactor's) thread: bind the thread, create
     /// the ring, open transports, pick the recv-buffer mode, run the loop until <see cref="Stop"/>,
