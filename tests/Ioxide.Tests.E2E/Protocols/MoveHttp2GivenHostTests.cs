@@ -4,7 +4,6 @@ using System.IO.Pipelines;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using ioxide;
 using ioxide.http2;
@@ -21,22 +20,10 @@ namespace Ioxide.Tests;
 /// </summary>
 internal static class MoveHttp2GivenHostTests
 {
-    private enum Foreign
-    {
-        Around,        // the application's own pipe around ours, as one that counts or logs would be
-        SslUnpinned,   // an SslStream over a TcpConnectionStream, nothing pinned, as Playground/Http2/SslStream has it
-    }
-
     private sealed class Around(IDuplexPipe inner) : IDuplexPipe
     {
         public PipeReader Input => inner.Input;
         public PipeWriter Output => inner.Output;
-    }
-
-    private sealed class StreamDuplexPipe(Stream stream) : IDuplexPipe   // Playground/Http2/SslStream's
-    {
-        public PipeReader Input { get; } = PipeReader.Create(stream, new StreamPipeReaderOptions(leaveOpen: true));
-        public PipeWriter Output { get; } = PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true));
     }
 
     public static void Register(Runner runner)
@@ -45,11 +32,9 @@ internal static class MoveHttp2GivenHostTests
             FollowsGivenHost);
 
         runner.Test("move h2 (http2, over a pipe around ours, given the connection's host): uploads echoed from the thread pool come back whole while the connection is moved all the time (the default recv queue)",
-            () => EchoUnderShuffle(Foreign.Around, fromPool: false));
+            () => EchoUnderShuffle(fromPool: false));
         runner.Test("move h2 (http2, over a pipe around ours, given the connection's host, begun on the thread pool): uploads echoed from the thread pool come back whole while the connection is moved all the time (the default recv queue)",
-            () => EchoUnderShuffle(Foreign.Around, fromPool: true));
-        runner.Test("move h2 (http2, over an SslStream, handshake not pinned, as Playground/Http2/SslStream, given the connection's host): uploads echoed from the thread pool come back whole while the connection is moved all the time (the default recv queue)",
-            () => EchoUnderShuffle(Foreign.SslUnpinned, fromPool: false));
+            () => EchoUnderShuffle(fromPool: true));
 
         runner.Test("move h2 (http2, over a pipe around ours, given the connection's host): PINGs sent one by one while the reactor the stack began on is busy, its connection on another, are all answered",
             PingsWhileBeganOnBusy);
@@ -88,38 +73,15 @@ internal static class MoveHttp2GivenHostTests
 
     // ---- the fleet ------------------------------------------------------------------------------------------------------
 
-    private static X509Certificate2 Certificate()
-    {
-        (string certPath, string keyPath) = TestCert.Ensure();
-        var certificate = X509Certificate2.CreateFromPemFile(certPath, keyPath);
-        return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null);
-    }
-
-    /// <summary>A fleet whose connections each carry the managed stack over a pipe of another kind, given the connection's host.</summary>
-    private static MoveFleet HostFleet(int reactors, Foreign over, Func<IDuplexPipe, IRingHost, Task> serve, bool fromPool = false,
+    /// <summary>A fleet whose connections each carry the stack over a pipe of another kind, given the connection's host.</summary>
+    private static MoveFleet HostFleet(int reactors, Func<IDuplexPipe, IRingHost, Task> serve, bool fromPool = false,
         ServerConfig? config = null, Action<TcpConnection, Reactor?>? began = null, Action<TcpConnection>? ending = null)
     {
-        X509Certificate2? certificate = over == Foreign.Around ? null : Certificate();
         return new MoveFleet(reactors, async conn =>
         {
-            SslStream? ssl = null;
             try
             {
-                IDuplexPipe pipe;
-                if (over == Foreign.Around)
-                {
-                    pipe = new Around(new TcpConnectionDualPipe(conn));
-                }
-                else
-                {
-                    ssl = new SslStream(new TcpConnectionStream(conn), leaveInnerStreamOpen: false);
-                    await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
-                    {
-                        ServerCertificate = certificate,
-                        ApplicationProtocols = [SslApplicationProtocol.Http2],
-                    });
-                    pipe = new StreamDuplexPipe(ssl);
-                }
+                IDuplexPipe pipe = new Around(new TcpConnectionDualPipe(conn));
                 if (fromPool)
                 {
                     await Task.Delay(1).ConfigureAwait(false);   // RunAsync from the thread pool
@@ -130,7 +92,6 @@ internal static class MoveHttp2GivenHostTests
             finally
             {
                 ending?.Invoke(conn);   // before the connection can be recycled, which clears what it knew
-                ssl?.Dispose();
                 conn.DecRef();
             }
         }, config);
@@ -214,12 +175,12 @@ internal static class MoveHttp2GivenHostTests
 
     // Uploads echoed back from the thread pool while Moves.Shuffle moves the connection every millisecond, with the
     // default recv queue of 64: a stack on a reactor other than its connection's overflows it.
-    private static void EchoUnderShuffle(Foreign over, bool fromPool)
+    private static void EchoUnderShuffle(bool fromPool)
     {
         ServerConfig config = MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 64, RecvQueueEntries = 64 });
         bool overflowed = false;
-        using var fleet = HostFleet(3, over, ServeEcho, fromPool, config, ending: conn => overflowed |= conn.RecvOverflowed);
-        using HttpClient client = H2Client(fleet.Port, over != Foreign.Around);
+        using var fleet = HostFleet(3, ServeEcho, fromPool, config, ending: conn => overflowed |= conn.RecvOverflowed);
+        using HttpClient client = H2Client(fleet.Port, tls: false);
         using var shuffle = new Moves.Shuffle(fleet.Reactors);
 
         const int callers = 4, each = 6;
@@ -324,7 +285,7 @@ internal static class MoveHttp2GivenHostTests
         const int pings = 300;
         Reactor? beganOn = null;
         bool overflowed = false;
-        using MoveFleet fleet = HostFleet(2, Foreign.Around, ServeLength, began: (_, reactor) => beganOn = reactor,
+        using MoveFleet fleet = HostFleet(2, ServeLength, began: (_, reactor) => beganOn = reactor,
             ending: conn => overflowed |= conn.RecvOverflowed);
         using Socket client = Moves.Connect(fleet.Port, receiveTimeoutMs: 10_000);
         client.Send([.. Preface, .. Frame(4, 0, 0, [])]);
@@ -377,7 +338,7 @@ internal static class MoveHttp2GivenHostTests
     {
         Reactor? beganOn = null;
         bool overflowed = false;
-        using MoveFleet fleet = HostFleet(2, Foreign.Around, ServeLength, began: (_, reactor) => beganOn = reactor,
+        using MoveFleet fleet = HostFleet(2, ServeLength, began: (_, reactor) => beganOn = reactor,
             ending: conn => overflowed |= conn.RecvOverflowed);
         using HttpClient client = H2Client(fleet.Port, tls: false);
         Assert.Equal("0", Get(client, "/"));

@@ -54,6 +54,10 @@ internal static class Program
         TlsMoveTests.Register(runner, ktls);
         TlsMoveKtlsTests.Register(runner, ktls);
 
+        // The kTLS handoff at its edges: a peer whose FIN came in with its Finished, and where the handshake deadline
+        // ends and the receive handoff's own bound begins.
+        KtlsHandoffEdgeTests.Register(runner, ktls);
+
         return runner.Summary();
     }
 }

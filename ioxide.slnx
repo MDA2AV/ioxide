@@ -5,7 +5,6 @@
   <!-- Protocol layers, native-bundled or pure C#. -->
   <Folder Name="/protocols/">
     <Project Path="src/protocols/ioxide.nghttp3/ioxide.nghttp3.csproj" />
-    <Project Path="src/protocols/ioxide.nghttp2/ioxide.nghttp2.csproj" />
     <Project Path="src/protocols/ioxide.http2/ioxide.http2.csproj" />
     <Project Path="src/protocols/ioxide.http3/ioxide.http3.csproj" />
     <Project Path="src/protocols/ioxide.ngtcp2/ioxide.ngtcp2.csproj" />
@@ -59,20 +58,15 @@
     <Project Path="Playground/Tls/MultiPort/Playground.Tls.MultiPort.csproj" />
     <Project Path="Playground/Tls/OpenSsl/Playground.Tls.OpenSsl.csproj" />
     <Project Path="Playground/Tls/OpenSslPipes/Playground.Tls.OpenSslPipes.csproj" />
-    <Project Path="Playground/Tls/SslStream/Playground.Tls.SslStream.csproj" />
     <Project Path="Playground/Tls/Sni/Playground.Tls.Sni.csproj" />
   </Folder>
 
   <Folder Name="/apps/playground/http2/">
     <Project Path="Playground/Http2/ManagedBuffered/Playground.Http2.ManagedBuffered.csproj" />
-    <Project Path="Playground/Http2/Nghttp2Buffered/Playground.Http2.Nghttp2Buffered.csproj" />
-    <Project Path="Playground/Http2/Nghttp2Response/Playground.Http2.Nghttp2Response.csproj" />
-    <Project Path="Playground/Http2/Nghttp2StreamedRequest/Playground.Http2.Nghttp2StreamedRequest.csproj" />
     <Project Path="Playground/Http2/ManagedStreamedResponse/Playground.Http2.ManagedStreamedResponse.csproj" />
     <Project Path="Playground/Http2/ManagedStreamedRequest/Playground.Http2.ManagedStreamedRequest.csproj" />
     <Project Path="Playground/Http2/ManagedStreamedBoth/Playground.Http2.ManagedStreamedBoth.csproj" />
     <Project Path="Playground/Http2/Tls/Playground.Http2.Tls.csproj" />
-    <Project Path="Playground/Http2/SslStream/Playground.Http2.SslStream.csproj" />
     <Project Path="Playground/Http2/Sni/Playground.Http2.Sni.csproj" />
     <Project Path="Playground/Http2/Rotate/Playground.Http2.Rotate.csproj" />
   </Folder>
@@ -139,7 +133,6 @@
   <!-- Not built by the solution; here so the native bundle scripts are findable from the IDE. -->
   <Folder Name="/build/">
     <File Path="scripts/build-ngtcp2-native.sh" />
-    <File Path="scripts/build-nghttp2-native.sh" />
     <File Path="scripts/build-nghttp3-native.sh" />
   </Folder>
 </Solution>

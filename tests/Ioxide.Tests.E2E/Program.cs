@@ -30,6 +30,7 @@ internal static class Program
         SendInFlightRecycleTests.Register(runner);
         TcpSweepTests.Register(runner);
         SlotTests.Register(runner);
+        PooledReturnTests.Register(runner);
         MoveTests.Register(runner);
         MoveHostTests.Register(runner);
         MoveEndTests.Register(runner);
@@ -42,7 +43,8 @@ internal static class Program
         RebalanceTests.Register(runner);
         PipeReaderContractTests.Register(runner);
         WriteContractTests.Register(runner);
-        StreamContractTests.Register(runner);
+        AdapterEndTests.Register(runner);
+        SegmentedIovLimitTests.Register(runner);
         PipeValidityTests.Register(runner);
         TcpTimeoutTests.Register(runner);
         AcceptExhaustionTests.Register(runner);
@@ -53,6 +55,8 @@ internal static class Program
         RingTimerTests.Register(runner);
         StopParkedTests.Register(runner);
         StopDrainTests.Register(runner);
+        ReactorStartTests.Register(runner);
+        ReactorLoopTests.Register(runner);
         UdpTests.Register(runner);
         QuicTests.Register(runner);
         QuicEngineTests.Register(runner);
@@ -94,8 +98,6 @@ internal static class Program
         MoveHttp2GivenHostTests.Register(runner);
         Http2StreamedFaultTests.Register(runner);
         Http2BufferedFaultTests.Register(runner);
-        Nghttp2ManyHeadersTests.Register(runner);
-        Nghttp2EarlyAnswerTests.Register(runner);
         StreamedPeerGoneTests.Register(runner);
         EarlyAnswerTests.Register(runner);
         Http3EarlyAnswerTests.Register(runner);

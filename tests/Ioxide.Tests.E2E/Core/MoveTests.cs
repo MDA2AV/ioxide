@@ -926,23 +926,16 @@ internal static class MoveTests
 
     private static void RegisterAdapters(Runner runner)
     {
-        foreach ((string name, Func<TcpConnection, Task> handle) in new (string, Func<TcpConnection, Task>)[]
+        runner.Test("move: a handler reading and writing through pipes goes along", () =>
         {
-            ("pipes", TellTens),
-            ("a stream", TellTensStream),
-        })
-        {
-            runner.Test($"move: a handler reading and writing through {name} goes along", () =>
+            using var fleet = new MoveFleet(2, TellTens);
+            (Socket client, TcpConnection conn) = fleet.Connect();
+            for (int i = 0; i < 40; i++)
             {
-                using var fleet = new MoveFleet(2, handle);
-                (Socket client, TcpConnection conn) = fleet.Connect();
-                for (int i = 0; i < 40; i++)
-                {
-                    Moves.To(conn, fleet.Reactors[i % 2]);
-                    Assert.Equal($"{i % 2}message {i:D2}", MoveFleet.Exchange(client, $"message {i:D2}"));
-                }
-            });
-        }
+                Moves.To(conn, fleet.Reactors[i % 2]);
+                Assert.Equal($"{i % 2}message {i:D2}", MoveFleet.Exchange(client, $"message {i:D2}"));
+            }
+        });
 
         runner.Test("move: a pipe made before the move is the connection's after it, and not its next life's", () =>
         {
@@ -1177,34 +1170,6 @@ internal static class MoveTests
         finally
         {
             pipe.Input.Complete();
-            conn.DecRef();
-        }
-    }
-
-    private static async Task TellTensStream(TcpConnection conn)
-    {
-        var stream = new TcpConnectionStream(conn);
-        var message = new byte[10];
-        try
-        {
-            while (true)
-            {
-                int got = 0;
-                while (got < message.Length)
-                {
-                    int n = await stream.ReadAsync(message.AsMemory(got));
-                    if (n == 0)
-                    {
-                        return;
-                    }
-                    got += n;
-                }
-                await stream.WriteAsync(Encoding.ASCII.GetBytes($"{Reactor.Current!.ShardIndex}{Encoding.ASCII.GetString(message)}"));
-            }
-        }
-        finally
-        {
-            stream.Dispose();
             conn.DecRef();
         }
     }
