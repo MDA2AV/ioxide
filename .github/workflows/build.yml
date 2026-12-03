@@ -92,8 +92,7 @@ jobs:
       # Paths mirror the src/ grouping in ioxide.slnx (core, protocols/, clients/, serving/).
       # Every project carrying a PackageId is packed. ioxide.httpclient is the whole client -
       # h1, h2 and h3 - and project-references http2/ngtcp2/nghttp3, so those ship as its NuGet
-      # dependencies. ioxide.nghttp2 is packed too but nothing depends on it: it is a
-      # standalone server-side alternative now, not something the client pulls in.
+      # dependencies.
       - name: Pack ioxide
         run: dotnet pack src/ioxide/ioxide.csproj --configuration Release --no-build --output ./artifacts
 
@@ -102,9 +101,6 @@ jobs:
 
       - name: Pack ioxide.nghttp3
         run: dotnet pack src/protocols/ioxide.nghttp3/ioxide.nghttp3.csproj --configuration Release --no-build --output ./artifacts
-
-      - name: Pack ioxide.nghttp2
-        run: dotnet pack src/protocols/ioxide.nghttp2/ioxide.nghttp2.csproj --configuration Release --no-build --output ./artifacts
 
       - name: Pack ioxide.http2
         run: dotnet pack src/protocols/ioxide.http2/ioxide.http2.csproj --configuration Release --no-build --output ./artifacts
