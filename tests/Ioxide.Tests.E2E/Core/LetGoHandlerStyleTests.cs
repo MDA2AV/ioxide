@@ -7,7 +7,7 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// Every way a handler can be reading when it lets go, in both ring modes, against every way its client can carry on.
-/// What it took has to come back through whatever holds it: the queue, a reader's chain, or a stream's current slice.
+/// What it took has to come back through whatever holds it: the queue or a reader's chain.
 /// </summary>
 internal static class LetGoHandlerStyleTests
 {
@@ -21,8 +21,6 @@ internal static class LetGoHandlerStyleTests
         ("completing its pipe reader", ReaderCompleted),
         ("leaving a read parked on its pipe reader", ReaderParked),
         ("leaving a dual pipe as it is", DualPipe),
-        ("leaving part of a buffer in a stream", StreamHolding),
-        ("disposing its stream", StreamDisposed),
     ];
 
     public static void Register(Runner runner)
@@ -37,7 +35,6 @@ internal static class LetGoHandlerStyleTests
                 {
                     int port = TestServer.StartConfigured(handler, LetGoDriver.Configure(mode, ending)).Port;
 
-                    // More than one byte, so a stream reading one has the rest of the buffer left over.
                     LetGoDriver.Check(() => LetGoDriver.Refused(port, "RRRR"u8), () => Asked(port), mode, ending);
                 }, skip: noIncremental && mode == LetGoDriver.Incremental);
             }
@@ -144,31 +141,6 @@ internal static class LetGoHandlerStyleTests
         }
     }
 
-    private static async Task StreamHolding(Reactor _, TcpConnection conn)
-    {
-        try
-        {
-            await ReadWith(new TcpConnectionStream(conn), conn);
-        }
-        finally
-        {
-            conn.DecRef();
-        }
-    }
-
-    private static async Task StreamDisposed(Reactor _, TcpConnection conn)
-    {
-        try
-        {
-            await using var stream = new TcpConnectionStream(conn);
-            await ReadWith(stream, conn);
-        }
-        finally
-        {
-            conn.DecRef();
-        }
-    }
-
     // Answers while it's asked, and stops at anything else with what it read still where it read it.
     private static async Task ReadWith(PipeReader reader, TcpConnection conn)
     {
@@ -181,15 +153,6 @@ internal static class LetGoHandlerStyleTests
             }
 
             reader.AdvanceTo(read.Buffer.End);
-            await Answer(conn);
-        }
-    }
-
-    private static async Task ReadWith(TcpConnectionStream stream, TcpConnection conn)
-    {
-        byte[] one = new byte[1];
-        while (await stream.ReadAsync(one) == 1 && one[0] == (byte)'P')
-        {
             await Answer(conn);
         }
     }

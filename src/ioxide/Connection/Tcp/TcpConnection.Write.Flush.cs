@@ -214,7 +214,8 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
 
         WriteInFlight = target;
 
-        // A segmented response that spilled past the primary slab is gathered into one SENDMSG.
+        // A segmented response that spilled past the primary slab is gathered into SENDMSG: one, or one per
+        // UIO_MAXIOV iovecs past that (BuildIovec).
         _flushVectored = _inOverflow;
         if (_flushVectored)
         {

@@ -82,6 +82,9 @@ public static unsafe partial class Native {
         public nuint iov_len;
     }
 
+    // The most iovecs one sendmsg takes (linux/uio.h): a msghdr with more is refused whole, nothing sent.
+    internal const int UIO_MAXIOV = 1024;
+
     // struct msghdr (x86_64 layout). The SENDMSG/RECVMSG SQE's addr points here; msg_iov/msg_iovlen
     // carry the segment vector, msg_name the peer sockaddr, msg_control the cmsg buffer. Explicit
     // offsets so the internal/trailing padding matches the kernel ABI exactly.

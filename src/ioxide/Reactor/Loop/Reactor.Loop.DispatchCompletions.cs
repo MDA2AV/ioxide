@@ -51,7 +51,8 @@ public sealed unsafe partial class Reactor
 
         if (conn.WriteHead < conn.WriteInFlight)
         {
-            // Partial send (rare with MSG_WAITALL): resubmit the remainder.
+            // Partial send: rare with MSG_WAITALL, except in a flush spilled past UIO_MAXIOV iovecs, where every SENDMSG
+            // but the last is one (BuildIovec). Resubmit the remainder.
             if (conn.FlushVectored)
             {
                 conn.AdvanceIov(res);   // trim the iovec past the bytes just sent

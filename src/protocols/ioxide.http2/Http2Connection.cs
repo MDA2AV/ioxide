@@ -18,9 +18,7 @@ namespace ioxide.http2;
 /// one given an <see cref="Http2BodyReader"/> runs at the HEADERS and pulls the body as it arrives,
 /// one without gets it whole in <see cref="Http2Request.Body"/>.
 ///
-/// The default HTTP/2 here, and the one the features land on. <c>ioxide.nghttp2</c> remains as
-/// the battle-tested alternative, with the same handler shapes and the reference implementation's
-/// coverage of the protocol's darker corners.
+/// ioxide's HTTP/2: framing, HPACK and flow control in C#, with no native code.
 ///
 /// It speaks to an <see cref="IDuplexPipe"/> and knows nothing about TLS: hand it a
 /// <c>TcpConnectionDualPipe</c> for h2c or a <c>TlsConnectionDualPipe</c> for h2 over TLS, and the

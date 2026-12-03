@@ -140,6 +140,40 @@ internal static class RebalanceTests
             Assert.Equal(0, Moves.LiveOn(fleet.A));
             Assert.Equal(0, Moves.LiveOn(fleet.B));
         });
+
+        // A busy giver that another reactor's look pairs with an idle one, and that faults before its own next tick could take
+        // the pairing up: its taker is given to again, by another reactor of the fleet, or by one a host restarts in the
+        // faulted one's place, once that one is busy.
+        foreach (bool restart in new[] { false, true })
+        {
+            string by = restart ? "the reactor restarted in its place" : "another reactor";
+            runner.Test($"rebalance: a giver that faults after a look paired it, before taking the pairing up, lets its taker go: {by}, busy, gives to it", () =>
+            {
+                using var fleet = new MoveFleet(restart ? 2 : 3, Work, On());
+                Reactor giver = fleet.A;
+                (Socket Client, TcpConnection Conn)[] onGiver = Enumerable.Range(0, 8).Select(_ => fleet.Connect()).ToArray();
+                Reactor taker;
+                using (new Load(onGiver.Select(pair => pair.Client)))
+                {
+                    taker = PairThenFault(fleet, giver);
+                }
+                while (fleet.Faults.TryDequeue(out _))
+                {
+                    // the giver's handlers, which its fault ended
+                }
+                Reactor? heldBy = Volatile.Read(ref GiverOf(taker));
+
+                Reactor busy = restart ? Restart(giver) : fleet.Reactors.Single(r => !ReferenceEquals(r, giver) && !ReferenceEquals(r, taker));
+                long taken = taker.ConnectionsTaken;
+                (Socket Client, TcpConnection Conn)[] onBusy = Enumerable.Range(0, 8).Select(_ => fleet.Connect(busy)).ToArray();
+                using var load = new Load(onBusy.Select(pair => pair.Client));
+                AwaitGiven(busy, () => taker.ConnectionsTaken > taken,
+                    () => $"busy reactor {busy.ShardIndex} gave idle reactor {taker.ShardIndex} nothing in 20 s; once the giver had left, the taker's giver was "
+                        + $"{Name(heldBy, giver)}, and now is {Name(Volatile.Read(ref GiverOf(taker)), giver)}");
+                load.AssertRuns();
+                Assert.True(heldBy is null, $"the taker was still held by {Name(heldBy, giver)} once that one had left");
+            });
+        }
     }
 
     // Waits for what the balance is to bring about. A reactor that never reads 75% of a CPU, its share on a machine busy with
@@ -162,8 +196,111 @@ internal static class RebalanceTests
         Assert.True(false, what());
     }
 
+    // Holds the giver once it has read busy, and weighed, for a look, so that the first reactor to tick past that look is
+    // another one, which pairs it; then faults it before it ticks again. Returns the taker that look paired it with.
+    private static Reactor PairThenFault(MoveFleet fleet, Reactor giver)
+    {
+        int busiest = 0;
+        long seen = Volatile.Read(ref LoadLookOf(giver));
+        var clock = Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < 30_000)
+        {
+            long look = Volatile.Read(ref LoadLookOf(giver));
+            if (look == seen)
+            {
+                Thread.Sleep(1);
+                continue;
+            }
+            seen = look;
+            int load = Volatile.Read(ref LoadOf(giver));
+            busiest = Math.Max(busiest, load);
+            if (load < 75 || Volatile.Read(ref WeighedForOf(giver)) != look)
+            {
+                continue;   // nothing to give by at this look
+            }
+
+            Moves.Held? held = Moves.Hold(giver);
+            try
+            {
+                // Its own next tick can't come now: the pairing is another reactor's, at its first tick past the look.
+                SpinWait.SpinUntil(() => Volatile.Read(ref AssignedOf(giver)) is not null, 2_000);
+                if (TakerOf(giver) is not null || Volatile.Read(ref LoadLookOf(giver)) != look || Volatile.Read(ref AssignedOf(giver)) is not { } taker)
+                {
+                    Console.WriteLine($"   look {look}: taken up {TakerOf(giver) is not null}, read again {Volatile.Read(ref LoadLookOf(giver)) != look}: the next look");
+                    continue;   // it ticked past the look before it was held, or the look paired it with nobody
+                }
+                Assert.True(ReferenceEquals(Volatile.Read(ref GiverOf(taker)), giver), "the taker does not name its giver");
+
+                using var faulted = new ManualResetEventSlim();
+                using var goOn = new ManualResetEventSlim(true);
+                MoveStopTests.Fault(giver, faulted, goOn);   // posted behind the hold: the pass that lets go of it faults, before any tick
+                held.Dispose();
+                held = null;
+                Assert.True(faulted.Wait(5_000), "the giver never faulted");
+                Assert.True(fleet.Threads[giver.ShardIndex].Join(5_000), "the giver outlived its fault");
+                return taker;
+            }
+            finally
+            {
+                held?.Dispose();
+            }
+        }
+        if (busiest < 75)
+        {
+            throw new SkipException($"reactor {giver.ShardIndex} read {busiest}% of a CPU at most, short of the 75% from which it gives");
+        }
+        Assert.True(false, "no look paired the busy giver in 30 s");
+        return null!;
+    }
+
+    // In the stopped one's place, of the same config and handler, as a host starts one; stopped once the test's servers are.
+    private static Reactor Restart(Reactor stopped)
+    {
+        using var started = new ManualResetEventSlim();
+        var reactor = new Reactor(stopped.ShardIndex, ConfigOf(stopped))
+        {
+            TcpHandle = stopped.TcpHandle,
+            OnStart = _ => started.Set(),
+        };
+        var thread = new Thread(reactor.Run) { IsBackground = true, Name = "test-restarted" };
+        thread.Start();
+        Assert.True(started.Wait(10_000), "the restarted reactor never started");
+        TestServer.Own(new Stopping(reactor, thread));
+        return reactor;
+    }
+
+    private sealed class Stopping(Reactor reactor, Thread thread) : IDisposable
+    {
+        public void Dispose()
+        {
+            reactor.Stop();
+            thread.Join(5_000);
+        }
+    }
+
+    private static string Name(Reactor? reactor, Reactor faulted)
+        => reactor is null ? "nobody" : ReferenceEquals(reactor, faulted) ? "the reactor that faulted" : $"reactor {reactor.ShardIndex}";
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_config")]
+    private static extern ref readonly ServerConfig ConfigOf(Reactor reactor);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_loadPercent")]
     private static extern ref int LoadOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_loadLook")]
+    private static extern ref long LoadLookOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_weighedFor")]
+    private static extern ref long WeighedForOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_assigned")]
+    private static extern ref Reactor? AssignedOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_giver")]
+    private static extern ref Reactor? GiverOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_taker")]
+    private static extern ref Reactor? TakerOf(Reactor reactor);
 
     private static ServerConfig On(ServerConfig? config = null)
     {
