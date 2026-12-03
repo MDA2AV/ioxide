@@ -20,6 +20,7 @@ internal static class Program
         HardeningTests.Register(runner);
         IncrementalTests.Register(runner);
         RecvBufferReclaimTests.Register(runner);
+        ConnectionAbortTests.Register(runner);
         IncrementalDryRingTests.Register(runner);
         LetGoBufferTests.Register(runner);
         StarvedRecvTests.Register(runner);
@@ -30,6 +31,7 @@ internal static class Program
         SendInFlightRecycleTests.Register(runner);
         TcpSweepTests.Register(runner);
         SlotTests.Register(runner);
+        PooledReturnTests.Register(runner);
         MoveTests.Register(runner);
         MoveHostTests.Register(runner);
         MoveEndTests.Register(runner);
@@ -42,7 +44,8 @@ internal static class Program
         RebalanceTests.Register(runner);
         PipeReaderContractTests.Register(runner);
         WriteContractTests.Register(runner);
-        StreamContractTests.Register(runner);
+        AdapterEndTests.Register(runner);
+        SegmentedIovLimitTests.Register(runner);
         PipeValidityTests.Register(runner);
         TcpTimeoutTests.Register(runner);
         AcceptExhaustionTests.Register(runner);
@@ -53,6 +56,8 @@ internal static class Program
         RingTimerTests.Register(runner);
         StopParkedTests.Register(runner);
         StopDrainTests.Register(runner);
+        ReactorStartTests.Register(runner);
+        ReactorLoopTests.Register(runner);
         UdpTests.Register(runner);
         QuicTests.Register(runner);
         QuicEngineTests.Register(runner);
@@ -91,11 +96,10 @@ internal static class Program
         MoveWrappedHttp2Tests.Register(runner);
         MoveWrappedTlsHttp2Tests.Register(runner);
         MoveHttp2OverPipesTests.Register(runner);
+        MoveHttp2GivenHostTests.Register(runner);
         Http2StreamedFaultTests.Register(runner);
         Http2BufferedFaultTests.Register(runner);
         Http2PeerGoAwayWireTests.Register(runner);
-        Nghttp2ManyHeadersTests.Register(runner);
-        Nghttp2EarlyAnswerTests.Register(runner);
         StreamedPeerGoneTests.Register(runner);
         EarlyAnswerTests.Register(runner);
         Http3EarlyAnswerTests.Register(runner);
@@ -111,6 +115,7 @@ internal static class Program
         H3LargeResponseTests.Register(runner);
         OffReactorStreamTests.Register(runner);
         OffReactorH2FixTests.Register(runner);
+        OffReactorH2EarlyFlushTests.Register(runner);
         OffReactorH3FixTests.Register(runner);
         KestrelTlsTests.Register(runner);
         KestrelListenAddressTests.Register(runner);

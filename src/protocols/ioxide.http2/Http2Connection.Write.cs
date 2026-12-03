@@ -198,8 +198,7 @@ public sealed partial class Http2Connection
             ReleaseAllCreditWaiters();   // now: the teardown waits on the read loop's next read
 
             // The read loop waits on a read, not on this flush. The cancel ends that read, or the next one if none
-            // waits; on ioxide's TCP pipe (until #712) and TLS pipe (until #716) only the next one, so a read already
-            // waiting there ends at the peer's close or ReadTimeoutMs.
+            // waits; on ioxide's TCP and TLS pipes it aborts the connection, which ends the read waiting there.
             if (!_disposed)
             {
                 _pipe.Input.CancelPendingRead();

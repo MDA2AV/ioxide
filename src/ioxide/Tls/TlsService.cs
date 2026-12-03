@@ -86,6 +86,47 @@ public sealed class TlsService
         }
     }
 
+    /// <summary>
+    /// kTLS RX handoffs waiting for a cut record's rest, oldest first. Every one is given
+    /// <see cref="MaxHandoffWaitMs"/>, so here too insertion order is deadline order.
+    /// </summary>
+    private readonly Queue<PendingHandoff> _handoffs = new();
+
+    private sealed class PendingHandoff
+    {
+        public TcpConnection? Conn;   // null once the handoff is over
+        public long DeadlineMs;
+        public bool Expired;          // set by the sweep: the handoff stops waiting and leaves RX with BoringSSL
+    }
+
+    /// <summary>
+    /// Ends the wait of every kTLS RX handoff that has waited <see cref="MaxHandoffWaitMs"/> for a cut
+    /// record's rest. Not a close, as the handshake's sweep is: the handshake is over, and a peer
+    /// whose records keep arriving cut is as likely slow as stalled. Runs on the reactor's ticker.
+    /// </summary>
+    private void SweepHandoffs()
+    {
+        long now = Native.MonotonicMs;
+
+        while (_handoffs.Count > 0)
+        {
+            PendingHandoff head = _handoffs.Peek();
+            if (head.Conn is not null && now < head.DeadlineMs)
+            {
+                return;   // deadlines are in insertion order, so nothing behind this has expired
+            }
+
+            _handoffs.Dequeue();
+            if (head.Conn is not null)
+            {
+                // The handoff is parked on a read, as a handoff only waits there. It wakes here, finds the
+                // flag, and stops at the end of the reactor's turn.
+                head.Expired = true;
+                head.Conn.WakeRead();
+            }
+        }
+    }
+
     // Identifies this server to BoringSSL's session cache. Any stable value works - what matters is
     // that it is set at all, and that it does not change between the contexts of one service.
     private static readonly byte[] SessionIdContext = "ioxide"u8.ToArray();
@@ -98,6 +139,15 @@ public sealed class TlsService
     /// connection stays on BoringSSL, which decrypts what was held.
     /// </summary>
     private const nuint MaxHandoffBytes = 1 << 20;
+
+    /// <summary>
+    /// How long the kTLS RX handoff waits for a cut record's rest. Past it the connection stays on
+    /// BoringSSL, as past <see cref="MaxHandoffBytes"/>. Long enough for a record cut by the end of a
+    /// congestion window, whose rest is a round trip behind; short enough that the request of a client
+    /// sending slowly is not held from its handler for long, as nothing the handoff holds is decrypted
+    /// until it ends. Checked on the reactor's tick, so the wait can run up to one tick (~250 ms) longer.
+    /// </summary>
+    private const int MaxHandoffWaitMs = 1_000;
 
     private static readonly int SslSessionIndex = BoringSsl.SSL_get_ex_new_index(0, 0, 0, 0, 0);
 
@@ -259,7 +309,7 @@ public sealed class TlsService
                 + "arriving at by accident.", nameof(options));
         }
 
-        // RX alone cannot be programmed: the handoff shares the TCP_ULP that EnableTx installs.
+        // RX alone cannot be programmed: it rides on the TCP_ULP the TX handoff attaches.
         // Refuse loudly rather than silently serving the userspace path the caller opted out of.
         if (options.KernelRx && !options.KernelTx)
         {
@@ -341,6 +391,10 @@ public sealed class TlsService
         if (options.HandshakeTimeoutMs > 0)
         {
             reactor.AddTicker(service.SweepHandshakes);
+        }
+        if (options.KernelRx)
+        {
+            reactor.AddTicker(service.SweepHandoffs);   // the RX handoff's own bound, which HandshakeTimeoutMs = 0 leaves on
         }
         if (register)
         {
@@ -1338,6 +1392,8 @@ public sealed class TlsService
             _handshakes.Enqueue(pending);
         }
 
+        PendingHandoff? handoff = null;   // the kTLS RX handoff's, which has a bound of its own
+
         try
         {
             while (true)
@@ -1370,18 +1426,42 @@ public sealed class TlsService
                 }
             }
 
+            // The handshake is done, and so is the deadline's part: it bounds a peer that will not finish
+            // one. The kTLS RX handoff below waits under its own bound, and after it the connection is the
+            // handler's (#679).
+            if (pending is not null)
+            {
+                pending.Conn = null;
+            }
+
             // Available only once the handshake is complete, and the handler needs it before it
             // decides which protocol loop to run.
             session.CaptureAlpn();
 
             session.CapturePeerCertificate();
 
+            // The kernel's TLS goes on the socket here, before the RX handoff waits on anything. net/tls
+            // attaches only to an ESTABLISHED socket, and a client that sent its request and half-closed
+            // with its Finished, or closed at once, is past that by the time the Finished is read. The
+            // socket can still send, so the connection keeps BoringSSL both ways, as one that never asked
+            // for the kernel, and a handler that answers in the turn that brought the request is ahead of
+            // the FIN's completion, after which the reactor sends nothing more (#680). The handoff's wait
+            // would outlast that turn. Until EnableTx below, the ULP passes bytes through as they are.
+            bool kernel = _options.KernelTx && Ktls.Attach(conn.ClientFd);
+
             // kTLS RX takes over at a record boundary. The records the handshake already pulled off
             // the socket are invisible to the kernel, so BoringSSL decrypts them and the kernel's
             // record sequence starts after them. -1 keeps this connection on BoringSSL.
             int handedRecords = -1;
-            if (_options.KernelTx && _options.KernelRx && session.ClientSecret is not null)
+            if (kernel && _options.KernelRx && session.ClientSecret is not null)
             {
+                handoff = new PendingHandoff
+                {
+                    Conn = conn,
+                    DeadlineMs = Native.MonotonicMs + MaxHandoffWaitMs,
+                };
+                _handoffs.Enqueue(handoff);
+
                 var turn = new HandoffTurn(conn);
                 bool closed = false;
                 while (true)
@@ -1424,15 +1504,24 @@ public sealed class TlsService
                     {
                         throw new IOException("connection closed inside a TLS record");
                     }
-                    if (BoringSsl.BIO_ctrl_pending(rbio) > MaxHandoffBytes)
+                    if (BoringSsl.BIO_ctrl_pending(rbio) > MaxHandoffBytes || handoff.Expired)
                     {
-                        break;   // its records keep arriving cut
+                        break;   // its records keep arriving cut, or the rest is slow to come
                     }
 
                     // The rest has not arrived: wait for more, then for the end of its batch.
                     RecvSnapshot more = await conn.ReadAsync();
                     FeedInbound(conn, rbio, more);
                     closed |= more.IsClosed;
+
+                    // A FIN that came with what woke this is in already, and its completion is behind this one in
+                    // the batch: once the reactor has read it, nothing more is sent. Nothing more can arrive either,
+                    // so there is no boundary to wait for. BoringSSL keeps the receive side, and the handler has the
+                    // connection in this turn, in time to answer a client that sent its request and half-closed (#680).
+                    if (!closed && !Established(conn.ClientFd))
+                    {
+                        break;
+                    }
                 }
             }
 
@@ -1443,7 +1532,7 @@ public sealed class TlsService
             // Everything the handshake needed to send is flushed; from the next write on, the kernel
             // produces the records. kTLS rejects MSG_WAITALL, so switch this connection's sends to
             // plain (the reactor still loops on short sends). EnableTx zeros 'secret' once programmed.
-            if (_options.KernelTx)
+            if (kernel)
             {
                 // The keylog secret exists only on TLS 1.3, which the kTLS branch pins above - so
                 // here its absence is a real failure, not a version artifact.
@@ -1455,10 +1544,19 @@ public sealed class TlsService
             }
             else
             {
-                // No TLS ULP on this socket at all: BoringSSL encrypts, the reactor sends ordinary
-                // bytes, and MSG_WAITALL stays as accepted: there is no kTLS to reject it. The raw
-                // secrets have no further use - and a TLS 1.2 handshake never produced them.
+                // No TLS ULP on this socket: KernelTx is off, or the socket had left ESTABLISHED.
+                // BoringSSL encrypts, the reactor sends ordinary bytes, and MSG_WAITALL stays as
+                // accepted: there is no kTLS to reject it. The raw secrets have no further use - and a
+                // TLS 1.2 handshake never produced them.
                 session.ZeroSecrets();
+
+                // A refused attach still took zero-copy from the socket: __tcp_set_ulp clears
+                // SOCK_SUPPORT_ZC before tls_init answers ENOTCONN, and io_uring then fails every SEND_ZC
+                // with EOPNOTSUPP, which would close the connection unanswered.
+                if (_options.KernelTx)
+                {
+                    conn.UseZc = false;
+                }
             }
 
             // RX is opt-in and per connection, and goes to the kernel only at the boundary found above.
@@ -1486,12 +1584,16 @@ public sealed class TlsService
         }
         finally
         {
-            // However this ended - handshake done, peer gone, the sweep itself - the entry stops
-            // being a candidate. Emptied rather than removed: it may be anywhere in the queue, and
-            // the sweep drops empty entries when they reach the front, which costs nothing.
+            // However this ended - handshake done, peer gone, the sweep itself - the entries stop
+            // being candidates. Emptied rather than removed: they may be anywhere in their queues, and
+            // the sweeps drop empty entries when they reach the front, which costs nothing.
             if (pending is not null)
             {
                 pending.Conn = null;
+            }
+            if (handoff is not null)
+            {
+                handoff.Conn = null;
             }
             conn.Pinned = pinned;
         }
@@ -1510,6 +1612,16 @@ public sealed class TlsService
             }
         }
         return any;
+    }
+
+    // Whether the socket is still ESTABLISHED, by TCP_INFO's first field: a peer's FIN moves it to CLOSE_WAIT. One that
+    // can't be asked counts as established, so the handoff goes on as it would have.
+    private static unsafe bool Established(int fd)
+    {
+        const int IPPROTO_TCP = 6, TCP_INFO = 11, TCP_ESTABLISHED = 1;
+        byte state = 0;   // tcpi_state; the kernel copies as much of struct tcp_info as it is given room for
+        uint length = 1;
+        return Native.getsockopt(fd, IPPROTO_TCP, TCP_INFO, &state, &length) != 0 || state == TCP_ESTABLISHED;
     }
 
     // Takes up to `count` bytes already waiting in the socket into the read BIO, without blocking.

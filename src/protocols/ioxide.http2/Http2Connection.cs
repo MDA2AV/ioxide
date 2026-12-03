@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using ioxide.tls;
 
 namespace ioxide.http2;
@@ -18,19 +19,23 @@ namespace ioxide.http2;
 /// one given an <see cref="Http2BodyReader"/> runs at the HEADERS and pulls the body as it arrives,
 /// one without gets it whole in <see cref="Http2Request.Body"/>.
 ///
-/// The default HTTP/2 here, and the one the features land on. <c>ioxide.nghttp2</c> remains as
-/// the battle-tested alternative, with the same handler shapes and the reference implementation's
-/// coverage of the protocol's darker corners.
+/// ioxide's HTTP/2: framing, HPACK and flow control in C#, with no native code.
 ///
 /// It speaks to an <see cref="IDuplexPipe"/> and knows nothing about TLS: hand it a
 /// <c>TcpConnectionDualPipe</c> for h2c or a <c>TlsConnectionDualPipe</c> for h2 over TLS, and the
 /// protocol code is identical either way.
 ///
 /// Given the connection or one of those two pipes, it follows the connection to whichever reactor that
-/// is on (<c>TcpOptions.Rebalance</c>). Over a pipe of another kind it stays on the reactor it began
-/// on, and its connection has to be pinned (<c>TcpConnection.Pinned</c>).
+/// is on (<c>TcpOptions.Rebalance</c>). Over a pipe of another kind it is served on the host it is
+/// given, and given the connection's <c>RingHost</c> follows it the same way; given none, it stays on
+/// the reactor <c>RunAsync</c> is called on, or called off every reactor on the first one a read of it
+/// completes on, and its connection has to be pinned (<c>TcpConnection.Pinned</c>).
 /// </summary>
-/// <remarks>Reactor thread only.</remarks>
+/// <remarks>
+/// Called on the reactor that serves it: <c>RunAsync</c> may be called anywhere once the stack knows its
+/// host - given the connection, one of ioxide's two pipes, or a host - and the response writers and body
+/// readers it hands its handlers from any thread.
+/// </remarks>
 public sealed partial class Http2Connection : IDisposable
 {
     private readonly IDuplexPipe _pipe;
@@ -125,21 +130,30 @@ public sealed partial class Http2Connection : IDisposable
     private readonly int _creditStep;
 
     // The TCP connection underneath, which can change reactors while a read waits (TcpOptions.Rebalance). Null over any
-    // other pipe, which stays on the reactor the serving began on - or runs without one, as over a test pipe.
+    // other pipe, which is served on _host.
     private readonly TcpConnection? _tcp;
-    private Reactor? _reactor;
+
+    // Over a pipe of another kind: the host the caller gave, else the reactor RunAsync was called on, else the first
+    // reactor a read completes on (LearnHost), or none, as over a test pipe.
+    private IRingHost? _host;
+
+    // One warning a process for a stack that had to learn its reactor from a read (LearnHost): it is the application's to
+    // fix, once, however many connections it serves that way.
+    private static int _hostLearnedReported;
 
     /// <summary>
     /// Where this connection is served: the TCP connection's host, which follows it from reactor to reactor, or over any
-    /// other pipe the reactor the serving began on, or the one its first read completed on. <c>await new ReactorSwitch(Host)</c>
-    /// gets back there from wherever.
+    /// other pipe the host it was given, else the reactor the serving began on. <c>await new ReactorSwitch(Host)</c> gets
+    /// back there from wherever.
     /// </summary>
-    internal IRingHost? Host => _tcp is { } tcp ? tcp.RingHost : _reactor;
+    internal IRingHost? Host => _tcp is { } tcp ? tcp.RingHost : _host;
 
-    internal bool OffReactor => _tcp is { } tcp ? !tcp.Reactor.OnReactorThread : _reactor is { OnReactorThread: false };
+    internal bool OffReactor => _tcp is { } tcp ? !tcp.Reactor.OnReactorThread : _host is { OnReactorThread: false };
 
     /// <summary>
-    /// Serve over an already-chosen transport. The pipe is the caller's to dispose.
+    /// Serve over an already-chosen transport. The pipe is the caller's to dispose. Over a pipe of another kind than
+    /// ioxide's two, the stack is served on the reactor <c>RunAsync</c> is called on: one called elsewhere is given its
+    /// host (<see cref="Http2Connection(IDuplexPipe, IRingHost, Http2Options)"/>).
     /// </summary>
     public Http2Connection(IDuplexPipe pipe, Http2Options? options = null)
     {
@@ -154,6 +168,29 @@ public sealed partial class Http2Connection : IDisposable
         _decoder = new HpackDecoder();
         _initialStreamWindow = Math.Max(_options.InitialWindowSize, DefaultWindow);
         _creditStep = Math.Clamp(_options.InitialWindowSize / 4, 1, DefaultWindow);
+    }
+
+    /// <summary>
+    /// Serve over a pipe of another kind than ioxide's two, on <paramref name="host"/>, wherever <c>RunAsync</c> is called
+    /// and the pipe completes: called elsewhere, the stack goes there once its SETTINGS are out, before its first read, and
+    /// what a handler calls from another thread is marshalled there. Given the connection's
+    /// <see cref="TcpConnection.RingHost"/>, it follows the connection from reactor to reactor as over ioxide's pipes;
+    /// given a <see cref="Reactor"/>, it stays there, and the connection has to be pinned (<c>TcpConnection.Pinned</c>).
+    /// The pipe is the caller's to dispose.
+    /// </summary>
+    /// <remarks>
+    /// Without a host, a stack over such a pipe is served on the reactor <c>RunAsync</c> is called on. Called on the thread
+    /// pool, as after an await another thread completed, it takes the first reactor a read of it completes on, and what it
+    /// read and dispatched before then ran off that reactor, unmarshalled: when the request is already in, the first read
+    /// is often made and completed on the pool. It says so on stderr, once a process. An application whose pipe runs over
+    /// a <see cref="TcpConnection"/> gives the connection's host here, or calls <c>RunAsync</c> on its reactor. Given one
+    /// of ioxide's own pipes, the stack follows that pipe's connection whatever host it is given.
+    /// </remarks>
+    public Http2Connection(IDuplexPipe pipe, IRingHost host, Http2Options? options = null)
+        : this(pipe, options)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        _host = host;
     }
 
     /// <summary>Convenience for cleartext h2c: wraps the connection in its own duplex pipe.</summary>
@@ -237,7 +274,8 @@ public sealed partial class Http2Connection : IDisposable
     // per read pass.
     private async Task RunCoreAsync(Action dispatch)
     {
-        _reactor = Reactor.Current;
+        Reactor? calledOn = Reactor.Current;
+        _host ??= calledOn;   // over a pipe of another kind given no host: the reactor it is called on, if any
 
         try
         {
@@ -246,13 +284,29 @@ public sealed partial class Http2Connection : IDisposable
             WriteSettings();
             CreditConnection(MaxWindow - DefaultWindow);   // SETTINGS size streams only; this opens the connection (RFC 9113 6.9.2)
 
-            // Begun off the reactor it waits for this flush, which a TCP pipe completes on the reactor, so its first read is made there and learns it.
-            await (_reactor is null ? FlushAsync() : FlushPassAsync());
+            if (calledOn is null || OffReactor)
+            {
+                // Begun anywhere but on its host it waits for this flush, then goes there, so its first read is made there.
+                // The reactor can send the flush before the await looks, or while it stores its continuation, which .NET
+                // then queues to the thread pool: either way the await goes on on the pool.
+                await FlushAsync();
+                if (OffReactor)
+                {
+                    await new ReactorSwitch(Host);
+                }
+            }
+            else
+            {
+                await FlushPassAsync();
+            }
 
             while (!IsBroken)
             {
                 ReadResult read = await _pipe.Input.ReadAsync();
-                _reactor ??= Reactor.Current;   // a RunAsync begun off the reactor learns it here
+                if (_tcp is null && _host is null)
+                {
+                    LearnHost();   // over a pipe of another kind, begun off every reactor and given no host
+                }
                 if (OffReactor)   // a pipe may complete its read elsewhere: a default Pipe on the thread pool
                 {
                     await new ReactorSwitch(Host);
@@ -306,6 +360,28 @@ public sealed partial class Http2Connection : IDisposable
         finally
         {
             _ = TearDownAsync();
+        }
+    }
+
+    // Over a pipe of another kind, begun off every reactor and given no host: the stack takes the first reactor a read
+    // completes on, as it always has. Until then it ran off every reactor, unmarshalled, and a read made from the pool with
+    // the request already in completes there: only the application can rule that out, by giving the stack its host, so it
+    // is told, once a process.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void LearnHost()
+    {
+        if (Reactor.Current is not { } reactor)
+        {
+            return;
+        }
+
+        _host = reactor;
+        if (Interlocked.Exchange(ref _hostLearnedReported, 1) == 0)
+        {
+            Console.Error.WriteLine(
+                "[ioxide.http2] RunAsync was begun off the reactor over a pipe that isn't ioxide's, with no host: the "
+                + "stack took the reactor a read of it completed on, and what came before ran off it, unmarshalled. Give "
+                + "it the connection's host: new Http2Connection(pipe, conn.RingHost).");
         }
     }
 
@@ -535,10 +611,9 @@ public sealed partial class Http2Connection : IDisposable
         GoAway(Http2Error.NoError);
 
         // Outside a pass nothing else writes it, and the read loop waits on a read the client has no reason to end.
-        // The cancel ends that read on a pipe whose cancel reaches a read already waiting, as a default Pipe's does.
-        // ioxide's TCP pipe (until #712) and TLS pipe (until #716) cancel only the next read, so there the client's
-        // close or ReadTimeoutMs ends it, the answers and the GOAWAY already sent. The flush is started first, as the
-        // cancel can resume the loop before it returns, and the loop waits for that flush before its teardown.
+        // The cancel ends that read: a default Pipe's cancel reaches a read already waiting, and on ioxide's TCP and TLS
+        // pipes it aborts the connection, which sends what was flushed before it first. The flush is started first, as
+        // the cancel can resume the loop before it returns, and the loop waits for that flush before its teardown.
         if (!_passFlushPending)
         {
             if (!_flushing)

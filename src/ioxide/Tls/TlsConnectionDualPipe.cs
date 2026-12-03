@@ -23,8 +23,9 @@ namespace ioxide.tls;
 /// <see cref="TlsOptions.KernelRx"/> and <see cref="TlsOptions.KernelTx"/> express intent;
 /// <see cref="TlsService"/> decides per connection at the handoff, because intent is not always
 /// achievable - a connection whose records keep arriving cut past the handoff's bound never hands
-/// off to kTLS RX, and keeps the userspace reader. <see cref="TlsSession"/> then reports the
-/// OUTCOME, which is what this reads.
+/// off to kTLS RX, and keeps the userspace reader, and one whose peer's FIN came in with its
+/// handshake keeps BoringSSL both ways. <see cref="TlsSession"/> then reports the OUTCOME, which
+/// is what this reads.
 /// </summary>
 /// <remarks>
 /// Usable from any thread: disposal from another runs on the connection's reactor, and so do reads and flushes where

@@ -26,12 +26,12 @@ namespace ioxide.tls;
 public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<FlushResult>
 {
     private readonly TcpConnection _conn;
+    private readonly int _generation;   // the connection's life this writer is for: a cancel ends that one only
     private readonly TlsSession _tls;
 
     private byte[] _staging;
     private int _staged;
     private bool _completed;
-    private bool _cancelRequested;
 
     // One flush at a time, so one reused completion serves every flush that has to wait.
     private ManualResetValueTaskSourceCore<FlushResult> _core = new()
@@ -48,6 +48,7 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
     public TlsEncryptingPipeWriter(TcpConnection connection, TlsSession session)
     {
         _conn = connection ?? throw new ArgumentNullException(nameof(connection));
+        _generation = connection.Generation;
         _tls = session ?? throw new ArgumentNullException(nameof(session));
         _staging = ArrayPool<byte>.Shared.Rent(16 * 1024);
         _onFlushDone = OnFlushDone;
@@ -78,6 +79,10 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
         _staged += bytes;
     }
 
+    /// <summary>
+    /// Encrypts and sends what was written. <paramref name="cancellationToken"/> is ignored: to end a wait, abort the
+    /// connection (<see cref="CancelPendingFlush"/> or <see cref="TcpConnection.Abort()"/>).
+    /// </summary>
     public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfCompleted();
@@ -108,13 +113,6 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
     // finished at once; false when it waits in _pendingFlush.
     private bool TryFlush(out FlushResult result)
     {
-        if (_cancelRequested)
-        {
-            _cancelRequested = false;
-            result = new FlushResult(isCanceled: true, isCompleted: _completed || _conn.IsClosed);
-            return true;
-        }
-
         if (_staged > 0)
         {
             _tls.WriteEncrypted(_conn, _staging.AsSpan(0, _staged));
@@ -170,28 +168,22 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
     // kTLS half, reports it over a connection the stop closed.
     private FlushResult Stopped()
     {
-        bool canceled = _cancelRequested;
-        _cancelRequested = false;
         _staged = 0;
-        return new FlushResult(canceled, isCompleted: true);
+        return new FlushResult(isCanceled: false, isCompleted: true);
     }
 
     // Completion of a flush that waited - runs inline on the reactor.
     private void OnFlushDone()
     {
         _pendingFlush.GetResult();
-
-        // Report the cancel on the flush it was aimed at, and clear it. CancelPendingFlush cannot
-        // wake a flush already parked on the connection's send - only the completion or a close
-        // releases that - but leaving the flag set was worse than not honouring it: the NEXT
-        // FlushAsync saw it, returned IsCanceled before reaching the encrypt block, and dropped the
-        // plaintext staged for it. A flush nobody cancelled was cancelled, silently and lossily.
-        bool canceled = _cancelRequested;
-        _cancelRequested = false;
-        _core.SetResult(new FlushResult(canceled, _completed || _conn.IsClosed));
+        _core.SetResult(new FlushResult(isCanceled: false, _completed || _conn.IsClosed));
     }
 
-    public override void CancelPendingFlush() => _cancelRequested = true;
+    /// <summary>
+    /// Aborts the connection (<see cref="TcpConnection.Abort()"/>): a flush waiting on it ends with the connection closed.
+    /// A writer kept past its connection's life aborts nothing.
+    /// </summary>
+    public override void CancelPendingFlush() => _conn.Abort(_generation);
 
     public override void Complete(Exception? exception = null)
     {

@@ -427,7 +427,7 @@ internal static class MoveStopTests
     }
 
     // Faults the reactor's loop in its next pass, and holds it there, before its teardown, until goOn.
-    private static void Fault(Reactor reactor, ManualResetEventSlim faulted, ManualResetEventSlim goOn)
+    internal static void Fault(Reactor reactor, ManualResetEventSlim faulted, ManualResetEventSlim goOn)
     {
         TcpConnection?[] slots = SlotsOf(reactor);
         reactor.OnFault = (_, _) =>

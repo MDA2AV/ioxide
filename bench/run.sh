@@ -75,9 +75,6 @@ for rc in $R 12; do
 done
 
 # ── tls ─────────────────────────────────────────────────────────────────────────────────────
-play Tls/SslStream PLAYGROUND_REACTORS=$R PLAYGROUND_PORT=18443 \
-  && note "tls-sslstream" "${R}r" "$(wrk_h1 https://127.0.0.1:18443/) req/s"
-stop_play
 play Tls/OpenSsl PLAYGROUND_REACTORS=$R PLAYGROUND_PORT=18443 \
   && note "tls-openssl" "${R}r" "$(wrk_h1 https://127.0.0.1:18443/) req/s"
 stop_play

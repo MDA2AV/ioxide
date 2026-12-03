@@ -130,6 +130,26 @@ public sealed unsafe partial class TcpConnection
         ReleaseParkedFlush();
     }
 
+    /// <summary>
+    /// Has the reactor serving the connection end it, from any thread, as <see cref="TcpOptions.ReadTimeoutMs"/> and
+    /// <see cref="TcpOptions.SendTimeoutMs"/> do when their time is up: a read waiting on it ends with the connection
+    /// closed, and so does a flush waiting on a peer that stopped reading. What was flushed before goes out ahead of the
+    /// end, except under <see cref="TcpOptions.ZeroCopySend"/>, where a send still out is reset with the connection: the
+    /// kernel keeps its buffer until the peer takes it. The reactor does it on its next pass, after this returns. Call it
+    /// before the handler lets go of the connection: after that, the pooled object may be serving another client.
+    /// </summary>
+    public void Abort() => Abort(Generation);
+
+    // Posted to the reactor serving the connection, wherever it has moved, which ends it if it is still in that life.
+    // A stopped reactor drops it, unless the connection had gone on to one that hasn't stopped: a stop ends its own.
+    internal void Abort(int generation) => RingHost.ScheduleOnReactor(s_abort, (this, generation));
+
+    private static readonly Action<object?> s_abort = static order =>
+    {
+        (TcpConnection conn, int generation) = ((TcpConnection, int))order!;
+        Reactor.Current?.TcpAbort(conn, generation);
+    };
+
     internal void InitRefs() => Volatile.Write(ref _refs, 2);
 
     /// <summary>

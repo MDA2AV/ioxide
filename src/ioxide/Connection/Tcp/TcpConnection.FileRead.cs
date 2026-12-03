@@ -36,9 +36,10 @@ public sealed unsafe partial class TcpConnection
     /// keep. Framing a header first (with a known Content-Length) then reading the body after it sends
     /// header + body in one flush. Like every write, refused while a flush is in flight.
     ///
-    /// <b>Cleartext only.</b> The bytes go on the wire as read, so this is for a plain connection. A
-    /// TLS connection must read into a buffer and encrypt (<c>TlsSession.Write</c>) - the wire carries
-    /// ciphertext, not the file's plaintext.
+    /// <b>Cleartext only.</b> The bytes go on the wire as read, so this is for a plain connection, or a TLS
+    /// connection whose records the kernel makes (<c>TlsSession.KernelTx</c>, not the option). Where BoringSSL
+    /// encrypts, the file would go out in the clear: read into a buffer and write through the session
+    /// (<c>TlsSession.Write</c>, or a <c>TlsConnectionDualPipe</c>).
     /// </summary>
     /// <returns>
     /// The bytes read; 0 at end of file; or a negative errno - the read's own, or -EPIPE (-32) once the
@@ -54,8 +55,9 @@ public sealed unsafe partial class TcpConnection
     /// </exception>
     /// <exception cref="OutOfMemoryException">
     /// The buffer can't be made to hold <paramref name="len"/>: under Grow the slab would have to grow past
-    /// 1 GiB, or its new size can't be allocated; under Segmented a segment of at least
-    /// <paramref name="len"/> bytes, up to <see cref="int.MaxValue"/>, can't be allocated.
+    /// 1 GiB, or its new size can't be allocated; under Segmented the read would take what is staged for
+    /// the next flush past <see cref="int.MaxValue"/> bytes, the most one flush sends, or a segment of at
+    /// least <paramref name="len"/> bytes can't be allocated.
     /// </exception>
     public ValueTask<int> ReadFileAsync(int fileFd, int len, long fileOffset)
     {

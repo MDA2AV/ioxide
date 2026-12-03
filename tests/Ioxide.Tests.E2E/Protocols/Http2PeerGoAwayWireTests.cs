@@ -15,9 +15,9 @@ namespace Ioxide.Tests;
 /// A client's GOAWAY(NO_ERROR) over a real socket, on ioxide's own TCP and TLS pipes: the sequence of #687, a GET and
 /// then the GOAWAY, as Go's ClientConn.Shutdown sends them, its handler answering 300 ms later. Http2PeerGoAwayTests
 /// (Unit) has the cases around it over StrictClient, whose input is a default Pipe. There the connection's own close
-/// shows wherever the last stream ends, as that pipe's cancel ends a read already waiting. ioxide's pipes cancel only
-/// the next read until #712 (TCP) and #716 (TLS), so here the server's close once its last answer is out, the client
-/// staying connected, is pending on them. A client that closes once it has its answers, as Go's does, is served now.
+/// shows wherever the last stream ends, as that pipe's cancel ends a read already waiting. On ioxide's pipes the cancel
+/// aborts the connection (#673, #716), which ends the read waiting there too: the server closes once its last answer is
+/// out, the client staying connected. A client that closes once it has its answers, as Go's does, is served as well.
 /// </summary>
 internal static class Http2PeerGoAwayWireTests
 {
@@ -67,7 +67,7 @@ internal static class Http2PeerGoAwayWireTests
                 Assert.True(endedAfter >= 0, "the server kept the connection open after its GOAWAY, with nothing in flight");
             });
 
-            runner.Pending($"h2 GOAWAY over {over}: once its last answer is out the server ends the connection itself, the client staying connected", () =>
+            runner.Test($"h2 GOAWAY over {over}: once its last answer is out the server ends the connection itself, the client staying connected", () =>
             {
                 GoAwayServer server = GoAwayServer.Start(tls, answerAfterMs: 300);
                 using WireClient client = WireClient.Connect(server.Port, tls);
@@ -78,13 +78,10 @@ internal static class Http2PeerGoAwayWireTests
                 Assert.Equal("GOAWAY 1 0x0", seen.GoAway);
 
                 // The answer is sent outside a read pass, so the read loop is parked on a read when the connection
-                // closes, and only a cancel that reaches a read already waiting ends it before the client does.
+                // closes: its cancel aborts the connection (TcpConnection.Abort), which ends that read (#673, #716).
                 long endedAfter = client.WaitForEnd(3_000);
                 Assert.True(endedAfter >= 0, "the server kept the connection open after its GOAWAY, its last stream answered");
-            }, because: tls
-                ? "#716: TlsDecryptingPipeReader.CancelPendingRead only cancels the next read, so the read the loop waits on once its last answer is out ends at the client's close or ReadTimeoutMs"
-                : "#673, fixed by #712: TcpConnectionPipeReader.CancelPendingRead only cancels the next read, so the read the loop waits on once its last answer is out ends at the client's close or ReadTimeoutMs",
-               failsWith: "kept the connection open");
+            });
         }
     }
 

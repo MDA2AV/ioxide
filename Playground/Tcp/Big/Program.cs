@@ -33,7 +33,8 @@ bool zeroCopy = false;
 int slabSize = 256 * 1024;
 
 // What overflow does: Grow reallocates the slab in place, Segmented chains extra segments and
-// sends them as one SENDMSG. Same bytes on the wire either way - checksum both and see.
+// sends them by vectored SENDMSG, up to 1,024 a call. Same bytes on the wire either way -
+// checksum both and see.
 WriteOverflowStrategy overflow = WriteOverflowStrategy.Grow;
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 

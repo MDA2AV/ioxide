@@ -4,22 +4,22 @@ using System.Net;
 using System.Runtime.CompilerServices;
 using ioxide;
 using ioxide.http2;
-using ioxide.nghttp2;
 
 namespace Ioxide.Tests;
 
 /// <summary>
-/// Three ways an HTTP/2 connection still lost its reactor after #441, each on both stacks: headers a
+/// Three ways an HTTP/2 connection still lost its reactor after #441: headers a
 /// handler wrote off the reactor went out later, read from memory it had already reused; a pipe that
 /// completes on the thread pool took the read loop and the write pump there; and a RunAsync begun off
-/// the reactor never learned it, so nothing the handler called was marshalled.
+/// the reactor never learned it, so nothing the handler called was marshalled. Over a pipe of another
+/// kind the managed stack is given the connection's host for that (#685).
 /// </summary>
 internal static class OffReactorH2FixTests
 {
-    // Past the initial windows on both stacks, so the body arrives only if credit flows mid-flight.
+    // Past the initial windows, so the body arrives only if credit flows mid-flight.
     private static readonly byte[] Upload = Pattern(1024 * 1024);
 
-    // The nghttp2 twins' 65,535: these test where calls run, and a 256 KiB window outruns the receive queue behind a pool hop.
+    // The RFC's initial 65,535: these test where calls run, and a 256 KiB window outruns the receive queue behind a pool hop.
     private static readonly Http2Options RfcWindow = new() { InitialWindowSize = 65535 };
 
     public static void Register(Runner runner)
@@ -34,15 +34,6 @@ internal static class OffReactorH2FixTests
                     writer.WriteHeaders(response);
                 }, writer, writer.FlushAsync))));
 
-        runner.Test("h2 off-reactor (nghttp2): headers written from the thread pool go out as written, though the caller reuses their memory at once", () =>
-            AssertHeadersKept((pipe, calls) => new Nghttp2Connection(pipe).RunAsync((_, writer) =>
-                WriteThenReuse(calls, (name, value) =>
-                {
-                    var response = new Nghttp2Response { Status = 200 };
-                    response.Headers.Add(name, value);
-                    writer.WriteHeaders(response);
-                }, writer, writer.FlushAsync))));
-
         // A default Pipe completes a read, and a flush it held back, on the thread pool.
         runner.Test("h2 over a pipe that completes on the thread pool (http2): an upload is echoed whole, read, answered and written on the reactor", () =>
             AssertPoolPipe((pipe, calls) => new Http2Connection(pipe, RfcWindow).RunAsync(request =>
@@ -51,30 +42,17 @@ internal static class OffReactorH2FixTests
                 return new Http2Response { Status = 200, Body = request.Body.ToArray() };
             })));
 
-        runner.Test("h2 over a pipe that completes on the thread pool (nghttp2): an upload is echoed whole, read, answered and written on the reactor", () =>
-            AssertPoolPipe((pipe, calls) => new Nghttp2Connection(pipe).RunAsync(request =>
-            {
-                calls.Note();
-                return new Nghttp2Response { Status = 200, Body = request.Body.ToArray() };
-            })));
-
         // A pipe that completes on the thread pool faults there too: the teardown that follows is the reactor's.
         runner.Test("h2 over a pipe that completes on the thread pool (http2): a transport fault tears the connection down on the reactor", () =>
             AssertFaultTeardown((pipe, calls, parked, verdict) => new Http2Connection(pipe).RunAsync((_, body, _) =>
                 ParkThenReport(calls, body.ReadAsync, parked, verdict))));
 
-        runner.Test("h2 over a pipe that completes on the thread pool (nghttp2): a transport fault tears the connection down on the reactor", () =>
-            AssertFaultTeardown((pipe, calls, parked, verdict) => new Nghttp2Connection(pipe).RunAsync((_, body, _) =>
-                ParkThenReport(calls, body.ReadAsync, parked, verdict))));
-
-        // A connection handler that awaited something another thread completed calls RunAsync from there.
+        // A connection handler that awaited something another thread completed calls RunAsync from there. Given its host, the
+        // stack is on it from its SETTINGS flush on, so the transport's calls are counted from there.
         runner.Test("h2 RunAsync begun on the thread pool (http2): an upload read and echoed from the pool arrives whole, served on the reactor", () =>
-            AssertLateStart((pipe, calls) => new Http2Connection(pipe, RfcWindow).RunAsync((_, body, writer) =>
-                Echo(calls, body.ReadAsync, () => writer.WriteHeaders(new Http2Response { Status = 200 }), writer, writer.FlushAsync))));
-
-        runner.Test("h2 RunAsync begun on the thread pool (nghttp2): an upload read and echoed from the pool arrives whole, served on the reactor", () =>
-            AssertLateStart((pipe, calls) => new Nghttp2Connection(pipe).RunAsync((_, body, writer) =>
-                Echo(calls, body.ReadAsync, () => writer.WriteHeaders(new Nghttp2Response { Status = 200 }), writer, writer.FlushAsync))));
+            AssertLateStart((pipe, calls) => new Http2Connection(pipe, calls.Host!, RfcWindow).RunAsync((_, body, writer) =>
+                Echo(calls, body.ReadAsync, () => writer.WriteHeaders(new Http2Response { Status = 200 }), writer, writer.FlushAsync)),
+                fromSettingsFlush: true));
     }
 
     // Headers from the pool, their memory overwritten the moment WriteHeaders returns, then a body.
@@ -148,9 +126,9 @@ internal static class OffReactorH2FixTests
         transport.AssertOnReactor();
     }
 
-    private static void AssertLateStart(Func<IDuplexPipe, Calls, Task> serve)
+    private static void AssertLateStart(Func<IDuplexPipe, Calls, Task> serve, bool fromSettingsFlush)
     {
-        (int port, Calls calls, Transport transport) = StartH2(serve, startOffReactor: true);
+        (int port, Calls calls, Transport transport) = StartH2(serve, startOffReactor: true, fromSettingsFlush: fromSettingsFlush);
 
         using HttpClient client = H2Client();
         AssertEcho(client, port);
@@ -227,14 +205,15 @@ internal static class OffReactorH2FixTests
     }
 
     private static (int Port, Calls Calls, Transport Transport) StartH2(Func<IDuplexPipe, Calls, Task> serve,
-        bool viaPool = false, bool startOffReactor = false)
+        bool viaPool = false, bool startOffReactor = false, bool fromSettingsFlush = false)
     {
         var calls = new Calls();
-        var transport = new Transport(viaPool, fromReactorRead: startOffReactor);
+        var transport = new Transport(viaPool, fromReactorRead: startOffReactor && !fromSettingsFlush, fromSettingsFlush);
 
         int port = TestServer.Start(async (reactor, conn) =>
         {
             calls.Reactor = reactor;
+            calls.Host = conn.RingHost;
             try
             {
                 IDuplexPipe pipe = transport.Wrap(new TcpConnectionDualPipe(conn), reactor);
@@ -257,6 +236,7 @@ internal static class OffReactorH2FixTests
     private sealed class Calls
     {
         public Reactor? Reactor;
+        public IRingHost? Host;   // the connection's, for a stack over the wrapped pipe begun off the reactor
         private int _on;
         private int _off;
 
@@ -288,13 +268,14 @@ internal static class OffReactorH2FixTests
     /// <summary>
     /// Counts the calls that reach the test's transports from off their reactor. With viaPool reads and
     /// flushes complete on the thread pool, as a default Pipe completes a read, and a flush it held back,
-    /// there. With fromReactorRead a connection counts once a read of its completes on the reactor: begun on
-    /// the pool it writes its SETTINGS from there, before it can know its reactor, and the harness's listen
-    /// probe, closed by then, never learns it. Such a connection makes no read until that flush is done, whose
+    /// there. Begun on the pool, a connection writes its SETTINGS from there, before it is on its reactor, so it
+    /// counts from later: with fromSettingsFlush once that flush has completed, from where a stack that knows its
+    /// host is on it; with fromReactorRead once a read of its completes on the reactor, which the harness's listen
+    /// probe, closed by then, never does. Such a connection makes no read until that flush is done, whose
     /// completion brings it to the reactor: a read made before, from the pool, completes there at once when the
     /// client sent its request with the preface.
     /// </summary>
-    private sealed class Transport(bool viaPool, bool fromReactorRead)
+    private sealed class Transport(bool viaPool, bool fromReactorRead, bool fromSettingsFlush = false)
     {
         private int _off;
         private int _faultReads;
@@ -303,7 +284,8 @@ internal static class OffReactorH2FixTests
         // From now on a read that completes throws, on the thread pool, as a pipe whose writer failed does.
         public void FaultReads() => Volatile.Write(ref _faultReads, 1);
 
-        public IDuplexPipe Wrap(IDuplexPipe inner, Reactor reactor) => new Duplex(inner, reactor, this, viaPool, counting: !fromReactorRead);
+        public IDuplexPipe Wrap(IDuplexPipe inner, Reactor reactor)
+            => new Duplex(inner, reactor, this, viaPool, counting: !fromReactorRead && !fromSettingsFlush, fromSettingsFlush);
 
         public void AssertOnReactor() =>
             Assert.True(Volatile.Read(ref _off) == 0, $"the transport was only called from its reactor ({_off} calls from elsewhere)");
@@ -318,14 +300,16 @@ internal static class OffReactorH2FixTests
             private readonly Reactor _reactor;
             private readonly Transport _owner;
             private readonly bool _viaPool;
+            private readonly bool _fromSettingsFlush;
             private int _counting;
             private int _prefaceOut;
 
-            public Duplex(IDuplexPipe inner, Reactor reactor, Transport owner, bool viaPool, bool counting)
+            public Duplex(IDuplexPipe inner, Reactor reactor, Transport owner, bool viaPool, bool counting, bool fromSettingsFlush)
             {
                 _reactor = reactor;
                 _owner = owner;
                 _viaPool = viaPool;
+                _fromSettingsFlush = fromSettingsFlush;
                 _counting = counting ? 1 : 0;
                 Input = new Reader(inner.Input, this);
                 Output = new Writer(inner.Output, this);
@@ -373,6 +357,10 @@ internal static class OffReactorH2FixTests
             {
                 FlushResult flushed = await pending;
                 Volatile.Write(ref _prefaceOut, 1);
+                if (_fromSettingsFlush)
+                {
+                    Volatile.Write(ref _counting, 1);
+                }
                 if (_viaPool)
                 {
                     await LeaveReactor();

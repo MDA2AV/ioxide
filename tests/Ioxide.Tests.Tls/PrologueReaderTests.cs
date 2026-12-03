@@ -201,55 +201,21 @@ internal static class PrologueReaderTests
 
     private static void RegisterTeardown(Runner runner)
     {
-        // A cancel raised while the carry is live is served HERE. Latching it into the inner
-        // reader instead would hold it until the carry drains and then pop it out as a wake-up
-        // nobody asked for, on a read that had nothing to do with it.
-        runner.Test("prologue: a cancel raised while the carry is live is served once, and by the carry", () =>
+        // A cancel aborts the connection (TcpConnectionPipeReader.CancelPendingRead), so it goes straight to the reader
+        // this wraps, with the carry live or not.
+        foreach (bool live in new[] { true, false })
         {
-            Pipe pipe = NewPipe();
-            var reader = new TlsProloguePipeReader(pipe.Reader, Ascii("ABCDE"));
+            runner.Test($"prologue: a cancel goes to the reader it wraps ({(live ? "carry live" : "no carry")})", () =>
+            {
+                Pipe pipe = NewPipe();
+                var reader = new TlsProloguePipeReader(pipe.Reader, live ? Ascii("ABCDE") : []);
 
-            reader.CancelPendingRead();
+                reader.CancelPendingRead();
 
-            ReadResult read = Await(reader.ReadAsync());
-            Assert.True(read.IsCanceled, "the cancel was not served by the carry");
-            Assert.Equal("ABCDE", Text(read.Buffer));   // and it did not eat the bytes
-            reader.AdvanceTo(read.Buffer.Start, read.Buffer.Start);
-
-            read = Await(reader.ReadAsync());
-            Assert.True(!read.IsCanceled, "the cancel was served twice");
-            Assert.Equal("ABCDE", Text(read.Buffer));
-            reader.AdvanceTo(read.Buffer.End);
-            Assert.True(reader.Drained, "the carry was consumed to the end");
-
-            Await(pipe.Writer.WriteAsync(Ascii("Z")));
-            read = Await(reader.ReadAsync());
-            Assert.True(!read.IsCanceled, "the cancel resurfaced from the inner reader after the drain");
-            Assert.Equal("Z", Text(read.Buffer));
-            reader.AdvanceTo(read.Buffer.End);
-        });
-
-        // The other half of that: a cancel that was never served has to travel with the drain,
-        // because from there on reads go straight to the inner reader and would never see it.
-        runner.Test("prologue: a cancel raised while the carry is live survives the drain", () =>
-        {
-            Pipe pipe = NewPipe();
-            var reader = new TlsProloguePipeReader(pipe.Reader, Ascii("ABCDE"));
-
-            ReadResult read = Await(reader.ReadAsync());
-            reader.CancelPendingRead();        // nobody is parked; the carry would serve it
-            reader.AdvanceTo(read.Buffer.End); // but the caller drains it first
-            Assert.True(reader.Drained, "the carry was consumed to the end");
-
-            // The pipe is empty and its writer is open, so this can only complete if the cancel
-            // travelled. Checked synchronously: nothing else can write.
-            ValueTask<ReadResult> next = reader.ReadAsync();
-            Assert.True(next.IsCompleted, "the cancel was dropped by the drain: the caller is parked on a read it already cancelled");
-
-            read = Await(next);
-            Assert.True(read.IsCanceled, "the read completed, but not as a cancellation");
-            reader.AdvanceTo(read.Buffer.Start, read.Buffer.Start);
-        });
+                ValueTask<ReadResult> inner = pipe.Reader.ReadAsync();   // the pipe is empty: only a cancel completes it
+                Assert.True(inner.IsCompleted && inner.Result.IsCanceled, "the cancel never reached the reader it wraps");
+            });
+        }
 
         // Complete arrives with bytes still in the carry on every abrupt teardown: a handler that
         // answers from the request head and returns, a decrypt fault, a reset. The pooled array has

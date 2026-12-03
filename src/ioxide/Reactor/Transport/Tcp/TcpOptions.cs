@@ -10,7 +10,12 @@ public enum WriteOverflowStrategy
     /// <summary>Grow the single contiguous slab (realloc + copy); the flush stays one SEND.</summary>
     Grow,
 
-    /// <summary>Chain the connection's own segments and flush them with one vectored SENDMSG (no realloc copies).</summary>
+    /// <summary>
+    /// Chain the connection's own segments and flush them with vectored SENDMSG (no realloc copies): one, or one per
+    /// 1,024 iovecs, the most the kernel takes in one, for a response spilled into more segments than that. One flush
+    /// sends int.MaxValue bytes at most: a write that would stage more before it is refused whole, with an
+    /// <see cref="OutOfMemoryException"/>, as <see cref="WriteOverflowStrategy.Grow"/> refuses one past its cap.
+    /// </summary>
     Segmented,
 }
 
@@ -48,7 +53,7 @@ public sealed record TcpOptions
     public int PoolMax       { get; init; } = 1024;
 
     // How a response larger than WriteSlabSize is buffered: grow the slab (default) or chain the
-    // connection's own segments, flushed with one vectored SENDMSG.
+    // connection's own segments, flushed with vectored SENDMSG.
     public WriteOverflowStrategy WriteOverflow { get; init; } = WriteOverflowStrategy.Grow;
 
     // Inject IORING_OP_SEND_ZC (zero-copy send) for the response path instead of IORING_OP_SEND.
@@ -76,7 +81,8 @@ public sealed record TcpOptions
     public int RecvQueueEntries { get; init; } = 64;
 
     /// <summary>
-    /// Close a connection whose read has waited this long for the peer. 0 disables.
+    /// Close a connection whose read has waited this long for the peer. 0 disables. To end one sooner, call
+    /// <see cref="TcpConnection.Abort()"/>, which ends it as this does.
     ///
     /// What it defends: a peer that connects and goes quiet holds an fd, a pooled
     /// <see cref="TcpConnection"/> with its native write slab, and a recv queue - and in
@@ -98,7 +104,8 @@ public sealed record TcpOptions
 
     /// <summary>
     /// Close a connection whose flush has been in flight for this long, or whose peer has left sent data
-    /// unacknowledged, or its window shut, for this long. 0 disables both.
+    /// unacknowledged, or its window shut, for this long. 0 disables both. To end one sooner, call
+    /// <see cref="TcpConnection.Abort()"/>, which ends it as this does.
     ///
     /// What it defends: a peer that stops reading. Its window shuts, the socket send buffer fills,
     /// and the SEND never completes - so <c>FlushAsync</c> parks forever, holding the connection,
@@ -107,11 +114,12 @@ public sealed record TcpOptions
     /// </summary>
     /// <remarks>
     /// This is the deadline for the WHOLE flush, not for progress within it, because MSG_WAITALL
-    /// (the default - see <see cref="SendWaitAll"/>) coalesces a flush into a single completion:
-    /// there is no per-chunk signal to measure progress against. With it off the clock still starts
-    /// once per flush, not at each short send. So set it against the slowest legitimate full
-    /// response, not against a stall - a large body over a slow link is the false positive to watch
-    /// for.
+    /// (the default - see <see cref="SendWaitAll"/>) coalesces a flush into a single completion, or a
+    /// <see cref="WriteOverflowStrategy.Segmented"/> one spilled past 1,024 iovecs into one per 1,024:
+    /// there is no per-chunk signal to measure progress against. The clock starts once per flush, not
+    /// at each of those completions, nor at each short send with MSG_WAITALL off. So set it against the
+    /// slowest legitimate full response, not against a stall - a large body over a slow link is the
+    /// false positive to watch for.
     ///
     /// It is deliberately not folded into <see cref="ReadTimeoutMs"/>: a peer that keeps SENDING
     /// while it has stopped READING restarts the read clock on every inbound completion, so it
@@ -165,12 +173,13 @@ public sealed record TcpOptions
     /// <item>Flushes need none of this. One asked for on any thread, also while a read of the connection waits, as a
     /// broadcast to its websocket or a timer of the reactor it was accepted on asks for one, is sent by the reactor serving
     /// the connection by then: one asked for while the connection is between two reactors, by the reactor it comes to.</item>
-    /// <item>An HTTP/2 stack over a pipe of another kind than ioxide's, such as an <c>SslStream</c>'s, has its connection
-    /// pinned. It can't see the connection, so it stays on the reactor it began on, the busy one a move leaves: each read
-    /// is completed on the connection's reactor and goes on on the stack's, and a peer that sends faster than that reactor
-    /// reads fills the connection's recv queue (<see cref="RecvQueueEntries"/>), which resets it with all its streams. Such
-    /// a stack also ends with the reactor it began on. Given the connection or one of ioxide's two pipes, the stacks follow
-    /// their connection.</item>
+    /// <item>An HTTP/2 stack over a pipe of another kind than ioxide's, such as one the application wraps around ours,
+    /// can't see the connection. <c>ioxide.http2</c> given the connection's host (<c>new Http2Connection(pipe, conn.RingHost)</c>)
+    /// follows it all the same. Given none, a stack stays on the reactor it began on, the busy one a move leaves, so its
+    /// connection is pinned: each read is completed on the connection's reactor and goes on on the stack's, and a peer that
+    /// sends faster than that reactor reads fills the connection's recv queue (<see cref="RecvQueueEntries"/>), which
+    /// resets it with all its streams. Such a stack also ends with the reactor it began on. Given the connection or one of
+    /// ioxide's two pipes, the stacks follow their connection.</item>
     /// </list>
     /// A TLS handshake, and a connection served by Kestrel, stay where they are.
     ///
