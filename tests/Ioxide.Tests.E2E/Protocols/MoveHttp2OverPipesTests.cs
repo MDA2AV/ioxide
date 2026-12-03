@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Security;
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using ioxide;
 using ioxide.http2;
@@ -13,22 +12,13 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// The HTTP/2 stack over connections that move (TcpOptions.Rebalance), for what MoveHttp2Tests and
-/// MoveWrappedHttp2Tests leave out: over a pipe of another kind than ioxide's (an SslStream's, the application's own around
-/// ours) the stack stays on the reactor it began on, so flow control (responses past the peer's windows, uploads whose
-/// credit goes back as the handler reads) crosses between that reactor and the connection's on every frame; the SslStream
-/// handshake of Playground/Http2/SslStream, which pins nothing; and what a stop of one reactor does to a stack whose
-/// connection has left it, or that left with its connection.
+/// MoveWrappedHttp2Tests leave out: over a pipe of another kind than ioxide's (the application's own around ours) the
+/// stack stays on the reactor it began on, so flow control (responses past the peer's windows, uploads whose credit goes
+/// back as the handler reads) crosses between that reactor and the connection's on every frame; and what a stop of one
+/// reactor does to a stack whose connection has left it, or that left with its connection.
 /// </summary>
 internal static class MoveHttp2OverPipesTests
 {
-    /// <summary>A pipe of another kind than ioxide's two: the stack can't see the connection under it.</summary>
-    private enum Foreign
-    {
-        Around,        // the application's own pipe around ours, as one that counts or logs would be
-        Ssl,           // an SslStream over a TcpConnectionStream, the handshake pinned as MoveWrappedHttp2Tests pins it
-        SslUnpinned,   // the same with the handshake not pinned, as Playground/Http2/SslStream has it
-    }
-
     private enum Shape
     {
         Big,        // a whole response, larger than the peer's stream window: the rest waits for credit (ParkRest)
@@ -36,43 +26,35 @@ internal static class MoveHttp2OverPipesTests
         Echo,       // the request body read through the body reader and written back as it comes
     }
 
+    /// <summary>
+    /// A pipe of another kind than ioxide's two, the application's own around ours, as one that counts or logs would be:
+    /// the stack can't see the connection under it.
+    /// </summary>
     private sealed class Around(IDuplexPipe inner) : IDuplexPipe
     {
         public PipeReader Input => inner.Input;
         public PipeWriter Output => inner.Output;
     }
 
-    private sealed class StreamDuplexPipe(Stream stream) : IDuplexPipe   // Playground/Http2/SslStream's
-    {
-        public PipeReader Input { get; } = PipeReader.Create(stream, new StreamPipeReaderOptions(leaveOpen: true));
-        public PipeWriter Output { get; } = PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true));
-    }
-
     public static void Register(Runner runner)
     {
         RegisterPipeWriter(runner);
         const string stack = "http2";
-        foreach (Foreign over in Enum.GetValues<Foreign>())
+        foreach (Shape shape in Enum.GetValues<Shape>())
         {
-            foreach (Shape shape in Enum.GetValues<Shape>())
-            {
-                // A recv queue no peer can fill here (RecvQueueEntries 4096): what else crosses between the stack's reactor and
-                // the connection's. With the default 64, the managed stack's echo fails: see the reproduction below.
-                runner.Test($"move h2 ({stack}, {Describe(over)}): {Describe(shape)} while the connection is moved all the time (a deep recv queue)", () =>
-                    FlowControlUnderShuffle(over, shape, moves: true, queue: 4096));
-            }
-            runner.Test($"move h2 ({stack}, {Describe(over)}): control: {Describe(Shape.Echo)} without Rebalance", () =>
-                FlowControlUnderShuffle(over, Shape.Echo, moves: false, queue: 64));
+            // A recv queue no peer can fill here (RecvQueueEntries 4096): what else crosses between the stack's reactor and
+            // the connection's. With the default 64, the managed stack's echo fails: see the reproduction below.
+            runner.Test($"move h2 ({stack}, over a pipe around ours): {Describe(shape)} while the connection is moved all the time (a deep recv queue)", () =>
+                FlowControlUnderShuffle(shape, moves: true, queue: 4096));
         }
+        runner.Test($"move h2 ({stack}, over a pipe around ours): control: {Describe(Shape.Echo)} without Rebalance", () =>
+            FlowControlUnderShuffle(Shape.Echo, moves: false, queue: 64));
 
-        foreach (Foreign over in new[] { Foreign.Around, Foreign.Ssl })
-        {
-            runner.Test($"move h2 ({stack}, {Describe(over)}): requests are dispatched on the reactor the stack began on, wherever the connection is", () =>
-                StaysWhereItBegan(over));
+        runner.Test($"move h2 ({stack}, over a pipe around ours): requests are dispatched on the reactor the stack began on, wherever the connection is", () =>
+            StaysWhereItBegan());
 
-            runner.Test($"move h2 ({stack}, {Describe(over)}): the reactor the stack began on stops while its connection is on another: what becomes of the next request", () =>
-                BeganOnStops(over));
-        }
+        runner.Test($"move h2 ({stack}, over a pipe around ours): the reactor the stack began on stops while its connection is on another: what becomes of the next request", () =>
+            BeganOnStops());
 
         foreach (Ours ours in Enum.GetValues<Ours>())
         {
@@ -102,16 +84,13 @@ internal static class MoveHttp2OverPipesTests
         // (ioxide's pipe), or the connection is pinned to the stack's reactor; either way the busy reactor's thread is the one
         // that would receive, so what the peer sends waits in the socket, under TCP's flow control.
         runner.Test($"move h2 ({stack}, over ours): control: uploads sent while the reactor the stack and its connection are on is busy all arrive", () =>
-            UploadsWhileStackBusy(over: null, pinned: false));
-        foreach (Foreign over in new[] { Foreign.Around, Foreign.Ssl })
-        {
-            runner.Test($"move h2 ({stack}, {Describe(over)}, connection pinned): control: uploads sent while the reactor the stack is on is busy all arrive", () =>
-                UploadsWhileStackBusy(over, pinned: true));
-            runner.Pending($"move h2 ({stack}, {Describe(over)}): uploads sent while the reactor the stack began on is busy, its connection on another, all arrive", () =>
-                UploadsWhileStackBusy(over, pinned: false),
-                because: "an unpinned stack over a pipe of another kind reads through a hop to its reactor; the connection's reactor goes on receiving into its 64-entry recv queue, which overflows and resets the connection; such a connection is pinned (TcpOptions.Rebalance)",
-                failsWith: "the connection's recv queue overflowed: True");
-        }
+            UploadsWhileStackBusy(foreign: false, pinned: false));
+        runner.Test($"move h2 ({stack}, over a pipe around ours, connection pinned): control: uploads sent while the reactor the stack is on is busy all arrive", () =>
+            UploadsWhileStackBusy(foreign: true, pinned: true));
+        runner.Pending($"move h2 ({stack}, over a pipe around ours): uploads sent while the reactor the stack began on is busy, its connection on another, all arrive", () =>
+            UploadsWhileStackBusy(foreign: true, pinned: false),
+            because: "an unpinned stack over a pipe of another kind reads through a hop to its reactor; the connection's reactor goes on receiving into its 64-entry recv queue, which overflows and resets the connection; such a connection is pinned (TcpOptions.Rebalance)",
+            failsWith: "the connection's recv queue overflowed: True");
     }
 
     /// <summary>
@@ -121,11 +100,8 @@ internal static class MoveHttp2OverPipesTests
     public static void RegisterDiagnostics(Runner runner)
     {
         const string stack = "http2";
-        foreach (Foreign over in Enum.GetValues<Foreign>())
-        {
-            runner.Test($"move h2 diagnostic ({stack}, {Describe(over)}): {Describe(Shape.Echo)} while the connection is moved all the time (the default recv queue)", () =>
-                FlowControlUnderShuffle(over, Shape.Echo, moves: true, queue: 64));
-        }
+        runner.Test($"move h2 diagnostic ({stack}, over a pipe around ours): {Describe(Shape.Echo)} while the connection is moved all the time (the default recv queue)", () =>
+            FlowControlUnderShuffle(Shape.Echo, moves: true, queue: 64));
     }
 
     /// <summary>What a stack that follows its connection is given.</summary>
@@ -138,13 +114,6 @@ internal static class MoveHttp2OverPipesTests
         _ => "over our TLS pipe",
     };
 
-    private static string Describe(Foreign over) => over switch
-    {
-        Foreign.Around => "over a pipe around ours",
-        Foreign.Ssl => "over an SslStream, handshake pinned",
-        _ => "over an SslStream, handshake not pinned, as Playground/Http2/SslStream",
-    };
-
     private static string Describe(Shape shape) => shape switch
     {
         Shape.Big => "whole responses past the stream window come back whole",
@@ -154,50 +123,21 @@ internal static class MoveHttp2OverPipesTests
 
     // ---- the fleets ----------------------------------------------------------------------------------------------------
 
-    private static X509Certificate2 Certificate()
-    {
-        (string certPath, string keyPath) = TestCert.Ensure();
-        var certificate = X509Certificate2.CreateFromPemFile(certPath, keyPath);
-        return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null);
-    }
-
     /// <summary>A fleet whose connections each carry an HTTP/2 stack over a pipe of another kind.</summary>
-    private static MoveFleet ForeignFleet(int reactors, Foreign over, Func<IDuplexPipe, Task> serve, Action<TcpConnection, Reactor?>? began = null,
+    private static MoveFleet ForeignFleet(int reactors, Func<IDuplexPipe, Task> serve, Action<TcpConnection, Reactor?>? began = null,
         bool moves = true, ServerConfig? config = null, Action<TcpConnection>? ending = null)
     {
-        X509Certificate2? certificate = over == Foreign.Around ? null : Certificate();
         return new MoveFleet(reactors, async conn =>
         {
-            SslStream? ssl = null;
             try
             {
-                IDuplexPipe pipe;
-                if (over == Foreign.Around)
-                {
-                    pipe = new Around(new TcpConnectionDualPipe(conn));
-                }
-                else
-                {
-                    if (over == Foreign.Ssl)
-                    {
-                        conn.Pinned = true;
-                    }
-                    ssl = new SslStream(new TcpConnectionStream(conn), leaveInnerStreamOpen: false);
-                    await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
-                    {
-                        ServerCertificate = certificate,
-                        ApplicationProtocols = [SslApplicationProtocol.Http2],
-                    });
-                    conn.Pinned = false;
-                    pipe = new StreamDuplexPipe(ssl);
-                }
+                IDuplexPipe pipe = new Around(new TcpConnectionDualPipe(conn));
                 began?.Invoke(conn, Reactor.Current);   // where RunAsync begins, and with it the stack
                 await serve(pipe);
             }
             finally
             {
                 ending?.Invoke(conn);   // before the connection can be recycled, which clears what it knew
-                ssl?.Dispose();
                 conn.DecRef();
             }
         }, config, moves: moves);
@@ -327,11 +267,11 @@ internal static class MoveHttp2OverPipesTests
 
     // ---- the tests -----------------------------------------------------------------------------------------------------
 
-    private static void FlowControlUnderShuffle(Foreign over, Shape shape, bool moves, int queue)
+    private static void FlowControlUnderShuffle(Shape shape, bool moves, int queue)
     {
         ServerConfig config = MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 64, RecvQueueEntries = queue });
-        using var fleet = ForeignFleet(3, over, pipe => Serve(pipe, shape), moves: moves, config: config);
-        RequestsUnderShuffle(fleet, shape, moves, tls: over != Foreign.Around);
+        using var fleet = ForeignFleet(3, pipe => Serve(pipe, shape), moves: moves, config: config);
+        RequestsUnderShuffle(fleet, shape, moves, tls: false);
     }
 
     // A stack that follows its connection, with the default recv queue: whole responses past the window go out through
@@ -427,12 +367,12 @@ internal static class MoveHttp2OverPipesTests
 
     // The docs: over a pipe of another kind the stack stays on the reactor it began on; what it reads and flushes crosses
     // to the connection's.
-    private static void StaysWhereItBegan(Foreign over)
+    private static void StaysWhereItBegan()
     {
         Reactor? beganOn = null;
-        using var fleet = ForeignFleet(2, over, pipe => new Http2Connection(pipe).RunAsync(_ => Http2Response.Text($"{Reactor.Current?.ShardIndex}")),
+        using var fleet = ForeignFleet(2, pipe => new Http2Connection(pipe).RunAsync(_ => Http2Response.Text($"{Reactor.Current?.ShardIndex}")),
             (_, reactor) => beganOn = reactor);
-        using HttpClient client = H2Client(fleet.Port, over != Foreign.Around);
+        using HttpClient client = H2Client(fleet.Port, tls: false);
         string first = Get(client, "/");
         TcpConnection conn = fleet.TakeAccepted();
         Assert.True(beganOn is not null, "the stack began off every reactor");
@@ -447,12 +387,12 @@ internal static class MoveHttp2OverPipesTests
 
     // Over a pipe of another kind the stack is the reactor's it began on, wherever its connection is: once that reactor has
     // stopped, what does the connection, alive on another, do with the next request?
-    private static void BeganOnStops(Foreign over)
+    private static void BeganOnStops()
     {
         Reactor? beganOn = null;
-        using var fleet = ForeignFleet(2, over, pipe => new Http2Connection(pipe).RunAsync(_ => Http2Response.Text($"{Reactor.Current?.ShardIndex}")),
+        using var fleet = ForeignFleet(2, pipe => new Http2Connection(pipe).RunAsync(_ => Http2Response.Text($"{Reactor.Current?.ShardIndex}")),
             (_, reactor) => beganOn = reactor);
-        using HttpClient client = H2Client(fleet.Port, over != Foreign.Around);
+        using HttpClient client = H2Client(fleet.Port, tls: false);
         Assert.Equal("", Get(client, "/").Trim('0', '1'));
         TcpConnection conn = fleet.TakeAccepted();
         Reactor home = beganOn!;
@@ -699,7 +639,7 @@ internal static class MoveHttp2OverPipesTests
                     conn.DecRef();
                 }
             })
-            : ForeignFleet(2, Foreign.Around, pipe => ServeLength(pipe), (conn, reactor) =>
+            : ForeignFleet(2, pipe => ServeLength(pipe), (conn, reactor) =>
             {
                 beganOn = reactor;
                 conn.Pinned = pinned;
@@ -767,12 +707,12 @@ internal static class MoveHttp2OverPipesTests
     // The stack's reactor is busy (Moves.Hold) for half a second while a few uploads are sent, each answered with the length
     // that arrived. Over a pipe of another kind, unpinned, the connection is first moved off the reactor the stack began on,
     // which is what Rebalance does to a connection of a busy reactor.
-    private static void UploadsWhileStackBusy(Foreign? over, bool pinned, int chunk = 8 * 1024)
+    private static void UploadsWhileStackBusy(bool foreign, bool pinned, int chunk = 8 * 1024)
     {
         Reactor? beganOn = null;
         bool overflowed = false;
-        MoveFleet fleet = over is { } foreign
-            ? ForeignFleet(2, foreign, pipe => ServeLength(pipe), (conn, reactor) =>
+        MoveFleet fleet = foreign
+            ? ForeignFleet(2, pipe => ServeLength(pipe), (conn, reactor) =>
             {
                 beganOn = reactor;
                 conn.Pinned = pinned;
@@ -792,13 +732,13 @@ internal static class MoveHttp2OverPipesTests
             });
         using (fleet)
         {
-            using HttpClient client = H2Client(fleet.Port, over is Foreign.Ssl or Foreign.SslUnpinned);
+            using HttpClient client = H2Client(fleet.Port, tls: false);
             Assert.Equal("0", Get(client, "/"));
             TcpConnection conn = fleet.TakeAccepted();
             Reactor home = beganOn!;
             Reactor other = fleet.Reactors.Single(r => r != home);
             Reactor busy = home;
-            if (over is null)
+            if (!foreign)
             {
                 Moves.To(conn, other);   // the stack follows it
                 busy = other;

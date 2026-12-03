@@ -34,7 +34,6 @@ Tls/KtlsTx                    h1s     8443  /           -                   -
 Tls/Ktls                      h1s     8443  /           -                   -
 Tls/OpenSslPipes              h1s     8443  /           -                   -
 Tls/KtlsPipes                 h1s     8443  /           -                   -
-Tls/SslStream                 h1s     8443  /           -                   -
 Tls/MultiPort                 h1      8080  /           -                   -
 Tls/Sni                       h1s     8443  /           -                   -
 Tls/MtlsOpenSslPipes          none    -     -           -                   -
@@ -46,7 +45,6 @@ Http2/ManagedStreamedRequest  h2c     8080  /           -                   -
 Http2/ManagedStreamedResponse h2c     8080  /           -                   PLAYGROUND_CHUNKS=8 PLAYGROUND_CHUNK_BYTES=1024
 Http2/ManagedStreamedBoth     h2c     8080  /           -                   -
 Http2/Tls                     h2      8443  /           -                   -
-Http2/SslStream               h2      8443  /           -                   -
 Http2/Sni                     h2      8443  /           -                   -
 Http2/Rotate                  h2      8443  /           -                   PLAYGROUND_ROTATE_SECONDS=0
 

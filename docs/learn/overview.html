@@ -113,16 +113,16 @@ foreach (var t in threads) t.Join();</code></pre>
 
     <h2>Speaking a protocol</h2>
     <p>The runtime hands you bytes; a protocol package turns them into requests, and each takes an
-    <code>IDuplexPipe</code> so the same code runs over the ring, over kTLS, or over
-    <code>SslStream</code>. HTTP/2 and HTTP/3 each come twice - a bundled native, or the same
-    surface in pure C# with no native code at all:</p>
+    <code>IDuplexPipe</code> so the same code runs over the ring or over TLS. HTTP/2 and HTTP/3
+    each come twice - a bundled native, or the same surface in pure C# with no native code at
+    all:</p>
     <ul>
       <li><code>ioxide.http2</code> - HTTP/2, pure C#. h2c with prior
       knowledge, or h2 over TLS chosen by <a href="tls.html">ALPN</a>.</li>
       <li><code>ioxide.nghttp3</code> / <code>ioxide.http3</code> - HTTP/3, over
       <a href="../how-ioxide-does-h3.html">QUIC</a> from <code>ioxide.ngtcp2</code>.</li>
-      <li><a href="tls.html">TLS</a> - BoringSSL on the ring, kernel TLS as an opt-in, plus a
-      portable SslStream path. In the core package; no reference to add.</li>
+      <li><a href="tls.html">TLS</a> - BoringSSL on the ring, kernel TLS as an opt-in. In the core
+      package; no reference to add.</li>
     </ul>
 
     <h2>Where to go next</h2>

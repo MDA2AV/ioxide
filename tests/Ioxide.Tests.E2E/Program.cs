@@ -42,7 +42,7 @@ internal static class Program
         RebalanceTests.Register(runner);
         PipeReaderContractTests.Register(runner);
         WriteContractTests.Register(runner);
-        StreamContractTests.Register(runner);
+        AdapterEndTests.Register(runner);
         PipeValidityTests.Register(runner);
         TcpTimeoutTests.Register(runner);
         AcceptExhaustionTests.Register(runner);

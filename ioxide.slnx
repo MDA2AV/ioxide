@@ -58,7 +58,6 @@
     <Project Path="Playground/Tls/MultiPort/Playground.Tls.MultiPort.csproj" />
     <Project Path="Playground/Tls/OpenSsl/Playground.Tls.OpenSsl.csproj" />
     <Project Path="Playground/Tls/OpenSslPipes/Playground.Tls.OpenSslPipes.csproj" />
-    <Project Path="Playground/Tls/SslStream/Playground.Tls.SslStream.csproj" />
     <Project Path="Playground/Tls/Sni/Playground.Tls.Sni.csproj" />
   </Folder>
 
@@ -68,7 +67,6 @@
     <Project Path="Playground/Http2/ManagedStreamedRequest/Playground.Http2.ManagedStreamedRequest.csproj" />
     <Project Path="Playground/Http2/ManagedStreamedBoth/Playground.Http2.ManagedStreamedBoth.csproj" />
     <Project Path="Playground/Http2/Tls/Playground.Http2.Tls.csproj" />
-    <Project Path="Playground/Http2/SslStream/Playground.Http2.SslStream.csproj" />
     <Project Path="Playground/Http2/Sni/Playground.Http2.Sni.csproj" />
     <Project Path="Playground/Http2/Rotate/Playground.Http2.Rotate.csproj" />
   </Folder>

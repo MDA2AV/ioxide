@@ -63,7 +63,6 @@ HTTP/1.1 framed by hand.
 | [`Tls.Ktls`](Tls/Ktls/Program.cs) | 225 | **Full kernel TLS** - both directions in the kernel. Experimental: a TLS 1.3 KeyUpdate cannot be read through `IORING_OP_RECV`. | `ioxide` |
 | [`Tls.OpenSslPipes`](Tls/OpenSslPipes/Program.cs) | 186 | The default backend through an `IDuplexPipe`. | `ioxide` |
 | [`Tls.KtlsPipes`](Tls/KtlsPipes/Program.cs) | 184 | Full kTLS through an `IDuplexPipe`. Its serve loop is byte-identical to `Tls/OpenSslPipes` - over a pipe the backend is invisible. | `ioxide` |
-| [`Tls.SslStream`](Tls/SslStream/Program.cs) | 127 | The BCL `SslStream` over `TcpConnectionStream` - portable userspace TLS, the comparison point. | `ioxide` |
 | [`Tls.MultiPort`](Tls/MultiPort/Program.cs) | 176 | Plaintext on `:8080`, TLS on `:8081`, ONE pipe serve loop for both doors - multi-port made concrete. | `ioxide` |
 | [`Tls.Sni`](Tls/Sni/Program.cs) | 170 | One port, several hosts, a certificate each, chosen by the name in the handshake. | `ioxide` |
 | [`Tls.MtlsOpenSslPipes`](Tls/MtlsOpenSslPipes/Program.cs) | 219 | The client presents a certificate too, and the handler is told which peer it got. | `ioxide` |
@@ -83,7 +82,6 @@ samples are its body modes; the rest put the same HTTP/2 code over TLS, SNI and 
 | [`Http2.Tls`](Http2/Tls/Program.cs) | 234 | h2 **and** http/1.1 on one port, chosen by ALPN. The HTTP/2 code is unchanged - only the pipe differs. | `ioxide.http2` |
 | [`Http2.Sni`](Http2/Sni/Program.cs) | 167 | A certificate per host name under h2, and why the handshake name and `:authority` are not the same question. | `ioxide.http2` |
 | [`Http2.Rotate`](Http2/Rotate/Program.cs) | 247 | Renewing a certificate on a running server: one `TlsService` per reactor, so every one of them has to be rotated. | `ioxide.http2` |
-| [`Http2.SslStream`](Http2/SslStream/Program.cs) | 127 | The same HTTP/2 over the BCL `SslStream`, via a ten-line `Stream`-to-`IDuplexPipe` adapter. | `ioxide.http2` |
 
 ## HTTP/3
 
