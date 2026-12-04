@@ -22,8 +22,8 @@ internal static class AdapterEndTests
         runner.Pending("pipe: bytes the writer was given and never flushed reach the peer when the pipe is completed, as over TLS", () =>
         {
             Assert.Equal("hello", ServeAndComplete(flushFirst: false));
-        }, because: "#676: TcpConnectionPipeWriter.Complete only sets a flag (TcpConnectionPipeWriter.cs:93) and the plain dual pipe has no disposal; "
-                  + "TlsConnectionDualPipe.DisposeAsync flushes what is left (TlsConnectionDualPipe.cs:124-125)",
+        }, because: "#676: TcpConnectionPipeWriter.Complete only sets a flag and the plain dual pipe has no disposal; "
+                  + "TlsConnectionDualPipe.DisposeAsync flushes what is left",
            failsWith: "expected [hello], got []");
 
         runner.Test("pipe: control: the same bytes flushed before the pipe is completed reach the peer", () =>
