@@ -443,7 +443,8 @@ public sealed unsafe partial class Reactor
     // is what tears it down. So what it holds goes back.
     private void ReturnReleasedBuffers(TcpConnection conn)
     {
-        // Not claimed the way recycle claims it: a read left parked can still take more, for recycle to ask back.
+        // Not claimed the way recycle claims it, so recycle asks again. It finds nothing: since the let-go, nothing is
+        // delivered, so a read left parked takes nothing more.
         conn.BufferHolder?.ReleaseHeldBuffers();
         conn.DrainRecv();
     }
