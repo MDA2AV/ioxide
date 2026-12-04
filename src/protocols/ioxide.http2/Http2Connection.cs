@@ -305,7 +305,7 @@ public sealed partial class Http2Connection : IDisposable
                 await FlushPassAsync();
             }
 
-            bool ended = false;   // a read completed: the client's close, ReadTimeoutMs, an abort or a stop
+            bool ended = false;   // the read side ended: the client's close, ReadTimeoutMs, an abort or a stop
             while (!IsBroken)
             {
                 ReadResult read = await _pipe.Input.ReadAsync();
