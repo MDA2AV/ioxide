@@ -20,7 +20,7 @@ internal static class MoveClientTests
         runner.Test("ring pool: a rent takes the pool of the reactor the calling thread runs, and throws on a thread that runs none", () =>
         {
             var pools = new RingPool<Tag>[2];
-            using var fleet = new MoveFleet(2, static conn => { conn.DecRef(); return Task.CompletedTask; }, onStart: (i, r) =>
+            using var fleet = new MoveFleet(2, static conn => Task.CompletedTask, onStart: (i, r) =>
             {
                 pools[i] = new RingPool<Tag>(r);
                 pools[i].Add(new Tag(i == 0 ? "a" : "b"));
@@ -34,7 +34,7 @@ internal static class MoveClientTests
 
         runner.Test("ring pool: a reactor has one pool of a type - a second one throws while the first is not disposed, and once it is, the new one is the reactor's", () =>
         {
-            using var fleet = new MoveFleet(1, static conn => { conn.DecRef(); return Task.CompletedTask; });
+            using var fleet = new MoveFleet(1, static conn => Task.CompletedTask);
             var first = new RingPool<Tag>(fleet.A);   // made on the test's thread: a pool can be made on any
             first.Add(new Tag("first"));
             Assert.Equal("first", RentOn(fleet.A));
@@ -50,7 +50,7 @@ internal static class MoveClientTests
         runner.Test("ring pool: a resource belongs to the pool it was added to - adding it to another throws, and so does returning one no pool was given", () =>
         {
             var pools = new RingPool<Tag>[2];
-            using var fleet = new MoveFleet(2, static conn => { conn.DecRef(); return Task.CompletedTask; },
+            using var fleet = new MoveFleet(2, static conn => Task.CompletedTask,
                 onStart: (i, r) => pools[i] = new RingPool<Tag>(r));
 
             var tag = new Tag("a");
@@ -296,28 +296,21 @@ internal static class MoveClientTests
     // was refused.
     private static async Task RentAndTell(TcpConnection conn)
     {
-        try
+        while ((await MoveFleet.ReadText(conn)).Length > 0)
         {
-            while ((await MoveFleet.ReadText(conn)).Length > 0)
+            string line = $"read on {Reactor.Current!.ShardIndex}, ";
+            try
             {
-                string line = $"read on {Reactor.Current!.ShardIndex}, ";
-                try
-                {
-                    Tag item = await RingPool<Tag>.RentAsync();
-                    line += $"rented {item} on {Reactor.Current?.ShardIndex.ToString() ?? "-"}";
-                    RingPool<Tag>.Return(item);
-                }
-                catch (InvalidOperationException e) when (e.Message.Contains("a rent takes the pool of the reactor it runs on"))
-                {
-                    line += $"refused: {e.GetType().Name}";
-                }
-                conn.Write(Encoding.ASCII.GetBytes(line + "\n"));
-                await conn.FlushAsync();
+                Tag item = await RingPool<Tag>.RentAsync();
+                line += $"rented {item} on {Reactor.Current?.ShardIndex.ToString() ?? "-"}";
+                RingPool<Tag>.Return(item);
             }
-        }
-        finally
-        {
-            conn.DecRef();
+            catch (InvalidOperationException e) when (e.Message.Contains("a rent takes the pool of the reactor it runs on"))
+            {
+                line += $"refused: {e.GetType().Name}";
+            }
+            conn.Write(Encoding.ASCII.GetBytes(line + "\n"));
+            await conn.FlushAsync();
         }
     }
 

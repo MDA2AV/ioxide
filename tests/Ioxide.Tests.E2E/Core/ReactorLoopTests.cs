@@ -709,7 +709,8 @@ internal static class ReactorLoopTests
                 OnFault = (_, e) => fault.Value = e,
                 TcpHandle = connection =>
                 {
-                    // Nothing has been sent yet, so the read waits; the connection is held, its end is the continuation's.
+                    // Nothing has been sent yet, so the read waits. The handler returns at once: the reactor releases its ref,
+                    // which sends the client a FIN, but the read stays armed, so the client's request still runs the continuation.
                     ValueTask<RecvSnapshot> read = connection.ReadAsync();
                     if (!read.IsCompleted)
                     {
