@@ -17,10 +17,10 @@ namespace Ioxide.Tests;
 /// (Unit) has the cases around it over StrictClient, whose input is a default Pipe. There the connection's own close
 /// shows wherever the last stream ends, as that pipe's cancel ends a read already waiting. On ioxide's pipes a cancel
 /// aborts the connection (#673, #716), which would cut what is still being sent: there the server half-closes once its
-/// GOAWAY is out, the client staying connected, and the client's close ends the read. A client that closes once it has
-/// its answers, as Go's does, is served as well. The answers that go out with the GOAWAY arrive whole: two finished
-/// together, 1 MiB and a small one, to a client that reads late, and 8 MiB to a client reading in silence or crediting
-/// what it reads.
+/// GOAWAY is out, and reads on, dropping what the client sends, until the client's close ends the read. A client that
+/// closes once it has its answers, as Go's does, is served as well. The answers that go out with the GOAWAY arrive whole:
+/// two finished together, 1 MiB and a small one, to a client that reads late, and 8 MiB to a client reading in silence
+/// or crediting what it reads, every 16 KiB or every 512 KiB.
 /// </summary>
 internal static class Http2PeerGoAwayWireTests
 {
@@ -113,10 +113,12 @@ internal static class Http2PeerGoAwayWireTests
                 Assert.True(received.EndedSoonAfterGoAway, $"the server did not end the connection after its GOAWAY: {received}");
             });
 
-            foreach (bool credits in new[] { false, true })
+            // h2 clients credit what they read as they go (Go's every 4 KiB): every 16 KiB, an 8 MiB answer draws 512
+            // WINDOW_UPDATEs, far more than the connection's receive queue holds (RecvQueueEntries) unless they are read.
+            foreach (int every in new[] { 0, 16 * 1024, 512 * 1024 })
             {
-                bool crediting = credits;
-                string reader = crediting ? "a client crediting what it reads, as h2 clients do" : "a client reading in silence";
+                int step = every;
+                string reader = step == 0 ? "a client reading in silence" : $"a client crediting every {step / 1024} KiB it reads";
                 runner.Test($"h2 GOAWAY over {over}: an 8 MiB answer after the client's GOAWAY(NO_ERROR) arrives whole to {reader}, the server's GOAWAY(1, NO_ERROR) follows, and the server ends the connection", () =>
                 {
                     // The client's windows are open as far as they go, so the whole answer and the GOAWAY are written at
@@ -129,7 +131,7 @@ internal static class Http2PeerGoAwayWireTests
                     client.Send([.. Preface, .. Frame(SettingsType, 0, 0, settings), .. WindowUpdateFrame(0, int.MaxValue - 65535),
                         .. Frame(HeadersType, EndHeaders | EndStream, 1, GetBlock), .. GoAwayFrame(0, 0)]);
 
-                    Received received = client.ReadToEnd(20_000, creditEvery: crediting ? 512 * 1024 : 0);
+                    Received received = client.ReadToEnd(20_000, creditEvery: step);
                     Assert.True(received.Whole(1, LargeBody), $"the answer did not arrive whole: {received}");
                     Assert.Equal("GOAWAY 1 0x0", received.GoAway);
                     Assert.True(received.EndedSoonAfterGoAway, $"the server did not end the connection after its GOAWAY: {received}");
