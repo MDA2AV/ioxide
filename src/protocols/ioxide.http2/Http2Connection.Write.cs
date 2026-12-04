@@ -21,7 +21,7 @@ public sealed partial class Http2Connection
 {
     private bool _staged;      // bytes sit in the pipe writer, awaiting a flush
     private bool _flushing;    // a transport flush is in flight; the pipe writer is untouchable
-    private bool _writeDead;   // a flush faulted or reported the peer closed; the transport takes no more bytes, ever
+    private bool _writeDead;   // a flush faulted or reported the peer closed, or the write side is shut; the transport takes no more bytes, ever
 
     // Frames produced while a flush was in flight, in stage order. Drained into the pipe the
     // moment the flush completes, so wire order is exactly stage order.
@@ -203,6 +203,15 @@ public sealed partial class Http2Connection
             {
                 _pipe.Input.CancelPendingRead();
             }
+        }
+        else if (_shutdownWhenSent && !_flushing && !_disposed)
+        {
+            // The GOAWAY of a close outside a read pass is sent, with nothing queued behind it (CloseIfDrained). The FIN
+            // follows what was sent and the read side stays open, so the client's close ends the read loop, and what it
+            // sends meanwhile, credit for what it reads, is read rather than answered with a reset. Nothing more goes out.
+            _shutdownWhenSent = false;
+            _writeDead = true;
+            _tcp!.ShutdownWrite();
         }
     }
 

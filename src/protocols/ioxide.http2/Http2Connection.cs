@@ -110,6 +110,10 @@ public sealed partial class Http2Connection : IDisposable
     // The client has sent GOAWAY(NO_ERROR): it waits for the streams it has open, and the connection closes once they are done.
     private bool _peerGoingAway;
 
+    // That close came outside a read pass, over ioxide's TCP or TLS pipe: the write side shuts once the pump has sent the
+    // GOAWAY (EndTurn).
+    private bool _shutdownWhenSent;
+
     // The peer's flow-control windows, as WE must respect them when sending. 65535 until its
     // SETTINGS say otherwise, which is the RFC's default rather than a guess.
     private int _peerConnectionWindow = 65535;
@@ -611,16 +615,22 @@ public sealed partial class Http2Connection : IDisposable
         GoAway(Http2Error.NoError);
 
         // Outside a pass nothing else writes it, and the read loop waits on a read the client has no reason to end.
-        // The cancel ends that read: a default Pipe's cancel reaches a read already waiting, and on ioxide's TCP and TLS
-        // pipes it aborts the connection, which sends what was flushed before it first. The flush is started first, as
-        // the cancel can resume the loop before it returns, and the loop waits for that flush before its teardown.
+        // Over ioxide's TCP and TLS pipes the write side is shut once the GOAWAY is sent, behind every answer queued
+        // before it (EndTurn): the client sees the end, and its close ends that read. A cancel would abort the
+        // connection there, and with it what is still being sent. Over a pipe of another kind the cancel ends the read,
+        // as a default Pipe's reaches one already waiting; the flush is started first, as the cancel can resume the loop
+        // before it returns, and the loop waits for that flush before its teardown.
         if (!_passFlushPending)
         {
+            _shutdownWhenSent = _tcp is not null;
             if (!_flushing)
             {
                 _ = FlushDetachedAsync();
             }
-            _pipe.Input.CancelPendingRead();
+            if (_tcp is null)
+            {
+                _pipe.Input.CancelPendingRead();
+            }
         }
     }
 
