@@ -433,15 +433,18 @@ internal static class TcpSweepTests
         (string Name, ServerConfig Config, bool Skip)[] modes =
         [
             ("shared ring", Config(NoClocks), false),
-            ("ring per connection", Config(NoClocks) with { Incremental = new IncrementalOptions { MaxConnections = 8 } },
+            // More buffers than queue entries: each delivery takes a buffer of its own here, so the default 16 could never
+            // fill the 64 entries.
+            ("ring per connection", Config(NoClocks) with { Incremental = new IncrementalOptions { MaxConnections = 8, RecvSlots = 128 } },
                 !TestServer.KernelAtLeast(6, 12)),
         ];
 
         foreach ((string name, ServerConfig config, bool skip) in modes)
         {
-            runner.Test($"tcp/exit ({name}): a client that sends a byte per 16 KiB it reads after the handler let go still gets the whole answer, then the FIN", () =>
+            runner.Test($"tcp/exit ({name}): a client that sends 4 KiB per 16 KiB it reads after the handler let go still gets the whole answer, then the FIN", () =>
             {
                 const int Step = 16 * 1024;
+                byte[] talk = new byte[4 * 1024];   // a buffer's worth: one delivery, one buffer, in either mode
                 byte[] body = Pattern(8 * 1024 * 1024);
                 var letGo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -500,7 +503,7 @@ internal static class TcpSweepTests
                         nextByte += Step;
                         try
                         {
-                            stream.Write([0]);
+                            stream.Write(talk);
                             sentAfterLetGo++;
                         }
                         catch (IOException)
@@ -513,7 +516,7 @@ internal static class TcpSweepTests
 
                 Assert.True(letGo.Task.IsCompleted, "the handler never let go");
                 Assert.True(sentAfterLetGo > NoClocks.RecvQueueEntries,
-                    $"only {sentAfterLetGo} bytes sent after the let-go, too few to fill the receive queue, so this proved nothing");
+                    $"only {sentAfterLetGo} sends after the let-go, too few to fill the receive queue, so this proved nothing");
                 Assert.True(got.Length == body.Length && end == "FIN", $"the client got {got.Length} of {body.Length} bytes, then {end}");
                 Assert.True(got.GetBuffer().AsSpan(0, body.Length).SequenceEqual(body), "every byte arrived before the FIN, but not intact");
             }, skip: skip);

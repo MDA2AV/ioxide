@@ -105,7 +105,7 @@ internal static class LetGoBufferTests
             }
         });
 
-        runner.Test("shared ring: a read left parked when its handler let go strands nothing it takes later", () =>
+        runner.Test("shared ring: reads left parked when their handlers let go keep no buffer from the clients after them", () =>
         {
             const int Slots = 16;
             var letGo = new ConcurrentQueue<LetGo>();
@@ -256,19 +256,26 @@ internal static class LetGoBufferTests
             }, skip: skip);
         }
 
-        runner.Test("incremental: a client that keeps uploading after its handler let go is read to its close, not reset", () =>
+        runner.Test("incremental: a client that keeps uploading before and after its handler let go is read to its close, not reset", () =>
         {
             var letGo = new ConcurrentQueue<LetGo>();
             int port = Start(letGo, new ServerConfig { Incremental = new IncrementalOptions { MaxConnections = 8 } }, readTimeoutMs: 30_000);
 
-            using (Socket client = LetGoPeer(port))
+            using (Socket client = HoldingPeer(port, letGo))
             {
                 client.SendTimeout = GraceMs;
 
                 byte[] chunk = new byte[64 * 1024];
+                for (int i = 0; i < 2; i++)
+                {
+                    client.Send(chunk);   // past the ring, which the connection holds when its handler lets go
+                }
+                Thread.Sleep(100);
+                LetThemGo(letGo, [client]);
+
                 for (int i = 0; i < 256; i++)
                 {
-                    client.Send(chunk);   // 16 MiB: far past the ring, the queue and the socket buffers
+                    client.Send(chunk);   // 16 MiB more: far past the ring, the queue and the socket buffers
                 }
             }
 
