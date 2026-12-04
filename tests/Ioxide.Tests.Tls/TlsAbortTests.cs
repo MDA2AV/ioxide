@@ -29,7 +29,7 @@ internal static class TlsAbortTests
             (string certPath, string keyPath) = TestCert.Ensure();
             var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath };
             var pipes = new ConcurrentQueue<(TcpConnection Conn, TlsConnectionDualPipe Pipe)>();
-            using var ended = new SemaphoreSlim(0);
+            var ended = new SemaphoreSlim(0);   // not disposed: the second client's handler releases it after the test has ended
             (int port, Reactor reactor, _) = TestServer.StartConfigured(EchoHandler(pipes, ended), Config, r => TlsService.Start(r, options));
             Assert.True(ended.Wait(5_000), "the harness's probe never ended");   // so the pool is the clients' alone
 
