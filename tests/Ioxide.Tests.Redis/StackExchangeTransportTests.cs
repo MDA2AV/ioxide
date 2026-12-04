@@ -47,7 +47,8 @@ internal static class StackExchangeTransportTests
         runner.Pending("redis over SE.Redis: a command caught by a server-side close fails with the connection's error", () =>
         {
             Assert.Equal("RedisConnectionException", Get(redis, run, "/stranded"));
-        }, because: "StackExchange.Redis reports transport closes only for Stream-backed connections");
+        }, because: "StackExchange.Redis reports transport closes only for Stream-backed connections",
+           failsWith: "got [TaskCanceledException]", skip: !redisUp);
 
         // No stopper: each transport always has a receive on the ring, which the stop cancels.
         runner.Test("redis over SE.Redis: a reactor's stop closes the connections its multiplexer has on the ring", () =>
@@ -82,7 +83,7 @@ internal static class StackExchangeTransportTests
             var endpoint = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, TestServer.DeadPort());
 #pragma warning disable SER009   // the transport seam, which StackExchange.Redis drives on a reconnect
             var tls = new StackExchange.Redis.Configuration.TlsOptions(new ConfigurationOptions());
-            int before = FdCount.Stable();
+            int before = 0;
             string outcome = "";
             for (int i = 0; i < 8; i++)
             {
@@ -94,6 +95,13 @@ internal static class StackExchangeTransportTests
                 catch (AggregateException e)
                 {
                     outcome = e.InnerException!.GetType().Name;
+                }
+
+                if (i == 0)
+                {
+                    // Counted from here: the first connect loads assemblies, whose descriptors stay open for good. When this
+                    // test runs first, as with no server, nothing loaded them before.
+                    before = FdCount.Stable();
                 }
             }
 #pragma warning restore SER009
@@ -257,10 +265,14 @@ internal static class StackExchangeTransportTests
             case "/stranded":
             {
                 long id = (long)await db.ExecuteAsync("CLIENT", "ID");
-                await db.ExecuteAsync("CLIENT", "KILL", "ID", id, "SKIPME", "no");
+                // The GET is sent behind the kill, before its answer, so the server's close catches it. Sent after the
+                // answer, it could go out once the close was seen, on the next connection, and be answered.
+                Task kill = db.ExecuteAsync("CLIENT", "KILL", "ID", id, "SKIPME", "no");
+                Task<RedisValue> get = db.StringGetAsync(key);
+                await kill;
                 try
                 {
-                    await db.StringGetAsync(key);   // written behind the kill, as the server closes
+                    await get;
                     return "answered";
                 }
                 catch (Exception e)
