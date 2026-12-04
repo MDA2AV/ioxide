@@ -166,8 +166,9 @@ public sealed unsafe partial class TcpConnection
     /// <summary>
     /// The handler's release, made by the reactor once per connection when the handler's task ends
     /// (<c>RunHandlerAsync</c>), on the connection's reactor thread. A peer still connected gets a FIN; the
-    /// read side stays open until it closes, bounded by <see cref="TcpOptions.ReadTimeoutMs"/>. The connection
-    /// can be recycled there and then, and pooled for the next one accepted.
+    /// read side stays open until it closes, bounded by <see cref="TcpOptions.ReadTimeoutMs"/>, and what it sends
+    /// meanwhile is dropped, as nobody is left to read it. The connection can be recycled there and then, and
+    /// pooled for the next one accepted.
     /// </summary>
     internal void ReleaseHandlerRef()
     {

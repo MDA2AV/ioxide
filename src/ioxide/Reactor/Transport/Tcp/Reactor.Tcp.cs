@@ -160,12 +160,23 @@ public sealed unsafe partial class Reactor
             return;
         }
 
-
-        byte* ptr = hasBuf ? _bufSlab + (nuint)bid * (nuint)_recvBufferSize : null;
-        if (!conn.Complete(res, bid, hasBuf, ptr))
+        if (conn.HandlerReleased)
         {
-            CloseFromRecvOverflow(conn, gen);
-            return;
+            // Nobody reads a connection its handler let go: what its peer sends until its FIN goes straight back. Queued,
+            // RecvQueueEntries of it would end the connection, and with it what is still being sent.
+            if (hasBuf)
+            {
+                ReturnBufferDirect(bid);
+            }
+        }
+        else
+        {
+            byte* ptr = hasBuf ? _bufSlab + (nuint)bid * (nuint)_recvBufferSize : null;
+            if (!conn.Complete(res, bid, hasBuf, ptr))
+            {
+                CloseFromRecvOverflow(conn, gen);
+                return;
+            }
         }
 
         if ((flags & IORING_CQE_F_MORE) == 0)
@@ -250,8 +261,17 @@ public sealed unsafe partial class Reactor
             conn.KernelDone![bid] = true;
         }
 
+        if (conn.HandlerReleased)
+        {
+            // Nobody reads a connection its handler let go, as in shared mode: the slice is not queued, and its buffer goes
+            // back once the kernel is done with it, unless something queued before the let-go still holds it.
+            if (conn.KernelDone![bid] && conn.RefCount![bid] <= 0)
+            {
+                ReturnConnectionBuffer(conn, bid);
+            }
+        }
         // Grown into the last item, the slice is handed back with it: the buffer's count stays.
-        if (!conn.TryExtendRecv(res, bid, ptr))
+        else if (!conn.TryExtendRecv(res, bid, ptr))
         {
             conn.RefCount![bid]++;
             if (!conn.Complete(res, bid, hasBuffer: true, ptr))

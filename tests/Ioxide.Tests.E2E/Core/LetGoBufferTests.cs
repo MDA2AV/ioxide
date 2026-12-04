@@ -20,7 +20,11 @@ internal static class LetGoBufferTests
 
     private static readonly byte[] Big = new byte[8 * 1024 * 1024];   // far past what a 4 KiB window and the socket buffers hold
 
-    private sealed record LetGo(TcpConnection Conn, int Fd, string? Link);
+    private sealed record LetGo(TcpConnection Conn, int Fd, string? Link)
+    {
+        // An 'H' handler's: it lets go once this is set.
+        public TaskCompletionSource? Release { get; init; }
+    }
 
     // The queue is private, and how many deliveries it holds is how many buffers this connection took.
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_recv")]
@@ -126,7 +130,8 @@ internal static class LetGoBufferTests
                     Assert.True(Asked(next), "the new client was never answered: the let-go connections kept every buffer");
                 }
 
-                // Those reads take a buffer each, which only their holders know about.
+                // Sent after the let-go, so dropped: those reads take nothing, and before, a buffer each would have been
+                // known only to its holder.
                 foreach (Socket socket in parked)
                 {
                     socket.Send("x"u8);
@@ -233,8 +238,9 @@ internal static class LetGoBufferTests
                         }
                         else
                         {
-                            peers.Sockets.Add(LetGoPeer(port));
+                            peers.Sockets.Add(HoldingPeer(port, letGo));
                             peers.Sockets[0].Send(new byte[256 * 1024]);
+                            LetThemGo(letGo, peers.Sockets);
                         }
 
                         using Socket next = Connect(port);
@@ -354,7 +360,7 @@ internal static class LetGoBufferTests
         var peers = new List<Socket>();
         for (int i = 0; i < 5; i++)
         {
-            peers.Add(LetGoPeer(port));
+            peers.Add(HoldingPeer(port, letGo));
         }
 
         for (int round = 0; round < sendsEach; round++)
@@ -367,6 +373,7 @@ internal static class LetGoBufferTests
             Thread.Sleep(1);   // apart, so each is a recv of its own
         }
 
+        LetThemGo(letGo, peers);
         peers.ForEach(peer => peer.Dispose());
 
         // Many read timeouts, with every peer gone.
@@ -386,8 +393,9 @@ internal static class LetGoBufferTests
         Tcp = new TcpOptions { RecvQueueEntries = 64, ReadTimeoutMs = readTimeoutMs, SendTimeoutMs = 0 },
     };
 
-    // 'R' lets go, 'W' lets go with a read left parked, 'P' answers, 'E' echoes from here on, 'B' parks in a flush its
-    // peer won't drain, 'F' lets go with that flush in flight, and 'G' waits it out and returns with its input unread.
+    // 'R' lets go, 'H' lets go once released, with what came meanwhile unread, 'W' lets go with a read left parked, 'P'
+    // answers, 'E' echoes from here on, 'B' parks in a flush its peer won't drain, 'F' lets go with that flush in flight, and
+    // 'G' waits it out and returns with its input unread.
     private static async Task Handle(TcpConnection conn, ConcurrentQueue<LetGo> letGo)
     {
         bool echoing = false;
@@ -438,6 +446,15 @@ internal static class LetGoBufferTests
                     letGo.Enqueue(new LetGo(conn, conn.ClientFd, LinkOf(conn.ClientFd)));
                     return;
 
+                case 'H':
+                    var held = new LetGo(conn, conn.ClientFd, LinkOf(conn.ClientFd))
+                    {
+                        Release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+                    };
+                    letGo.Enqueue(held);
+                    await held.Release.Task;
+                    return;
+
                 case 'W':
                     _ = new TcpConnectionPipeReader(conn).ReadAsync();
                     return;
@@ -469,12 +486,37 @@ internal static class LetGoBufferTests
         return peer;
     }
 
-    // A buffer each, each seen to arrive, so the ring ends exactly dry with no recv having noticed.
+    // Connected, with its handler running and reading nothing until LetThemGo: what its peer sends meanwhile is queued, as
+    // what a peer sends after the let-go is dropped.
+    private static Socket HoldingPeer(int port, ConcurrentQueue<LetGo> letGo)
+    {
+        int before = letGo.Count;
+        Socket peer = Connect(port);
+        peer.Send("H"u8);
+        Assert.True(Eventually(() => letGo.Count > before), "the handler never started holding");
+        return peer;
+    }
+
+    // The holding handlers let go, with what their peers sent still queued: each peer gets the FIN of the release.
+    private static void LetThemGo(ConcurrentQueue<LetGo> letGo, List<Socket> peers)
+    {
+        foreach (LetGo gone in letGo)
+        {
+            gone.Release?.TrySetResult();
+        }
+
+        foreach (Socket peer in peers)
+        {
+            Assert.Equal(0, peer.Receive(new byte[16]));
+        }
+    }
+
+    // A buffer each, each seen to arrive before the let-go, so the ring ends exactly dry with no recv having noticed.
     private static void DryTheRing(int port, ConcurrentQueue<LetGo> letGo, int slots, List<Socket> peers)
     {
         for (int i = 0; i < 2; i++)
         {
-            peers.Add(LetGoPeer(port));
+            peers.Add(HoldingPeer(port, letGo));
         }
 
         int sent = 0;
@@ -487,6 +529,8 @@ internal static class LetGoBufferTests
                 Assert.True(Eventually(() => Queued(letGo) == sent), $"message {sent} never reached its queue");
             }
         }
+
+        LetThemGo(letGo, peers);
     }
 
     private static int Queued(ConcurrentQueue<LetGo> letGo)

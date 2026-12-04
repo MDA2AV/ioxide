@@ -696,6 +696,7 @@ internal static class ReactorLoopTests
             using var started = new ManualResetEventSlim();
             using var hung = new ManualResetEventSlim();
             int ran = 0;
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var reactor = new Reactor(0, new ServerConfig
             {
                 ReactorCount = 1,
@@ -709,7 +710,8 @@ internal static class ReactorLoopTests
                 OnFault = (_, e) => fault.Value = e,
                 TcpHandle = connection =>
                 {
-                    // Nothing has been sent yet, so the read waits; the connection is held, its end is the continuation's.
+                    // Nothing has been sent yet, so the read waits. The handler keeps the connection until the test is done:
+                    // what a peer sends after its handler let go is dropped, so a read left behind would never complete.
                     ValueTask<RecvSnapshot> read = connection.ReadAsync();
                     if (!read.IsCompleted)
                     {
@@ -720,7 +722,7 @@ internal static class ReactorLoopTests
                         });
                         hung.Set();
                     }
-                    return Task.CompletedTask;
+                    return held.Task;
                 },
             };
             var thread = new Thread(reactor.Run) { IsBackground = true };
@@ -740,6 +742,7 @@ internal static class ReactorLoopTests
             }
             finally
             {
+                held.TrySetResult();
                 reactor.Stop();
                 thread.Join(5_000);
             }
