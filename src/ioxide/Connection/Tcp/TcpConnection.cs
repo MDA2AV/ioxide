@@ -137,27 +137,23 @@ public sealed unsafe partial class TcpConnection
     }
 
     /// <summary>
-    /// Ends the connection for its handler, from any thread: a read waiting on it ends with the connection closed, and so
-    /// does a flush, the one waiting on a peer that stopped reading included; later reads and flushes end at once, and
-    /// what is written from then on is dropped. The reactor serving the connection does it on its next pass, after this
-    /// returns.
+    /// Ends the connection from code other than its handler, on another thread or another task on the reactor, while the
+    /// handler is parked in a read or a flush: that read or flush ends with the connection closed, later ones end at once,
+    /// and what is written from then on is dropped. A handler that can return should just return: that is the normal
+    /// ending, and the connection ends the same way. The reactor serving the connection does it on its next pass.
     /// </summary>
     /// <remarks>
-    /// The socket is then finished the way a connection whose handler returned is. What was flushed before the abort goes
-    /// out, <see cref="TcpOptions.ZeroCopySend"/> sends included, and then the FIN. What the peer sends from then on is
-    /// dropped, and the peer's close ends the connection.
+    /// The socket is finished as a returned handler's is: what was flushed before goes out,
+    /// <see cref="TcpOptions.ZeroCopySend"/> sends included, then the FIN; what the peer sends is dropped, and its close
+    /// ends the connection. <see cref="TcpOptions.ReadTimeoutMs"/>, from the FIN, which waits for the sends still out, and
+    /// <see cref="TcpOptions.SendTimeoutMs"/>, for a send a peer stopped reading, cut it once their time is up, and a peer
+    /// that sends after that is reset. With SendTimeoutMs at 0, a peer that stops reading holds it until it reads or closes.
     ///
-    /// It is a TCP-level end, which knows nothing of TLS: over TLS, nothing written after the abort is encrypted, and the
-    /// connection ends with a bare FIN, no close_notify, under BoringSSL and kTLS alike, so the peer can tell it was cut.
-    /// To end a TLS connection with its close_notify, cancel through its TLS pipe.
+    /// Over TLS, Abort() itself sends no close_notify and encrypts nothing more, so the connection ends with a bare FIN and
+    /// the peer can tell it was cut. A handler that disposes its TLS pipe before the posted abort runs closes TLS normally
+    /// first: close_notify, then the FIN. To end a TLS connection with its close_notify, cancel through its TLS pipe.
     ///
-    /// The clocks bound that, once their time is up, by shutting the socket both ways and closing it. A peer that sends
-    /// after that, or whose last bytes were still unread, is reset, and loses what it hadn't read yet; a silent one sees
-    /// the FIN it already had. <see cref="TcpOptions.ReadTimeoutMs"/> runs from the FIN, and the FIN waits for the sends
-    /// still out: a peer that stops reading holds the connection until <see cref="TcpOptions.SendTimeoutMs"/> after its
-    /// flush was handed over, and with that at 0, whatever ReadTimeoutMs is, until it reads or closes. With ReadTimeoutMs
-    /// at 0, a peer that reads it all but never closes holds it. Call it while the handler's task runs: once it has ended,
-    /// the pooled object may be serving another client.
+    /// Call it while the handler's task runs: once it has ended, the pooled object may be serving another client.
     /// </remarks>
     public void Abort() => Abort(Generation);
 
