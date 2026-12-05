@@ -49,8 +49,8 @@ public sealed class TlsConnectionDualPipe : IDuplexPipe, IAsyncDisposable
     /// <param name="connection">The accepted connection, post-handshake.</param>
     /// <param name="session">The session that handshake produced.</param>
     /// <param name="ownsSession">
-    /// When true (the default) disposing this also disposes <paramref name="session"/>, which is
-    /// what sends the closing close_notify.
+    /// When true (the default) disposing this also disposes <paramref name="session"/>, which sends the
+    /// closing close_notify where completing <see cref="Output"/> didn't.
     /// </param>
     public TlsConnectionDualPipe(TcpConnection connection, TlsSession session, bool ownsSession = true)
     {
@@ -76,16 +76,20 @@ public sealed class TlsConnectionDualPipe : IDuplexPipe, IAsyncDisposable
         }
 
         // Default is BoringSSL: encrypt before the bytes reach the slab. With kTLS opted in the
-        // kernel makes the records instead, so the plaintext connection's own writer is enough.
+        // kernel makes the records instead, so the plaintext connection's own writer is enough, with
+        // a close_notify ahead of the FIN when it completes.
         _writer = session.KernelTx
-            ? new TcpConnectionPipeWriter(connection)
+            ? new TcpConnectionPipeWriter(connection, kernelCloseNotify: true)
             : new TlsEncryptingPipeWriter(connection, session);
     }
 
     /// <summary>Decrypted request bytes.</summary>
     public PipeReader Input { get; }
 
-    /// <summary>Response bytes. Plaintext under kTLS TX; encrypted here otherwise.</summary>
+    /// <summary>
+    /// Response bytes. Plaintext under kTLS TX; encrypted here otherwise. Completing it ends the writing as TLS asks
+    /// (RFC 8446 6.1): what was written goes out, then a close_notify, then the FIN, and the read side stays open.
+    /// </summary>
     public PipeWriter Output => _writer;
 
     /// <summary>The connection this is a pipe over.</summary>
@@ -109,10 +113,11 @@ public sealed class TlsConnectionDualPipe : IDuplexPipe, IAsyncDisposable
             // The reactor has stopped, so nothing races the disposal: it goes on here.
         }
 
-        // Write side first, while the connection still sends: Complete() commits any advanced-but-
-        // unflushed plaintext into the slab, and the flush carries it out. The read side's disposal
-        // marks the connection closed when a read was left parked on a quiet peer (nothing else
-        // would release it), and after that a flush is a no-op - so this order is load-bearing.
+        // Write side first, while the connection still sends: Complete() ends the writing, sending any
+        // advanced-but-unflushed plaintext, then the close_notify and the FIN, unless the writer was
+        // completed already. The read side's disposal marks the connection closed when a read was left
+        // parked on a quiet peer (nothing else would release it), and after that a flush is a no-op - so
+        // this order is load-bearing.
         //
         // FlushIfIdleAsync rather than FlushAsync, because this flush is the connection's, not the
         // application's. A handler that left a flush in flight - wrote, stopped waiting on a peer
@@ -141,7 +146,7 @@ public sealed class TlsConnectionDualPipe : IDuplexPipe, IAsyncDisposable
 
             if (_ownsSession)
             {
-                _tls.Dispose();   // sends close_notify when the peer has not already closed, both modes
+                _tls.Dispose();   // sends a close_notify only where the writer's completion didn't, both modes
             }
         }
     }

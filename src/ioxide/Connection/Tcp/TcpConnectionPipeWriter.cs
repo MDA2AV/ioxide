@@ -10,10 +10,15 @@ namespace ioxide;
 /// async state machine or a second value-task source (see <see cref="IFlushListener"/>), so the
 /// adapter allocates nothing at steady state.
 /// </summary>
+/// <remarks>
+/// <see cref="Complete"/> ends the writing on the socket, as completing a <see cref="Pipe"/>'s writer ends what its
+/// reader gets: what was written goes out, the FIN after it, and the read side stays open.
+/// </remarks>
 public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<FlushResult>, IFlushListener
 {
     private readonly TcpConnection _conn;
     private readonly int _generation;
+    private readonly bool _kernelCloseNotify;   // the writer of a kTLS-transmit session, whose writing ends with a close_notify
 
     private ManualResetValueTaskSourceCore<FlushResult> _core = new()
     {
@@ -24,9 +29,17 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     private long _unflushed;
 
     public TcpConnectionPipeWriter(TcpConnection connection)
+        : this(connection, kernelCloseNotify: false)
+    {
+    }
+
+    // TlsConnectionDualPipe's writer under kTLS transmit: the kernel makes the records, and Complete sends a close_notify
+    // ahead of the FIN.
+    internal TcpConnectionPipeWriter(TcpConnection connection, bool kernelCloseNotify)
     {
         _conn = connection ?? throw new ArgumentNullException(nameof(connection));
         _generation = connection.Generation;
+        _kernelCloseNotify = kernelCloseNotify;
     }
 
     /// <summary>
@@ -38,12 +51,21 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     public override bool CanGetUnflushedBytes => true;
     public override long UnflushedBytes => _unflushed;
 
-    public override Memory<byte> GetMemory(int sizeHint = 0) => _conn.GetMemory(sizeHint);
+    public override Memory<byte> GetMemory(int sizeHint = 0)
+    {
+        ThrowIfCompleted();
+        return _conn.GetMemory(sizeHint);
+    }
 
-    public override Span<byte> GetSpan(int sizeHint = 0) => _conn.GetSpan(sizeHint);
+    public override Span<byte> GetSpan(int sizeHint = 0)
+    {
+        ThrowIfCompleted();
+        return _conn.GetSpan(sizeHint);
+    }
 
     public override void Advance(int bytes)
     {
+        ThrowIfCompleted();
         _conn.Advance(bytes);   // first: a count it refuses is not counted
         _unflushed += bytes;
     }
@@ -54,6 +76,11 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     /// </summary>
     public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
     {
+        if (_completed)
+        {
+            return new ValueTask<FlushResult>(new FlushResult(isCanceled: false, isCompleted: true));   // Complete sent it
+        }
+
         _unflushed = 0;
 
         if (_conn.TryFlushOrPark(this))
@@ -88,7 +115,57 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     /// </summary>
     public override void CancelPendingFlush() => _conn.Abort(_generation);
 
-    public override void Complete(Exception? exception = null) => _completed = true;
+    /// <summary>
+    /// Ends the writing on the socket: what was written and not flushed goes out, then the FIN, behind any flush still in
+    /// flight; the read side stays open. A faulted completion sends nothing more than the FIN, so it isn't dressed up as a
+    /// whole answer. Under kTLS transmit a close_notify goes ahead of the FIN, once a clean completion's bytes are out.
+    /// From any thread: off the connection's reactor it is posted there. A writer kept past its connection's life ends
+    /// nothing. Writing after it throws <see cref="InvalidOperationException"/>, as a <see cref="Pipe"/>'s writer does.
+    /// </summary>
+    public override void Complete(Exception? exception = null)
+    {
+        if (_completed)
+        {
+            return;
+        }
+        _completed = true;
+        _unflushed = 0;
+
+        if (_conn.Reactor.OnReactorThread)
+        {
+            End(exception);
+        }
+        else
+        {
+            _conn.RingHost.ScheduleOnReactor(s_end, (this, exception));
+        }
+    }
+
+    private static readonly Action<object?> s_end = static state =>
+    {
+        (TcpConnectionPipeWriter writer, Exception? exception) = ((TcpConnectionPipeWriter, Exception?))state!;
+        if (Reactor.Current is not null)
+        {
+            writer.End(exception);
+        }
+    };
+
+    // A connection already closed or aborted gets nothing from here: the transport's own ending is the end.
+    private void End(Exception? exception)
+    {
+        if (IsValid() && !_conn.IsClosed)
+        {
+            _conn.EndWrites(sendStaged: exception is null, kernelCloseNotify: _kernelCloseNotify && exception is null);
+        }
+    }
+
+    private void ThrowIfCompleted()
+    {
+        if (_completed)
+        {
+            throw new InvalidOperationException("Writing is not allowed after the writer was completed.");
+        }
+    }
 
     // IValueTaskSource<FlushResult> - forwards to the core armed in FlushAsync.
     FlushResult IValueTaskSource<FlushResult>.GetResult(short token) => _core.GetResult(token);
