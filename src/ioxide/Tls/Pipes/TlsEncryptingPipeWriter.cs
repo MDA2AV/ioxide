@@ -189,10 +189,11 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
     }
 
     /// <summary>
-    /// Aborts the connection (<see cref="TcpConnection.Abort()"/>): a flush waiting on it ends with the connection closed.
-    /// A writer kept past its connection's life aborts nothing.
+    /// Ends the connection as TLS asks, then aborts it (<see cref="TcpConnection.Abort()"/>): a close_notify after what was
+    /// flushed, nothing more encrypted, reads ended, and the FIN after the close_notify. A flush waiting on it ends with the
+    /// connection closed. A writer kept past its connection's life ends nothing.
     /// </summary>
-    public override void CancelPendingFlush() => _conn.Abort(_generation);
+    public override void CancelPendingFlush() => _tls.CancelEnd();
 
     /// <summary>
     /// Ends the writing: what was written and not flushed is encrypted and goes out, then a close_notify, then the FIN,

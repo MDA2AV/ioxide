@@ -154,6 +154,17 @@ public sealed unsafe partial class Reactor : IRingHost
         }
     }
 
+    // A SEND submitted at once, for the same reason as SubmitSendMsg: BoringSSL's close_notify after a TLS pipe's cancel,
+    // whose buffer stays valid until it completes. Reactor thread only.
+    internal void SubmitSendNow(int fd, nint buffer, int length, IRingCompletion completion)
+    {
+        ObjectDisposedException.ThrowIf(_stopRequested, this);
+        SubmitClientOpCore(IORING_OP_SEND, fd, buffer, length, offset: 0, completion);
+        while (_ring.SubmitAndWait(0) > 0)
+        {
+        }
+    }
+
     public void SubmitRecv(int fd, nint buffer, int length, IRingCompletion completion)
     {
         SubmitClientOp(IORING_OP_RECV, fd, buffer, length, offset: 0, completion);

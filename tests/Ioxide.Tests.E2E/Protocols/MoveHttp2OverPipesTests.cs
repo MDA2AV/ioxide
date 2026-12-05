@@ -533,11 +533,12 @@ internal static class MoveHttp2OverPipesTests
             return;
         }
 
-        // The cancel aborts the connection. The reactor that takes the connection sends the flush and takes the abort in
-        // the same pass, so the client reads "push" before the end, or the abort's shutdown fails the send first and it
-        // reads nothing.
+        // The cancel aborts the connection: the client reads what was flushed, then the FIN, and the connection is let go
+        // once the client closes too. The abort finds the flush claimed, by the flush queue it drains first or by the
+        // arrival that took it up in transit, so the client reads "push".
         string got = ReadToEnd(client);
-        Assert.True(got is "" or "push", $"the client read '{got}' before the connection ended");
+        Assert.Equal("push", got);
+        client.Shutdown(System.Net.Sockets.SocketShutdown.Both);
 
         // Its handler's read saw the end, and the connection was let go: the writer is past its life now.
         Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(fleet.A) + Moves.LiveOn(fleet.B) == 0, 5_000),

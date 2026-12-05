@@ -71,6 +71,21 @@ internal static class PipeCompleteTests
                 {
                     Aborted(m);
                 }, m.Skip, timeoutMs: 30_000);
+
+                runner.Test($"pipe cancel ({m.Name}): a TLS pipe's cancel gives what was flushed, then a close_notify, then the FIN", () =>
+                {
+                    Cancelled(m, Large: false);
+                }, m.Skip, timeoutMs: 30_000);
+
+                runner.Test($"pipe cancel ({m.Name}): a flush of 8 MiB to a slow reader, cancelled while it is out, goes on whole, then a close_notify, then the FIN", () =>
+                {
+                    Cancelled(m, Large: true);
+                }, m.Skip, timeoutMs: 60_000);
+
+                runner.Test($"pipe cancel ({m.Name}): TcpConnection.Abort() on a TLS connection gives what was flushed, then a bare FIN", () =>
+                {
+                    DirectAbort(m);
+                }, m.Skip, timeoutMs: 30_000);
             }
         }
     }
@@ -233,6 +248,128 @@ internal static class PipeCompleteTests
         Assert.True(completed.Task.Wait(5_000), "the handler never completed the writer");
         Assert.True(!client.CloseNotify, "a close_notify came after the abort");
         Assert.True(client.LastError != RawTlsStream.SslErrorSsl, $"the client met a record it couldn't decrypt after {total} bytes");
+    }
+
+    // A TLS pipe's cancel: what was flushed, then the TLS layer's end, a close_notify, then the TCP one, the FIN. Small: the
+    // answer flushed, then the reader's cancel. Large: 8 MiB flushed to a client that reads late and slowly, and the writer's
+    // cancel while that send is out, which goes on.
+    private static void Cancelled(Mode mode, bool Large)
+    {
+        int size = Large ? PipeCompleteTests.Large : 5;
+        (string certPath, string keyPath) = TestCert.Ensure();
+        var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = mode.KernelTx, KernelRx = mode.KernelRx };
+        var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        (int port, _, _) = TestServer.StartConfigured(async connection =>
+        {
+            TlsSession session;
+            try
+            {
+                session = await connection.Reactor.GetService<TlsService>()!.AcceptAsync(connection);
+            }
+            catch (IOException)
+            {
+                return;
+            }
+            await using var pipe = new TlsConnectionDualPipe(connection, session);
+            ReadResult go = await pipe.Input.ReadAsync();
+            pipe.Input.AdvanceTo(go.Buffer.End);
+
+            byte[] chunk = new byte[64 * 1024];
+            for (int sent = 0; sent < size;)
+            {
+                int n = Math.Min(chunk.Length, size - sent);
+                pipe.Output.Write(chunk.AsSpan(0, n));
+                sent += n;
+            }
+
+            if (!Large)
+            {
+                await pipe.Output.FlushAsync();
+                pipe.Input.CancelPendingRead();
+            }
+            else
+            {
+                ValueTask<FlushResult> flush = pipe.Output.FlushAsync();   // out to a client that doesn't read yet
+                await Task.Delay(200);
+                pipe.Output.CancelPendingFlush();
+                await flush;
+            }
+            cancelled.TrySetResult(true);
+            while (!(await pipe.Input.ReadAsync()).IsCompleted)
+            {
+                // the reads end with the abort
+            }
+        }, Config, r => TlsService.Start(r, options));
+
+        using RawTlsStream client = RawTlsStream.Connect(port);
+        client.Write("go"u8);
+        if (Large)
+        {
+            Thread.Sleep(500);
+        }
+        long total = 0;
+        byte[] buffer = new byte[16 * 1024];
+        for (int reads = 1; ; reads++)
+        {
+            int n = client.Read(buffer);
+            if (n == 0)
+            {
+                break;
+            }
+            total += n;
+            if (Large && reads % 4 == 0)
+            {
+                Thread.Sleep(1);
+            }
+        }
+
+        Assert.True(cancelled.Task.Wait(5_000), "the handler never cancelled");
+        Assert.Equal(size, total);
+        Assert.True(client.CloseNotify, $"{total} of {size} bytes, then {(client.BareEof ? $"the end without a close_notify (SSL error {client.LastError})" : "nothing")}");
+        Assert.True(client.FinFollows(3_000), "no FIN right after the close_notify");
+    }
+
+    // TcpConnection.Abort() is TCP's end alone: what was flushed, then a bare FIN, no close_notify and no reset.
+    private static void DirectAbort(Mode mode)
+    {
+        (string certPath, string keyPath) = TestCert.Ensure();
+        var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = mode.KernelTx, KernelRx = mode.KernelRx };
+        (int port, _, _) = TestServer.StartConfigured(async connection =>
+        {
+            TlsSession session;
+            try
+            {
+                session = await connection.Reactor.GetService<TlsService>()!.AcceptAsync(connection);
+            }
+            catch (IOException)
+            {
+                return;
+            }
+            await using var pipe = new TlsConnectionDualPipe(connection, session);
+            ReadResult go = await pipe.Input.ReadAsync();
+            pipe.Input.AdvanceTo(go.Buffer.End);
+            pipe.Output.Write("hello"u8);
+            await pipe.Output.FlushAsync();
+            connection.Abort();
+            while (!(await pipe.Input.ReadAsync()).IsCompleted)
+            {
+                // the reads end with the abort
+            }
+        }, Config, r => TlsService.Start(r, options));
+
+        using RawTlsStream client = RawTlsStream.Connect(port);
+        client.Write("go"u8);
+        long total = 0;
+        byte[] buffer = new byte[1024];
+        for (int n; (n = client.Read(buffer)) > 0;)
+        {
+            total += n;
+        }
+
+        Assert.Equal(5, total);
+        Assert.True(!client.CloseNotify && client.BareEof, "a close_notify came after TcpConnection.Abort()");
+        Assert.True(client.LastError != RawTlsStream.SslErrorSsl, "the client met a record it couldn't decrypt");
+        Assert.True(client.FinFollows(3_000), "the end was a reset, not a FIN");
     }
 
     private sealed class ServerSide

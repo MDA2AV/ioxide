@@ -18,7 +18,7 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
 {
     private readonly TcpConnection _conn;
     private readonly int _generation;
-    private readonly bool _kernelCloseNotify;   // the writer of a kTLS-transmit session, whose writing ends with a close_notify
+    private readonly ioxide.tls.TlsSession? _tls;   // the writer of a kTLS-transmit session, whose writing ends with a close_notify
 
     private ManualResetValueTaskSourceCore<FlushResult> _core = new()
     {
@@ -29,17 +29,17 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     private long _unflushed;
 
     public TcpConnectionPipeWriter(TcpConnection connection)
-        : this(connection, kernelCloseNotify: false)
+        : this(connection, tls: null)
     {
     }
 
-    // TlsConnectionDualPipe's writer under kTLS transmit: the kernel makes the records, and Complete sends a close_notify
-    // ahead of the FIN.
-    internal TcpConnectionPipeWriter(TcpConnection connection, bool kernelCloseNotify)
+    // TlsConnectionDualPipe's writer under kTLS transmit: the kernel makes the records, Complete sends a close_notify ahead of
+    // the FIN, and a cancel ends the TLS layer before the connection (TlsSession.CancelEnd).
+    internal TcpConnectionPipeWriter(TcpConnection connection, ioxide.tls.TlsSession? tls)
     {
         _conn = connection ?? throw new ArgumentNullException(nameof(connection));
         _generation = connection.Generation;
-        _kernelCloseNotify = kernelCloseNotify;
+        _tls = tls;
     }
 
     /// <summary>
@@ -111,9 +111,20 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
 
     /// <summary>
     /// Aborts the connection (<see cref="TcpConnection.Abort()"/>): a flush waiting on it ends with the connection closed.
-    /// A writer kept past its connection's life aborts nothing.
+    /// The writer of a TLS pipe under kTLS transmit ends the TLS layer first: a close_notify after what was flushed, then
+    /// the abort, whose FIN follows it. A writer kept past its connection's life aborts nothing.
     /// </summary>
-    public override void CancelPendingFlush() => _conn.Abort(_generation);
+    public override void CancelPendingFlush()
+    {
+        if (_tls is not null)
+        {
+            _tls.CancelEnd();
+        }
+        else
+        {
+            _conn.Abort(_generation);
+        }
+    }
 
     /// <summary>
     /// Ends the writing on the socket: what was written and not flushed goes out, then the FIN, behind any flush still in
@@ -155,7 +166,7 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     {
         if (IsValid() && !_conn.IsClosed)
         {
-            _conn.EndWrites(sendStaged: exception is null, kernelCloseNotify: _kernelCloseNotify && exception is null);
+            _conn.EndWrites(sendStaged: exception is null, kernelCloseNotify: _tls is not null && exception is null);
         }
     }
 

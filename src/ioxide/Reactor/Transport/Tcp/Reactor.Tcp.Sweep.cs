@@ -201,37 +201,36 @@ public sealed unsafe partial class Reactor
         shutdown(conn.ClientFd, SHUT_RDWR);
         conn.MarkClosed();
 
-        // A reactor without a ring, one the kernel refused or that never ran, has armed no recv to cancel.
-        if (_ring is not null)
+        // A reactor without a ring, one the kernel refused or that never ran, has armed no recv to cancel. Nor is there one
+        // to cancel past the loop: the teardown's walk comes before the ring's dispose, which ends every recv, and a loop
+        // that faulted on a full ring would have the cancel's SQE throw there, and skip the rest of the teardown.
+        if (_ring is not null && !_loopOver)
         {
             SubmitCancel(Tag(KindTcpRecv, (ushort)conn.TagGen, conn.Slot));
         }
     }
 
     /// <summary>
-    /// <see cref="TcpConnection.Abort()"/> on the reactor serving the connection: it ends as one whose time is up does.
-    /// A connection in another life, or not this reactor's, is left alone.
+    /// <see cref="TcpConnection.Abort()"/> on the reactor serving the connection: closed for its handler at once, and
+    /// finished as a let-go connection is, its flushed sends out before the FIN, what its peer sends dropped, and the
+    /// clocks behind it. A connection in another life, or not this reactor's, is left alone.
     /// </summary>
     internal void TcpAbort(TcpConnection conn, int generation)
     {
         int slot = conn.Slot;
-        if (conn.Generation != generation || (uint)slot >= (uint)_slots.Length || _slots[slot] != conn || conn.SweepClosed)
+        if (conn.Generation != generation || (uint)slot >= (uint)_slots.Length || _slots[slot] != conn || conn.SweepClosed || conn.Aborted)
         {
             return;
         }
 
         // What was flushed before the abort goes out ahead of its FIN: a flush asked for from another thread can still be
-        // in the flush queue, and a send waits in the ring until the pass submits it.
+        // in the flush queue. Its send then waits in the ring for the pass to submit it, and the FIN below waits for it
+        // (FlushOutstanding), so nothing has to be submitted here.
         DrainFlushQ();
-        while (_ring.SubmitAndWait(0) > 0)
-        {
-        }
 
-        TcpSweepClose(conn);
-        if (conn.UseZc && conn.FlushSubmitted)
-        {
-            ResetPeer(conn.ClientFd);   // a zero-copy send's buffer stays the kernel's until the peer takes it: the reset frees it
-        }
-        CloseCondemnedStarved();   // a recv parked on -ENOBUFS has no completion for the shutdown to end
+        conn.Aborted = true;
+        conn.MarkClosed();            // its reads end, and a flush the kernel doesn't have yet
+        conn.ReleaseAbortedFlush();   // and one it has: that send goes on
+        conn.ShutdownWrite();         // the FIN, behind the sends still out, zero-copy ones included
     }
 }
