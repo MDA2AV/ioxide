@@ -201,8 +201,10 @@ public sealed unsafe partial class Reactor
         shutdown(conn.ClientFd, SHUT_RDWR);
         conn.MarkClosed();
 
-        // A reactor without a ring, one the kernel refused or that never ran, has armed no recv to cancel.
-        if (_ring is not null)
+        // A reactor without a ring, one the kernel refused or that never ran, has armed no recv to cancel. Nor is there one
+        // to cancel past the loop: the teardown's walk comes before the ring's dispose, which ends every recv, and a loop
+        // that faulted on a full ring would have the cancel's SQE throw there, and skip the rest of the teardown.
+        if (_ring is not null && !_loopOver)
         {
             SubmitCancel(Tag(KindTcpRecv, (ushort)conn.TagGen, conn.Slot));
         }

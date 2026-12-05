@@ -106,6 +106,46 @@ internal static class ConnectionSlotTests
 
         RegisterWalk(runner, "tick", TcpSweep);
         RegisterWalk(runner, "stop", CloseTcpConnections);
+
+        // A loop that faulted on a full ring has no stop pass: the teardown's walk is each connection's first close, and the
+        // ring takes no more SQEs. Here a ring made on another thread stands in for it: this one's enters are refused
+        // (SINGLE_ISSUER), so its 8 entries are all the walk could take. (The review of #730 and #731.)
+        runner.Test("slots: the teardown's walk over a reactor whose ring takes no more SQEs closes every connection, and throws nothing", () =>
+        {
+            const int Count = 16;
+            var reactor = new Reactor(0, new ServerConfig { ReactorCount = 1, Tcp = new TcpOptions(), Udp = null });
+            Ring? ring = null;
+            var maker = new Thread(() => ring = Ring.Create(8));
+            maker.Start();
+            maker.Join();
+            RingOf(reactor) = ring!;
+            LoopOverOf(reactor) = true;   // as the teardown sets it, before its walk
+
+            var conns = new TcpConnection[Count];
+            for (int i = 0; i < Count; i++)
+            {
+                conns[i] = Tracked(reactor);
+                conns[i].InitRefs();
+            }
+
+            Exception? thrown = null;
+            try
+            {
+                CloseTcpConnections(reactor);
+            }
+            catch (Exception e)
+            {
+                thrown = e;
+            }
+
+            int closed = conns.Count(c => c.SweepClosed);
+            foreach (TcpConnection conn in conns)
+            {
+                conn.Dispose();
+            }
+            ring!.Dispose();
+            Assert.True(thrown is null && closed == Count, $"{closed} of {Count} closed; thrown: {thrown?.Message}");
+        });
     }
 
     // Both walks, over a table that has grown twice and has gaps at its start, all through it and at its end.
@@ -164,6 +204,12 @@ internal static class ConnectionSlotTests
     }
 
     private static TcpConnection? At(Reactor reactor, int slot, TcpConnection expected) => ConnAt(reactor, slot, (ushort)expected.TagGen);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_ring")]
+    private static extern ref Ring RingOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_loopOver")]
+    private static extern ref bool LoopOverOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Track")]
     private static extern void Track(Reactor reactor, TcpConnection conn);
