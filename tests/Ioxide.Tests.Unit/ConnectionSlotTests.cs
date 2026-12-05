@@ -109,7 +109,8 @@ internal static class ConnectionSlotTests
 
         // A loop that faulted on a full ring has no stop pass: the teardown's walk is each connection's first close, and the
         // ring takes no more SQEs. Here a ring made on another thread stands in for it: this one's enters are refused
-        // (SINGLE_ISSUER), so its 8 entries are all the walk could take. (The review of #730 and #731.)
+        // (SINGLE_ISSUER), so its 8 entries are all the walk could take. The teardown itself runs, so that the loop is
+        // marked over before its walk, not after. (The reviews of #730 and #731.)
         runner.Test("slots: the teardown's walk over a reactor whose ring takes no more SQEs closes every connection, and throws nothing", () =>
         {
             const int Count = 16;
@@ -119,7 +120,6 @@ internal static class ConnectionSlotTests
             maker.Start();
             maker.Join();
             RingOf(reactor) = ring!;
-            LoopOverOf(reactor) = true;   // as the teardown sets it, before its walk
 
             var conns = new TcpConnection[Count];
             for (int i = 0; i < Count; i++)
@@ -131,7 +131,7 @@ internal static class ConnectionSlotTests
             Exception? thrown = null;
             try
             {
-                CloseTcpConnections(reactor);
+                Teardown(reactor, startFailed: false);   // which disposes the ring
             }
             catch (Exception e)
             {
@@ -143,7 +143,6 @@ internal static class ConnectionSlotTests
             {
                 conn.Dispose();
             }
-            ring!.Dispose();
             Assert.True(thrown is null && closed == Count, $"{closed} of {Count} closed; thrown: {thrown?.Message}");
         });
     }
@@ -208,8 +207,8 @@ internal static class ConnectionSlotTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_ring")]
     private static extern ref Ring RingOf(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_loopOver")]
-    private static extern ref bool LoopOverOf(Reactor reactor);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Teardown")]
+    private static extern void Teardown(Reactor reactor, bool startFailed);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Track")]
     private static extern void Track(Reactor reactor, TcpConnection conn);
