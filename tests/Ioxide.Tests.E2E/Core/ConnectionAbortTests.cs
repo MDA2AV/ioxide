@@ -393,7 +393,8 @@ internal static class ConnectionAbortTests
         Task<string> outcome = OutcomeOf(outcomes, starved).Task;
         Assert.True(outcome.Wait(EndedWithinMs), $"the read was still waiting {EndedWithinMs} ms after the abort: {Moves.Describe(starved)}");
         Assert.Equal("read ended: closed", outcome.Result);
-        Assert.Equal("connection ended", Ending(starvedClient));   // the FIN, the client still connected
+        starvedClient.ReceiveTimeout = EndedWithinMs;
+        Assert.Equal(0, starvedClient.Receive(new byte[64]));   // the FIN, not a reset, the client still connected
 
         // Let go by the read clock, 500 ms from the FIN. (The holder's own read clock may end it too, by then.)
         bool Gone()

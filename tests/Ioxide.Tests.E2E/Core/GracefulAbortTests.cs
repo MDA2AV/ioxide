@@ -10,7 +10,9 @@ namespace Ioxide.Tests;
 /// <see cref="TcpConnection.Abort()"/> ends a connection for its handler at once, and finishes its socket as a let-go
 /// connection is: what was flushed goes out, then the FIN, and what the peer sends meanwhile is dropped. A send still out
 /// when the abort lands is not cut, nor is one under <see cref="TcpOptions.ZeroCopySend"/>, and the peer's last bytes, still
-/// unread in the socket when the abort lands, don't turn its end into a reset.
+/// unread in the socket when the abort lands, don't turn its end into a reset. All of it holds while the handler still
+/// runs: its connection drops what its peer sends and runs its read clock from the FIN, as a let-go one does, and what it
+/// writes while the aborted send is out is dropped.
 /// </summary>
 internal static class GracefulAbortTests
 {
@@ -30,7 +32,12 @@ internal static class GracefulAbortTests
             string mode = ownRings ? "ring per connection" : "shared ring";
             runner.Test($"abort ({mode}): the client's last bytes still unread in the socket, then Abort: the client gets every byte, then the FIN", () =>
                 AbortWithBytesUnread(ownRings), skip: ownRings && !TestServer.KernelAtLeast(6, 12));
+            runner.Test($"abort ({mode}): a connection aborted while its handler still runs drops what its client floods it with, and its read clock from the FIN cuts it", () =>
+                AbortedWhileRunning(ownRings), skip: ownRings && !TestServer.KernelAtLeast(6, 12));
         }
+
+        runner.Test("abort: what a handler writes and flushes after the abort let its flush go, the aborted send still out, is dropped: no throw, and the client gets exactly what was flushed, then the FIN",
+            WritesAfterAbortMidFlush);
     }
 
     // 8 MiB flushed to a client that reads 64 KiB every 5 ms: the abort comes once it has read 1 MiB, with most of the body
@@ -75,7 +82,10 @@ internal static class GracefulAbortTests
             {
                 if (aborted == 0 && got.Length >= 1024 * 1024)
                 {
-                    Assert.True(!flushEnded.Task.IsCompleted, "the flush was over before the abort, so this proves nothing");
+                    if (flushEnded.Task.IsCompleted)
+                    {
+                        throw new SkipException("the socket took the whole body before the client read 1 MiB, so no flush was out at the abort");
+                    }
                     conn.Abort();
                     aborted = Stopwatch.GetTimestamp();
                 }
@@ -174,6 +184,169 @@ internal static class GracefulAbortTests
         }
 
         Assert.True(total == Answer && end == "the FIN", $"the client got {total} of {Answer} bytes, then {end}");
+    }
+
+    // The handler reads the client's first bytes, then waits, reading nothing, while the test aborts the connection and the
+    // client floods it. The handler holds the connection the whole time, so it is the abort, not the let-go, that has the
+    // reactor drop the flood and run the read clock from the FIN. (The review of #735.)
+    private static void AbortedWhileRunning(bool ownRings)
+    {
+        var started = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var config = new ServerConfig
+        {
+            RecvBufferSize = 4096,
+            RecvSlots = 256,
+            Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 64, RecvQueueEntries = 64, ReadTimeoutMs = 500, SendTimeoutMs = 0 },
+        };
+        if (ownRings)
+        {
+            config = config with { Incremental = new IncrementalOptions { MaxConnections = 8 } };
+        }
+
+        int port = TestServer.StartConfigured(async conn =>
+        {
+            if (!await AnyByte(conn))
+            {
+                return;
+            }
+            started.TrySetResult(conn);
+            await gate.Task;   // alive, reading nothing
+        }, config).Port;
+
+        using Socket client = Connect(port);
+        client.SendTimeout = 1_000;
+        client.Send("go"u8);
+        Assert.True(started.Task.Wait(5_000), "the handler never started");
+        TcpConnection conn = started.Task.Result;
+        try
+        {
+            conn.Abort();
+            client.ReceiveTimeout = 3_000;
+            Assert.Equal(0, client.Receive(new byte[16]));   // the FIN, at once: nothing was being sent
+            long fin = Stopwatch.GetTimestamp();
+
+            var chunk = new byte[4096];
+            string end = "still open";
+            long sent = 0;
+            while (Stopwatch.GetElapsedTime(fin).TotalMilliseconds < 3_000)
+            {
+                try
+                {
+                    client.Send(chunk);
+                    sent += chunk.Length;
+                }
+                catch (SocketException e) when (e.SocketErrorCode == SocketError.TimedOut)
+                {
+                    // the window shut for a moment, the reactor behind on what it drops: send on
+                }
+                catch (SocketException e)
+                {
+                    end = $"{e.SocketErrorCode}";
+                    break;
+                }
+            }
+
+            double cutAfter = Stopwatch.GetElapsedTime(fin).TotalMilliseconds;
+            Assert.True(!conn.RecvOverflowed, $"the flood overflowed the aborted connection's receive queue: queued, not dropped ({end} after {sent} bytes)");
+            Assert.True(end is "ConnectionReset" or "Shutdown" && cutAfter is > 300 and < 2_500,
+                $"{end} {cutAfter:F0} ms after the FIN, with {sent} bytes sent");
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
+    }
+
+    // As AbortMidFlush, and once the abort has let the handler's flush go, it writes 112 KiB more every way there is and
+    // flushes them, while the aborted send is still out. (The review of #735.)
+    private static void WritesAfterAbortMidFlush()
+    {
+        byte[] body = Pattern(Body);
+        var flushing = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var flushEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var after = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        int port = TestServer.StartConfigured(async conn =>
+        {
+            if (!await AnyByte(conn))
+            {
+                return;
+            }
+
+            conn.Write(body);
+            ValueTask flush = conn.FlushAsync();
+            flushing.TrySetResult(conn);
+            await flush;
+            flushEnded.TrySetResult();
+            bool stillOut = Moves.FlushOutstandingOf(conn);
+            try
+            {
+                byte[] junk = new byte[64 * 1024];
+                Array.Fill(junk, (byte)0xEE);
+                conn.Write(junk);
+                Span<byte> span = conn.GetSpan(32 * 1024);
+                span.Slice(0, 32 * 1024).Fill(0xEE);
+                conn.Advance(32 * 1024);
+                Memory<byte> memory = conn.GetMemory(16 * 1024);
+                memory.Span.Slice(0, 16 * 1024).Fill(0xEE);
+                conn.Advance(16 * 1024);
+                await conn.FlushAsync();
+                after.TrySetResult($"wrote while the send was out: {stillOut}");
+            }
+            catch (Exception e)
+            {
+                after.TrySetResult($"threw {e.GetType().Name}: {e.Message} (send out: {stillOut})");
+            }
+        }, new ServerConfig
+        {
+            RecvBufferSize = 4096,
+            RecvSlots = 256,
+            Tcp = new TcpOptions { WriteSlabSize = 256 * 1024, PoolMax = 64, RecvQueueEntries = 64, ReadTimeoutMs = 0, SendTimeoutMs = 0 },
+        }).Port;
+
+        using Socket client = Connect(port);
+        client.Send("go"u8);
+        Assert.True(flushing.Task.Wait(5_000), "the handler never flushed");
+        TcpConnection conn = flushing.Task.Result;
+
+        var got = new MemoryStream(Body);
+        var buffer = new byte[64 * 1024];
+        bool aborted = false;
+        string end = "the FIN";
+        try
+        {
+            while (true)
+            {
+                if (!aborted && got.Length >= 1024 * 1024)
+                {
+                    if (flushEnded.Task.IsCompleted)
+                    {
+                        throw new SkipException("the socket took the whole body before the client read 1 MiB, so no flush was out at the abort");
+                    }
+                    conn.Abort();
+                    aborted = true;
+                }
+
+                int n = client.Receive(buffer);
+                if (n == 0)
+                {
+                    break;
+                }
+                got.Write(buffer, 0, n);
+                Assert.True(got.Length <= Body, $"{got.Length} bytes, past the {Body} sent");
+                Thread.Sleep(5);
+            }
+        }
+        catch (SocketException e)
+        {
+            end = $"{e.SocketErrorCode}";
+        }
+
+        Assert.True(after.Task.Wait(2_000), "the handler never got past its writes");
+        Assert.Equal("wrote while the send was out: True", after.Task.Result);
+        Assert.True(got.Length == Body && end == "the FIN", $"the client got {got.Length} of {Body} bytes, then {end}");
+        Assert.True(got.GetBuffer().AsSpan(0, Body).SequenceEqual(body), "every byte arrived before the FIN, but not intact");
     }
 
     // True for a delivery with bytes in it; false for the harness's listen probe, which connects and closes.
