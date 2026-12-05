@@ -11,7 +11,10 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// The TLS pipes' cancels abort the connection for the life the pipe was made for (#673): a pipe kept past that life
-/// aborts nothing.
+/// aborts nothing. <see cref="TcpConnection.Abort()"/> is a TCP-level end: over TLS the client gets what was flushed
+/// before it, then a bare FIN, no close_notify, under BoringSSL and kTLS alike. Nothing written after it is encrypted:
+/// a record encrypted and then dropped would put the session's sequence out of step with what the client gets. A
+/// connection that isn't aborted still ends with its close_notify.
 /// </summary>
 internal static class TlsAbortTests
 {
@@ -22,8 +25,19 @@ internal static class TlsAbortTests
         Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 64, RecvQueueEntries = 64 },
     };
 
-    public static void Register(Runner runner)
+    private const int Body = 8 * 1024 * 1024;
+
+    public static void Register(Runner runner, bool ktls)
     {
+        foreach (bool kernelTx in new[] { false, true })
+        {
+            string how = kernelTx ? "kTLS TX" : "BoringSSL";
+            runner.Test($"tls abort ({how}): Abort() mid-flush, a write flushed after it, the pipe disposed once the send is over, before the FIN: the client gets every byte flushed before, then a bare FIN, no close_notify, no decryption error",
+                () => AbortMidFlush(kernelTx), skip: kernelTx && !ktls);
+            runner.Test($"tls close ({how}): a pipe disposed once its flush has gone out, not aborted, still ends with close_notify",
+                () => CleanClose(kernelTx), skip: kernelTx && !ktls);
+        }
+
         runner.Test("tls abort: a TLS pipe kept past its connection's life aborts nothing: its cancels leave the object's next life serving", () =>
         {
             (string certPath, string keyPath) = TestCert.Ensure();
@@ -54,6 +68,240 @@ internal static class TlsAbortTests
             Assert.Equal("third", second.Exchange("third"));
             Assert.True(!again.IsClosed, "the next life was closed");
         });
+    }
+
+    // 8 MiB flushed through the pipe to a client reading slowly; the test aborts the connection, TcpConnection.Abort(), once
+    // the client has read 1 MiB. The handler then writes and flushes 1 KiB more, and disposes the pipe once the aborted
+    // send is over, off the reactor and back, so the send's completion can come in between: its dispose then finds nothing
+    // in flight, with the FIN still waiting for the tick. (The review of #735.)
+    private static void AbortMidFlush(bool kernelTx)
+    {
+        var disposed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        TlsConnectionDualPipe pipe = Serve(kernelTx, async (pipe, connection) =>
+        {
+            pipe.Output.Write(new byte[Body]);
+            await pipe.Output.FlushAsync();   // let go by the abort, the send still out
+            bool outAtRelease = Moves.FlushOutstandingOf(connection);
+
+            pipe.Output.Write(new byte[1024]);
+            await pipe.Output.FlushAsync();
+
+            for (int i = 0; i < 5_000 && Moves.FlushOutstandingOf(connection); i++)
+            {
+                await Task.Delay(1);
+                await new ReactorSwitch(connection.RingHost);
+            }
+            disposed.TrySetResult($"released with the send out {outAtRelease}, send over at dispose {!Moves.FlushOutstandingOf(connection)}");
+        }, out Client client);
+
+        using (client)
+        {
+            (long got, string end, bool closeNotify) = client.ReadToEnd(atBytes: 1024 * 1024, then: () =>
+            {
+                Assert.True(Moves.FlushOutstandingOf(pipe.Connection), "the flush was over before the abort, so this proves nothing");
+                pipe.Connection.Abort();
+            });
+
+            Assert.True(disposed.Task.Wait(5_000), "the handler never disposed its pipe");
+            Assert.Equal($"{Body} bytes, then the end, no close_notify [released with the send out True, send over at dispose True]",
+                $"{got} bytes, then {end}, {(closeNotify ? "a close_notify" : "no close_notify")} [{disposed.Task.Result}]");
+        }
+    }
+
+    // 64 KiB flushed and read, then the pipe disposed, with nothing aborted: the client gets its close_notify.
+    private static void CleanClose(bool kernelTx)
+    {
+        Serve(kernelTx, async (pipe, _) =>
+        {
+            pipe.Output.Write(new byte[64 * 1024]);
+            await pipe.Output.FlushAsync();
+        }, out Client client);
+
+        using (client)
+        {
+            (long got, string end, bool closeNotify) = client.ReadToEnd();
+            Assert.Equal("65536 bytes, then the end, a close_notify", $"{got} bytes, then {end}, {(closeNotify ? "a close_notify" : "no close_notify")}");
+        }
+    }
+
+    // A TLS server whose handler, once the client has said "go", runs answer and then disposes its pipe. Returns the pipe of
+    // the client's connection, and the client.
+    private static TlsConnectionDualPipe Serve(bool kernelTx, Func<TlsConnectionDualPipe, TcpConnection, Task> answer, out Client client)
+    {
+        (string certPath, string keyPath) = TestCert.Ensure();
+        var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = kernelTx };
+        var serving = new TaskCompletionSource<TlsConnectionDualPipe>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var config = new ServerConfig
+        {
+            RecvBufferSize = 4096,
+            RecvSlots = 256,
+            Tcp = new TcpOptions { WriteSlabSize = 64 * 1024, PoolMax = 64, RecvQueueEntries = 64, ReadTimeoutMs = 0, SendTimeoutMs = 0 },
+        };
+
+        int port = TestServer.StartConfigured(async connection =>
+        {
+            TlsSession? session = null;
+            TlsConnectionDualPipe? pipe = null;
+            try
+            {
+                session = await connection.Reactor.GetService<TlsService>()!.AcceptAsync(connection);
+                pipe = new TlsConnectionDualPipe(connection, session);
+                ReadResult asked = await pipe.Input.ReadAsync();
+                pipe.Input.AdvanceTo(asked.Buffer.End);
+                serving.TrySetResult(pipe);
+                await answer(pipe, connection);
+            }
+            catch
+            {
+                // the harness's listen probe fails the handshake
+            }
+            finally
+            {
+                if (pipe is not null)
+                {
+                    await pipe.DisposeAsync();
+                }
+                else
+                {
+                    session?.Dispose();
+                }
+            }
+        }, config, r => TlsService.Start(r, options)).Port;
+
+        client = Client.Connect(port);
+        client.Send("go"u8);
+        Assert.True(serving.Task.Wait(5_000), "the handler never started");
+        return serving.Task.Result;
+    }
+
+    // An SslStream client over a stream that keeps every byte the socket gave it, to tell from the records whether the
+    // server ended with a close_notify: a small record after the data, whose records here are all full-size.
+    private sealed class Client : IDisposable
+    {
+        private readonly TcpClient _tcp;
+        private readonly Recorder _raw;
+        private readonly SslStream _ssl;
+
+        private Client(TcpClient tcp, Recorder raw, SslStream ssl)
+        {
+            _tcp = tcp;
+            _raw = raw;
+            _ssl = ssl;
+        }
+
+        public static Client Connect(int port)
+        {
+            var tcp = new TcpClient { ReceiveBufferSize = 64 * 1024 };
+            tcp.Connect("127.0.0.1", port);
+            var raw = new Recorder(tcp.GetStream());
+            var ssl = new SslStream(raw, leaveInnerStreamOpen: false, (_, _, _, _) => true);
+            ssl.AuthenticateAsClient(new SslClientAuthenticationOptions { TargetHost = "localhost" });
+            tcp.ReceiveTimeout = 10_000;
+            return new Client(tcp, raw, ssl);
+        }
+
+        public void Send(ReadOnlySpan<byte> bytes) => _ssl.Write(bytes);
+
+        // Reads slowly to the end, running then once atBytes have come; the bytes, how it ended, and whether the last
+        // record was a close_notify.
+        public (long Got, string End, bool CloseNotify) ReadToEnd(long atBytes = long.MaxValue, Action? then = null)
+        {
+            long got = 0;
+            string end = "the end";
+            var buffer = new byte[64 * 1024];
+            try
+            {
+                while (true)
+                {
+                    if (then is not null && got >= atBytes)
+                    {
+                        then();
+                        then = null;
+                    }
+
+                    int n = _ssl.Read(buffer);
+                    if (n == 0)
+                    {
+                        break;
+                    }
+                    got += n;
+                    Thread.Sleep(2);
+                }
+            }
+            catch (Exception e)
+            {
+                end = $"{e.GetType().Name}: {e.Message} ({e.InnerException?.Message})";
+            }
+
+            return (got, end, _raw.EndsWithAlert());
+        }
+
+        public void Dispose()
+        {
+            _ssl.Dispose();
+            _tcp.Dispose();
+        }
+    }
+
+    // Passes a stream through, keeping what was read.
+    private sealed class Recorder(Stream inner) : Stream
+    {
+        private readonly MemoryStream _read = new();
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            int n = inner.Read(buffer);
+            _read.Write(buffer[..n]);
+            return n;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int n = await inner.ReadAsync(buffer, cancellationToken);
+            _read.Write(buffer.Span[..n]);
+            return n;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+        public override void Write(ReadOnlySpan<byte> buffer) => inner.Write(buffer);
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => inner.WriteAsync(buffer, cancellationToken);
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => inner.WriteAsync(buffer, offset, count, cancellationToken);
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        // Whether the last whole record read is an alert: one of type 21 (TLS 1.2), or a TLS 1.3 record far smaller than
+        // the full-size data records before it. A close_notify is the one alert sent here.
+        public bool EndsWithAlert()
+        {
+            byte[] raw = _read.GetBuffer();
+            int length = (int)_read.Length;
+            int type = -1, size = -1;
+            for (int offset = 0; offset + 5 <= length;)
+            {
+                int recordSize = (raw[offset + 3] << 8) | raw[offset + 4];
+                if (offset + 5 + recordSize > length)
+                {
+                    break;
+                }
+                type = raw[offset];
+                size = recordSize;
+                offset += 5 + recordSize;
+            }
+            return type == 21 || (type == 23 && size < 64);
+        }
     }
 
     // Echoes what the client sends through a TlsConnectionDualPipe until the connection ends; each pipe is kept.
