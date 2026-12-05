@@ -662,6 +662,66 @@ public sealed unsafe class TlsSession : IDisposable
     }
 
     /// <summary>
+    /// A TLS pipe's cancel: the TLS layer ends first, then TCP. A close_notify goes out after what was flushed, the send
+    /// the abort lets go on included, then the TCP abort (<see cref="TcpConnection.Abort()"/>): reads end, nothing more is
+    /// encrypted, and the FIN follows the close_notify. From any thread: it runs on the reactor serving the connection. A
+    /// session past its connection's life, or a connection already closed, ends nothing here.
+    /// </summary>
+    internal void CancelEnd() => _conn.RingHost.ScheduleOnReactor(s_cancelEnd, this);
+
+    private static readonly Action<object?> s_cancelEnd = static state => ((TlsSession)state!).CancelEndOnReactor();
+
+    private void CancelEndOnReactor()
+    {
+        if (Reactor.Current is not { } reactor || _conn.Generation != _generation || _conn.IsClosed || _disposed)
+        {
+            return;
+        }
+
+        byte[]? record = null;
+        if (!KernelTx && !_conn.CloseNotifyQueued)
+        {
+            record = TakeCloseNotifyRecord();
+        }
+        if (KernelTx || record is not null || _conn.CloseNotifyQueued)
+        {
+            _conn.QueueCloseNotifyForAbort(record);
+        }
+        reactor.TcpAbort(_conn, _generation);
+    }
+
+    // BoringSSL's close_notify, made now and taken out of the write BIO into a pinned array, which a cancel sends on the
+    // ring after its abort has closed the slab. Null when there is none: the handshake never completed, or SSL_shutdown
+    // failed.
+    private byte[]? TakeCloseNotifyRecord()
+    {
+        if (BoringSsl.SSL_in_init(_ssl) != 0)
+        {
+            return null;
+        }
+
+        if (BoringSsl.SSL_shutdown(_ssl) < 0)
+        {
+            BoringSsl.ERR_clear_error();   // the reactor's error queue is every connection's
+            return null;
+        }
+
+        int pending = (int)BoringSsl.BIO_ctrl_pending(_wbio);
+        if (pending <= 0)
+        {
+            return null;
+        }
+
+        byte[] record = GC.AllocateUninitializedArray<byte>(pending, pinned: true);
+        int n;
+        fixed (byte* p = record)
+        {
+            n = BoringSsl.BIO_read(_wbio, p, pending);
+        }
+        return n == pending ? record : null;
+    }
+
+    /// <summary>
     /// The close_notify, when BoringSSL owns the write side, into the connection's slab behind what is staged there, so
     /// that the connection's own send carries it out whole (TlsEncryptingPipeWriter.Complete). False when there is none to
     /// send: the handshake never completed, or SSL_shutdown failed.

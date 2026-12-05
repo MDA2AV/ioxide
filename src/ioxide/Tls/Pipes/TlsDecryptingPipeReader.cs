@@ -112,10 +112,11 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
         => _plain.Reader.AdvanceTo(consumed, examined);
 
     /// <summary>
-    /// Aborts the connection (<see cref="TcpConnection.Abort()"/>): a read waiting on it ends with the connection closed.
-    /// A reader kept past its connection's life aborts nothing.
+    /// Ends the connection as TLS asks, then aborts it (<see cref="TcpConnection.Abort()"/>): a close_notify after what was
+    /// flushed, nothing more encrypted, reads ended, and the FIN after the close_notify. A read waiting on it ends with the
+    /// connection closed. A reader kept past its connection's life ends nothing.
     /// </summary>
-    public override void CancelPendingRead() => _conn.Abort(_generation);
+    public override void CancelPendingRead() => _session.CancelEnd();
 
     public override void Complete(Exception? exception = null)
     {

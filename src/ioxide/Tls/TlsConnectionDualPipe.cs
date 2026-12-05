@@ -67,7 +67,7 @@ public sealed class TlsConnectionDualPipe : IDuplexPipe, IAsyncDisposable
             // reader serves it. The one thing it cannot know about is plaintext the HANDSHAKE
             // decrypted - that lives in the session, and for h2 it is the connection preface.
             Input = new TlsProloguePipeReader(new TcpConnectionPipeReader(connection),
-                session.DrainPlaintext());
+                session.DrainPlaintext(), session);
         }
         else
         {
@@ -79,7 +79,7 @@ public sealed class TlsConnectionDualPipe : IDuplexPipe, IAsyncDisposable
         // kernel makes the records instead, so the plaintext connection's own writer is enough, with
         // a close_notify ahead of the FIN when it completes.
         _writer = session.KernelTx
-            ? new TcpConnectionPipeWriter(connection, kernelCloseNotify: true)
+            ? new TcpConnectionPipeWriter(connection, session)
             : new TlsEncryptingPipeWriter(connection, session);
     }
 
