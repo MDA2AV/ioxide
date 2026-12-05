@@ -14,10 +14,11 @@ namespace ioxide.tls;
 ///   read     TcpConnectionPipeReader         TlsDecryptingPipeReader
 ///   write    TcpConnectionPipeWriter         TlsEncryptingPipeWriter
 ///
-/// The kTLS column is the plaintext connection's own reader and writer, reused unchanged: with the
-/// kernel doing the crypto there is nothing for a TLS-specific half to do. The BoringSSL column is
-/// the pair that has to exist - one decrypts into a Pipe it owns, the other encrypts before the
-/// bytes reach the slab.
+/// The kTLS column is the plaintext connection's own reader and writer, given the session for the
+/// end alone: with the kernel doing the crypto there is nothing else for a TLS-specific half to do.
+/// The BoringSSL column is the pair that has to exist - one decrypts into a Pipe it owns, the other
+/// encrypts before the bytes reach the slab. Either way, completing the writer ends the writing with
+/// a close_notify, and a cancel ends the TLS layer before the connection.
 /// </code>
 ///
 /// <see cref="TlsOptions.KernelRx"/> and <see cref="TlsOptions.KernelTx"/> express intent;
