@@ -20,10 +20,11 @@ namespace Ioxide.Tests;
 /// what the client sends, until its GOAWAY is out, half-closes, and lets the connection go at the client's next frame.
 /// The reactor then drops what the client sends and closes the connection ReadTimeoutMs after the FIN, unless the client
 /// closes first: one that closes once it has its answers, as Go's does, and one that keeps sending after the FIN are
-/// both served. The answers that go out with the GOAWAY arrive whole: two finished together, 1 MiB and a small one, to
-/// a client that reads late, and 8 MiB to a client reading in silence or crediting what it reads, every 16 KiB or every
-/// 512 KiB, and every 16 KiB after a close inside the read pass. Each runs over TCP, TLS, and kTLS both ways where the
-/// kernel has its tls module.
+/// both served. A client still reading the answer by then is reset if it sends anything, such as credit; a silent one,
+/// or one with ReadTimeoutMs 0, gets it all. The answers that go out with the GOAWAY arrive whole: two finished
+/// together, 1 MiB and a small one, to a client that reads late, and 8 MiB to a client reading in silence or crediting
+/// what it reads, every 16 KiB or every 512 KiB, and every 16 KiB after a close inside the read pass. Each runs over TCP,
+/// TLS, and kTLS both ways where the kernel has its tls module.
 /// </summary>
 internal static class Http2PeerGoAwayWireTests
 {
