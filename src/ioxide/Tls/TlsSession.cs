@@ -72,6 +72,9 @@ public sealed unsafe class TlsSession : IDisposable
 
     internal bool IsCurrentLife => _conn.Generation == _generation;
 
+    // The SSL is freed: nothing may call into it any more.
+    internal bool IsDisposed => _disposed;
+
     private bool PeekKernelCloseNotify()
     {
         if (_alertPeeked || _conn is not { IsClosed: true } conn || conn.Generation != _generation)
@@ -606,8 +609,9 @@ public sealed unsafe class TlsSession : IDisposable
         // truncation, whichever backend owns the write side - also when the peer closed first, which
         // RFC 8446 6.1 asks of both sides. Skip where a raw send cannot go out cleanly: into a send
         // the ring still has, past the write shutdown - which a reactor teardown marks too - or once the
-        // connection was recycled, when the fd may be someone else's.
-        if (_conn.Generation == _generation && !_conn.FlushOutstanding && !_conn.WriteShutdownDone)
+        // connection was recycled, when the fd may be someone else's. And skip one already on its way,
+        // ahead of the FIN, from the pipe writer's Complete.
+        if (_conn.Generation == _generation && !_conn.FlushOutstanding && !_conn.WriteShutdownDone && !_conn.CloseNotifyQueued)
         {
             if (KernelTx)
             {
@@ -642,6 +646,28 @@ public sealed unsafe class TlsSession : IDisposable
             CryptographicOperations.ZeroMemory(ClientSecret);
             ClientSecret = null;
         }
+    }
+
+    /// <summary>
+    /// The close_notify, when BoringSSL owns the write side, into the connection's slab behind what is staged there, so
+    /// that the connection's own send carries it out whole (TlsEncryptingPipeWriter.Complete). False when there is none to
+    /// send: the handshake never completed, or SSL_shutdown failed.
+    /// </summary>
+    internal bool StageCloseNotify(TcpConnection connection)
+    {
+        if (BoringSsl.SSL_in_init(_ssl) != 0)
+        {
+            return false;
+        }
+
+        if (BoringSsl.SSL_shutdown(_ssl) < 0)
+        {
+            BoringSsl.ERR_clear_error();   // the reactor's error queue is every connection's
+            return false;
+        }
+
+        StageRecords(connection);
+        return true;
     }
 
     /// <summary>
