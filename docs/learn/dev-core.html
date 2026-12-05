@@ -158,8 +158,8 @@ int    low  = (int)(uint)cqe.user_data;   // recv and send: the connection's slo
         if (_incremental) DrainReturnQIncremental();   // buffer returns from off-reactor handlers
         else DrainReturnQ();
         DrainFlushQ();       // flushes
-        DrainRecycleQ();     // connection teardowns
         DrainRemoteOps();    // client-op submissions
+        DrainPostQ();        // posted work, a recycle made off the reactor among it
 
         int rc = Ring.SubmitAndWait(1);   // submit everything staged, wait for &gt;= 1 CQE
         if (rc &lt; 0 &amp;&amp; rc != -EINTR &amp;&amp; rc != -EAGAIN &amp;&amp; rc != -EBUSY)
@@ -274,7 +274,8 @@ private void OnTimerTick()
     (a multishot <code>POLL_ADD</code> turns that into a CQE): a bounded lock-free
     <code>Mpsc&lt;ushort&gt;</code> for buffer returns, an <code>Mpsc&lt;ulong&gt;</code> for flushes
     (packing <code>(generation &lt;&lt; 32) | slot</code>), and <code>ConcurrentQueue</code>s for
-    connection recycles and client-op submissions (ref types). Every public entry point first checks
+    client-op submissions and posted work (ref types). A connection recycled off the reactor is
+    posted. Every public entry point first checks
     <code>CurrentManagedThreadId == reactorThreadId</code> and takes a direct, queue-free fast path
     when already on the reactor.</p>
 <p class="src"><b>Reactor.cs</b> · every hand-off entry point fast-paths when it is already on the reactor thread</p>

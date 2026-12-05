@@ -109,8 +109,8 @@ foreach (var t in threads) t.Join();</code></pre>
 
     <h2>Speaking a protocol</h2>
     <p>The runtime hands you bytes; a protocol package turns them into requests, and each takes an
-    <code>IDuplexPipe</code> so the same code runs over the ring or over TLS. HTTP/2 and HTTP/3
-    each come twice - a bundled native, or the same surface in pure C# with no native code at
+    <code>IDuplexPipe</code> so the same code runs over the ring or over TLS. HTTP/2 is pure C#;
+    HTTP/3 comes twice - a bundled native, or the same surface in pure C# with no native code at
     all:</p>
     <ul>
       <li><code>ioxide.http2</code> - HTTP/2, pure C#. h2c with prior

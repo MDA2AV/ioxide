@@ -71,7 +71,7 @@ HTTP/1.1 framed by hand.
 ## HTTP/2
 
 `ioxide.http2` is pure C#: framing, HPACK and flow control, with no native code. The `Managed*`
-samples are its body modes; the rest put the same HTTP/2 code over TLS, SNI and `SslStream`.
+samples are its body modes; the rest put the same HTTP/2 code over TLS, SNI and certificate renewal.
 
 | Project | Lines | Shows | Packages |
 | --- | --- | --- | --- |

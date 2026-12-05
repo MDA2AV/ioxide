@@ -142,7 +142,7 @@ private static void KeylogCallback(nint ssl, nint line)
     <code>conn.SendOpFlags = 0</code> clears <code>MSG_WAITALL</code> (kTLS rejects it; the
     reactor's partial-send loop preserves correctness). From the next write on the kernel produces
     the records - which is what makes the kTLS samples' bare <code>conn.Write</code> legal on a
-    session that reports <code>KernelTx</code>, and nowhere else: elsewhere it throws. <code>TlsSession.Write</code> is
+    session that reports <code>KernelTx</code>, and nowhere else: elsewhere it puts cleartext on the wire. <code>TlsSession.Write</code> is
     correct in either mode, which is why every other sample goes through it. With
     <code>KernelRx</code> also on, the RX keys are programmed with the record sequence advanced past
     whatever the handshake already consumed. A partial record left behind holds the handoff until

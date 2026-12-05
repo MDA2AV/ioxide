@@ -264,8 +264,8 @@ if (tls.NegotiatedAlpn == "h2")
     <code>connection.Write</code> is only right where the kernel encrypts. That is the session's
     <code>KernelTx</code>, not the option's: a client whose FIN came in with its Finished is served by
     BoringSSL even with the option on. Anywhere BoringSSL encrypts, the connection's own writes
-    (<code>Write</code>, <code>GetSpan</code>, <code>ReadFileAsync</code>) throw rather than put
-    <b>cleartext on the wire</b>.</p>
+    (<code>Write</code>, <code>GetSpan</code>, <code>ReadFileAsync</code>) put <b>cleartext on the
+    wire</b>: nothing refuses them, so go by the session.</p>
     <table>
       <tr><th></th><th><code>KernelTx = true</code></th><th>default (BoringSSL)</th></tr>
       <tr><td><code>tls</code> kernel module</td><td>required</td><td>not needed</td></tr>

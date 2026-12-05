@@ -255,7 +255,8 @@ static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, S
             if (found)
             {
                 // By the session, not the option: a connection the kernel was not granted is
-                // BoringSSL's, its slab must hold ciphertext, and ReadFileAsync would throw there.
+                // BoringSSL's, its slab must hold ciphertext, and ReadFileAsync would put the file
+                // on the wire in the clear there.
                 if (buffered || tls is { KernelTx: false })
                 {
                     await SendBufferedAsync(conn, tls, asset);

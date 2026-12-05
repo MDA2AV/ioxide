@@ -116,8 +116,8 @@ if (lease.TryGet(pathBytes, out var asset))
     page cache once the file is warm. A rented <code>AssetReader</code> costs one copy, from its buffer
     into the write slab; on a cleartext connection, or a TLS connection whose
     <code>TlsSession.KernelTx</code> is true, <code>TcpConnection.ReadFileAsync</code> reads straight
-    into the slab and costs none. Where BoringSSL encrypts it throws instead, as the file would go out
-    in the clear. Benchmark on your own hardware with the Playground's <code>file</code> mode.</div>
+    into the slab and costs none. Where BoringSSL encrypts, don't call it: nothing refuses it, and the
+    file would go out in the clear. Benchmark on your own hardware with the Playground's <code>file</code> mode.</div>
 
     <div class="next"><a href="multiport.html">Multi-port →</a></div>
   </main>
