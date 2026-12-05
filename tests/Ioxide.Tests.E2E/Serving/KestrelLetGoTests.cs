@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using ioxide.Kestrel;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -50,6 +51,11 @@ internal static class KestrelLetGoTests
 
     private static void Run(bool tls, LetGoDriver.Mode mode, LetGoDriver.Ending ending, Func<int, Socket> letGoClient)
     {
+        if (tls)
+        {
+            _ = TlsClientWarm.Value;
+        }
+
         int port = TestServer.NextPort();
         var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gate = new LetGoDriver.Gate();
@@ -94,6 +100,40 @@ internal static class KestrelLetGoTests
             app.StopAsync(stopping.Token).GetAwaiter().GetResult();
         }
     }
+
+    // A process's first TLS handshake is slow to start: ~400 ms in a VM, longer than the 300 ms read clock of the endings
+    // that set one, which then ends the connection while the server waits on the client's Finished. One handshake with
+    // an SslStream of this process takes that first-time cost out of the cases.
+    private static readonly Lazy<bool> TlsClientWarm = new(() =>
+    {
+        (string certPath, string keyPath) = TestCert.Ensure();
+        using X509Certificate2 certificate = X509Certificate2.CreateFromPemFile(certPath, keyPath);
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            Task server = Task.Run(() =>
+            {
+                using TcpClient accepted = listener.AcceptTcpClient();
+                using var ssl = new SslStream(accepted.GetStream());
+                ssl.AuthenticateAsServer(certificate);
+            });
+
+            using (var client = new TcpClient())
+            {
+                client.Connect(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+                using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+                ssl.AuthenticateAsClient("localhost");
+            }
+
+            Assert.True(server.Wait(5_000), "the warm-up handshake never finished");
+            return true;
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    });
 
     // The request sent, the answer left unread: the driver reads it with the let-go's FIN, once the gate opens.
     private static Socket AnsweredOverTls(int port)
