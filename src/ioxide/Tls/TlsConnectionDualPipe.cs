@@ -97,6 +97,54 @@ public sealed class TlsConnectionDualPipe : IDuplexPipe, IAsyncDisposable
     /// </summary>
     public bool IsValid() => _tls.IsCurrentLife;
 
+    /// <summary>
+    /// Ends the write side as TLS asks (RFC 8446 6.1): a close_notify, then the FIN, behind everything written before.
+    /// The read side stays open, and nothing may be written after it. Disposing the pipe sends no second close_notify.
+    /// </summary>
+    /// <remarks>
+    /// Call it on the connection's reactor once the pipe's last flush has completed; under kTLS transmit a flush still in
+    /// flight is waited for. It never blocks the reactor, and the record goes out whole, after everything sent before it:
+    /// <list type="bullet">
+    /// <item>With BoringSSL the record goes into the connection's slab, behind anything still staged, and the connection's
+    /// own send carries it out. The FIN waits for that send.</item>
+    /// <item>Under kTLS transmit the kernel makes the record: the alert is sent on the ring, a SENDMSG whose cmsg gives its
+    /// record type, once the connection's flush is idle, and the FIN follows its completion.</item>
+    /// </list>
+    /// A connection the reactor has torn down sends nothing. A second call does nothing.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Called off the connection's reactor, or, with BoringSSL, while a flush is in flight.
+    /// </exception>
+    public void ShutdownWrite()
+    {
+        if (!_conn.Reactor.OnReactorThread)
+        {
+            throw new InvalidOperationException("ShutdownWrite runs on the connection's reactor.");
+        }
+
+        if (_tls.CloseNotifyQueued)
+        {
+            return;
+        }
+
+        if (_tls.KernelTx)
+        {
+            _tls.CloseNotifyQueued = true;
+            _conn.ShutdownWriteAfterCloseNotify();
+            return;
+        }
+
+        if (_conn.FlushOutstanding)
+        {
+            throw new InvalidOperationException("ShutdownWrite while a flush is in flight: call it once the last flush has completed.");
+        }
+
+        _tls.CloseNotifyQueued = true;
+        ((TlsEncryptingPipeWriter)_writer).EncryptStaged();
+        _tls.StageCloseNotify(_conn);
+        _conn.FlushThenShutdownWrite();
+    }
+
     public async ValueTask DisposeAsync()
     {
         // The session and the reader are the reactor's: freeing them under its SSL_write is a use after free.

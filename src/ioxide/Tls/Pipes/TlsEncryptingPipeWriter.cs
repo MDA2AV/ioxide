@@ -109,6 +109,17 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
         return new ValueTask<FlushResult>(this, _core.Version);
     }
 
+    // What is staged, encrypted into the connection's slab with no flush of its own: TlsConnectionDualPipe.ShutdownWrite
+    // puts the close_notify behind it, and one send carries both.
+    internal void EncryptStaged()
+    {
+        if (_staged > 0)
+        {
+            _tls.WriteEncrypted(_conn, _staging.AsSpan(0, _staged));
+            _staged = 0;
+        }
+    }
+
     // Encrypts what is staged and starts the connection's flush: true, with its result, when that
     // finished at once; false when it waits in _pendingFlush.
     private bool TryFlush(out FlushResult result)

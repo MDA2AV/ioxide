@@ -138,6 +138,9 @@ public sealed partial class Http2Connection : IDisposable
     // other pipe, which is served on _host.
     private readonly TcpConnection? _tcp;
 
+    // Over ioxide's TLS pipe, which ends the write side with a close_notify ahead of the FIN (EndTurn).
+    private readonly TlsConnectionDualPipe? _tlsPipe;
+
     // Over a pipe of another kind: the host the caller gave, else the reactor RunAsync was called on, else the first
     // reactor a read completes on (LearnHost), or none, as over a test pipe.
     private IRingHost? _host;
@@ -169,6 +172,7 @@ public sealed partial class Http2Connection : IDisposable
             TlsConnectionDualPipe tls => tls.Connection,
             _ => null,
         };
+        _tlsPipe = pipe as TlsConnectionDualPipe;
         _options = options ?? new Http2Options();
         _decoder = new HpackDecoder();
         _initialStreamWindow = Math.Max(_options.InitialWindowSize, DefaultWindow);

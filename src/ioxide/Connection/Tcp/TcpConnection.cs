@@ -57,6 +57,11 @@ public sealed unsafe partial class TcpConnection
     private long _writeShutdownMs;
     private int _writeShutdown;   // 0, 1 made (or suppressed), 2 deferred behind a flush - the tick makes it
 
+    // Under kTLS transmit, a close_notify goes out ahead of the FIN (ShutdownWriteAfterCloseNotify): pending until the
+    // flush is idle, then in flight on the ring until its completion makes the write shutdown.
+    private int _closeNotifyPending;
+    private int _closeNotifyInFlight;
+
     /// <summary>
     /// Set once the sweep has shut this connection down, so the next tick skips it instead of
     /// re-issuing shutdown() every 250 ms until the teardown completions land.
@@ -223,7 +228,7 @@ public sealed unsafe partial class TcpConnection
     {
         if (!FlushOutstanding)
         {
-            ShutdownWriteNow();
+            EndWriteSide();
         }
         else if (Interlocked.CompareExchange(ref _writeShutdown, 2, 0) == 0)   // not over one made, suppressed or already deferred
         {
@@ -243,10 +248,88 @@ public sealed unsafe partial class TcpConnection
             {
                 return false;
             }
-            ShutdownWriteNow();
+            EndWriteSide();
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// <see cref="ShutdownWrite"/> for a connection under kTLS transmit, whose TLS session ends with a close_notify
+    /// (<see cref="ioxide.tls.TlsConnectionDualPipe.ShutdownWrite"/>). Once the flush is idle the alert is sent on the
+    /// ring, a SENDMSG whose cmsg gives its record type, never blocking the reactor, and the FIN follows its completion.
+    /// Reactor thread only.
+    /// </summary>
+    internal void ShutdownWriteAfterCloseNotify()
+    {
+        Volatile.Write(ref _closeNotifyPending, 1);
+        ShutdownWrite();
+    }
+
+    /// <summary>
+    /// Sends what is staged, with nobody waiting on it, then <see cref="ShutdownWrite"/> behind it: the FIN follows the
+    /// last byte. For the close_notify BoringSSL makes (<see cref="ioxide.tls.TlsConnectionDualPipe.ShutdownWrite"/>).
+    /// Reactor thread only, with no flush in flight.
+    /// </summary>
+    internal void FlushThenShutdownWrite()
+    {
+        TryFlushOrPark(NoFlushListener.Instance);
+        ShutdownWrite();
+    }
+
+    // The write side ends: a close_notify waiting for its turn goes out first, and the FIN follows its completion.
+    private void EndWriteSide()
+    {
+        if (Volatile.Read(ref _closeNotifyInFlight) == 1)
+        {
+            return;   // its completion makes the shutdown
+        }
+
+        if (Interlocked.Exchange(ref _closeNotifyPending, 0) == 1 && !WriteShutdownDone && Volatile.Read(ref _closed) == 0)
+        {
+            Volatile.Write(ref _closeNotifyInFlight, 1);
+            try
+            {
+                _reactor.SubmitSendMsg(ClientFd, ioxide.tls.Ktls.CloseNotifyMsg, new CloseNotifySent(this, Generation));
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                Volatile.Write(ref _closeNotifyInFlight, 0);   // a stopping reactor submits nothing more: the FIN alone
+            }
+        }
+
+        ShutdownWriteNow();
+    }
+
+    // The close_notify's send is done: the FIN follows it, in the life it was sent for. A connection recycled meanwhile
+    // serves another client, and a reactor that tore it down suppressed its shutdown.
+    private sealed class CloseNotifySent(TcpConnection conn, int generation) : IRingCompletion
+    {
+        public void Complete(int result)
+        {
+            if (conn.Generation != generation)
+            {
+                return;
+            }
+
+            Volatile.Write(ref conn._closeNotifyInFlight, 0);
+            conn.ShutdownWriteNow();
+        }
+    }
+
+    // A flush that nobody waits for (FlushThenShutdownWrite).
+    private sealed class NoFlushListener : IFlushListener
+    {
+        public static readonly NoFlushListener Instance = new();
+
+        public void OnParking()
+        {
+        }
+
+        public void OnFlushDone()
+        {
+        }
     }
 
     /// <summary>
@@ -297,6 +380,8 @@ public sealed unsafe partial class TcpConnection
         Volatile.Write(ref _readTimeoutDisabled, 0);
         Volatile.Write(ref _writeShutdownMs, 0);
         Volatile.Write(ref _writeShutdown, 0);
+        Volatile.Write(ref _closeNotifyPending, 0);
+        Volatile.Write(ref _closeNotifyInFlight, 0);
         SweepClosed = false;
         CloseAfterSend = false;
 

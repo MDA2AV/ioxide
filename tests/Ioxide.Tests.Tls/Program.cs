@@ -40,6 +40,7 @@ internal static class Program
         SessionResumptionTests.Register(runner);
         PrologueReaderTests.Register(runner);
         TruncationTests.Register(runner);
+        TlsShutdownWriteTests.Register(runner);
         KernelRxHandoffTests.Register(runner, ktls);
         TlsIncrementalTests.Register(runner);
         WriterContractTests.Register(runner);
