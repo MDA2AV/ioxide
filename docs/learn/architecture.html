@@ -54,8 +54,8 @@
     // Work handed over by off-reactor handlers. Cheap when empty.
     DrainReturnQ();      // buffer returns
     DrainFlushQ();       // flushes
-    DrainRecycleQ();     // connection teardowns
     DrainRemoteOps();    // client ops
+    DrainPostQ();        // posted work, off-reactor recycles among it
 
     // One syscall per batch: submit everything staged, wait for &gt;= 1 CQE.
     Ring.SubmitAndWait(1);
@@ -145,7 +145,7 @@
     <p>Handlers may wander - <code>await Task.Delay</code>, any BCL async - and resume on the
     thread pool. Every reactor-touching operation checks the current thread: on the reactor it
     takes the direct path (write the SQE, touch the buf_ring); off it, the operation is queued -
-    lock-free MPSC queues for buffer returns and flushes, a queue for client ops and recycles -
+    lock-free MPSC queues for buffer returns and flushes, queues for client ops and posted work -
     and the reactor is woken through an <code>eventfd</code> registered as a multishot poll. The
     detour costs a queue hop and a syscall; the <code>hop</code> Playground mode runs every
     request through it, end to end.</p>
