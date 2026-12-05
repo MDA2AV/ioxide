@@ -320,6 +320,7 @@ public sealed unsafe partial class TcpConnection
         Volatile.Write(ref _writeShutdown, 0);
         SweepClosed = false;
         Aborted = false;
+        _discard = null;   // the scratch an aborted send's writes went to: not kept for the next life
         CloseAfterSend = false;
 
         WriteHead = 0;

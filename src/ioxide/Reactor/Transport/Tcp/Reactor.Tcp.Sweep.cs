@@ -222,11 +222,9 @@ public sealed unsafe partial class Reactor
         }
 
         // What was flushed before the abort goes out ahead of its FIN: a flush asked for from another thread can still be
-        // in the flush queue, and a send waits in the ring until the pass submits it.
+        // in the flush queue. Its send then waits in the ring for the pass to submit it, and the FIN below waits for it
+        // (FlushOutstanding), so nothing has to be submitted here.
         DrainFlushQ();
-        while (_ring.SubmitAndWait(0) > 0)
-        {
-        }
 
         conn.Aborted = true;
         conn.MarkClosed();            // its reads end, and a flush the kernel doesn't have yet

@@ -223,6 +223,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         }
 
         gen = Volatile.Read(ref _generation);
+        s_armFlushHook?.Invoke(this, 0);
 
         // Armed last, once the flush is whole: whoever finds it armed may take it - the reactor its entry reaches, one its
         // connection has just come to (Reactor.Adopt), or one that an entry read half-way through an arrival reaches,
@@ -238,6 +239,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         // The tag's generation lets the reactor drop a flush whose connection closed (or
         // whose slot was reused) before the queue drained.
         _reactor.EnqueueFlush(Slot, TagGen);
+        s_armFlushHook?.Invoke(this, 1);
 
         // Race recovery: if close raced in after the entry guard, self-complete so we
         // don't hang on a send the reactor will never make.
@@ -289,6 +291,23 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         Volatile.Write(ref _flushInProgress, 0);
         listener?.OnFlushDone();
     }
+
+    // A flush from another thread that reached the reactor after its connection's abort (DrainFlushQ): let go unsent, its
+    // bytes dropped, as MarkClosed lets go one the kernel doesn't have. Not if the caller's own closed check took it back
+    // first. Reactor thread.
+    internal void DropFlushAfterAbort()
+    {
+        if (Interlocked.CompareExchange(ref _flushArmed, 0, 1) == 1)
+        {
+            DropStaged();
+            WriteInFlight = 0;
+            DeliverFlush();
+        }
+    }
+
+    // Tests only: called with 0 just before a flush is armed, and with 1 once it is armed and queued, before its closed
+    // re-check, to line a flush from another thread up against an abort. Null otherwise.
+    private static Action<TcpConnection, int>? s_armFlushHook;
 
     // An abort: a caller waiting on a flush the kernel has is let go now, the connection closed. The send goes on, and the
     // in-progress guard with it until it is over, so the FIN waits for it, and what is written meanwhile is dropped
