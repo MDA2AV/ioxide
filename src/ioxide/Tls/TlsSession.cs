@@ -490,8 +490,18 @@ public sealed unsafe class TlsSession : IDisposable
 
     /// <summary>Encrypt unconditionally. Only <see cref="TlsEncryptingPipeWriter"/> wants this -
     /// it is constructed solely when kTLS is off, so the mode check would always be true.</summary>
+    /// <remarks>
+    /// Nothing on a closed connection: what is written then can't be sent, and encrypting it would spend the session's
+    /// sequence numbers on records that are dropped, after which anything the peer is sent, a close_notify included,
+    /// would not decrypt. It is dropped here, before encryption, as the connection drops a closed one's plaintext.
+    /// </remarks>
     internal void WriteEncrypted(TcpConnection connection, ReadOnlySpan<byte> plaintext)
     {
+        if (connection.IsClosed)
+        {
+            return;
+        }
+
         fixed (byte* p = plaintext)
         {
             if (BoringSsl.Write(_ssl, p, plaintext.Length, out _) <= 0)
@@ -609,9 +619,12 @@ public sealed unsafe class TlsSession : IDisposable
         // truncation, whichever backend owns the write side - also when the peer closed first, which
         // RFC 8446 6.1 asks of both sides. Skip where a raw send cannot go out cleanly: into a send
         // the ring still has, past the write shutdown - which a reactor teardown marks too - or once the
-        // connection was recycled, when the fd may be someone else's. And skip one already on its way,
-        // ahead of the FIN, from the pipe writer's Complete.
-        if (_conn.Generation == _generation && !_conn.FlushOutstanding && !_conn.WriteShutdownDone && !_conn.CloseNotifyQueued)
+        // connection was recycled, when the fd may be someone else's. None for a connection aborted through
+        // TcpConnection.Abort(): a TCP-level end, which leaves the TLS layer's out, so the peer gets a bare FIN, as for any
+        // connection cut short. Also while its FIN still waits behind the last send. And none where one is already on its
+        // way, ahead of the FIN, from the pipe writer's Complete.
+        if (_conn.Generation == _generation && !_conn.FlushOutstanding && !_conn.WriteShutdownDone && !_conn.Aborted
+            && !_conn.CloseNotifyQueued)
         {
             if (KernelTx)
             {

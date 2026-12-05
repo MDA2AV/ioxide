@@ -21,6 +21,7 @@ internal static class Program
         IncrementalTests.Register(runner);
         RecvBufferReclaimTests.Register(runner);
         ConnectionAbortTests.Register(runner);
+        GracefulAbortTests.Register(runner);
         IncrementalDryRingTests.Register(runner);
         LetGoBufferTests.Register(runner);
         StarvedRecvTests.Register(runner);

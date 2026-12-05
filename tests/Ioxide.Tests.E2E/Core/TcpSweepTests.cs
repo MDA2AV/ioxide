@@ -581,11 +581,11 @@ internal static class TcpSweepTests
         }
     }
 
-    // Peers flooding their connections when the sweep's close (the read clock's, or an abort's) lands: their next segments
-    // meet sockets shut both ways, and the kernel resets them. A multishot recv busy at that moment can then stay
-    // uncompleted for good, so only the close's cancel of the recv ends the connection. Any one connection gets stuck
-    // that way only sometimes, so each round floods several at once, half in 64 KiB writes and half in 1-byte writes:
-    // connections their handlers let go, closed by the read clock, and connections whose handlers drain them, aborted.
+    // Peers flooding their connections when the read clock's close lands: their next segments meet sockets shut both
+    // ways, and the kernel resets them. A multishot recv busy at that moment can then stay uncompleted for good, so only
+    // the close's cancel of the recv ends the connection. Any one connection gets stuck that way only sometimes, so each
+    // round floods several at once, half in 64 KiB writes and half in 1-byte writes: connections their handlers let go,
+    // and connections whose handlers drain them, aborted. Both are let go on the read clock, from their FIN.
     private static void RegisterFloodAtTheClose(Runner runner)
     {
         const int Rounds = 6;
@@ -647,10 +647,11 @@ internal static class TcpSweepTests
                 }
             }, skip: skip);
 
-            runner.Test($"abort ({name}): handlers draining a flood, aborted, let their connections go, {Rounds} x {Clients}", () =>
+            // An abort finishes the socket as a let-go does: the FIN at once, nothing being sent, and the read clock from it.
+            runner.Test($"abort ({name}): handlers draining a flood, aborted, let their connections go on the read clock, {Rounds} x {Clients}", () =>
             {
                 var draining = new BlockingCollection<(TcpConnection Conn, int Fd, string? Socket)>();
-                int port = Start(config, async conn =>
+                int port = Start(config with { Tcp = NoClocks with { ReadTimeoutMs = 500 } }, async conn =>
                 {
                     if (await FirstByte(conn) == 0)
                     {
@@ -692,8 +693,8 @@ internal static class TcpSweepTests
                         }
 
                         double[] closedAfter = Flood(clients, Stopwatch.GetTimestamp(), live, abort: () => conns.ForEach(conn => conn.Abort()));
-                        Assert.True(closedAfter.All(ms => ms < 2_000),
-                            $"round {round}: aborted connections were let go {string.Join(", ", closedAfter.Select(ms => $"{ms:F0}"))} ms after the abort");
+                        Assert.True(closedAfter.All(ms => ms is > 300 and < 2_500),
+                            $"round {round}: a 500 ms read clock let the aborted connections go {string.Join(", ", closedAfter.Select(ms => $"{ms:F0}"))} ms after the abort");
                     }
                     finally
                     {
