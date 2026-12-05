@@ -147,6 +147,10 @@ public sealed unsafe partial class TcpConnection
     /// out, <see cref="TcpOptions.ZeroCopySend"/> sends included, and then the FIN. What the peer sends from then on is
     /// dropped, and the peer's close ends the connection.
     ///
+    /// It is a TCP-level end, which knows nothing of TLS: over TLS, nothing written after the abort is encrypted, and the
+    /// connection ends with a bare FIN, no close_notify, under BoringSSL and kTLS alike, so the peer can tell it was cut.
+    /// To end a TLS connection with its close_notify, cancel through its TLS pipe.
+    ///
     /// The clocks bound that, once their time is up, by shutting the socket both ways and closing it. A peer that sends
     /// after that, or whose last bytes were still unread, is reset, and loses what it hadn't read yet; a silent one sees
     /// the FIN it already had. <see cref="TcpOptions.ReadTimeoutMs"/> runs from the FIN, and the FIN waits for the sends
