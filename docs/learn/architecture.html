@@ -212,8 +212,10 @@
     a stack stays on the reactor it began on, so that connection is pinned: after a move every read
     would be completed on the connection's reactor and go on on the stack's, and a peer sending faster than
     that reactor reads fills the connection's recv queue, which resets it. Nor can such a stack half-close
-    its connection: after a client's GOAWAY it ends its read with a cancel, which on ioxide's readers is an
-    abort, so the answers still going out are cut. Given ioxide's own pipe, it closes gracefully.</p>
+    its connection after a client's GOAWAY: outside a read pass it ends its read with a cancel, which on
+    ioxide's readers is an abort; inside one it stops reading while its last answers go out, and a client's
+    credit can fill the recv queue. Either way answers still going out can be cut. Given ioxide's own pipe,
+    it closes gracefully.</p>
 
     <h2>Wiring and services</h2>
     <p>Three seams connect an application: <code>TcpHandle</code> (the per-connection loop, given the
