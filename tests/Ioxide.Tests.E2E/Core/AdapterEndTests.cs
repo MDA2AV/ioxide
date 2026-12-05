@@ -19,12 +19,11 @@ internal static class AdapterEndTests
 {
     public static void Register(Runner runner)
     {
-        runner.Pending("pipe: bytes the writer was given and never flushed reach the peer when the pipe is completed, as over TLS", () =>
+        // #676: completing the writer sends what was written and not flushed, then the FIN.
+        runner.Test("pipe: bytes the writer was given and never flushed reach the peer when the pipe is completed, as over TLS", () =>
         {
             Assert.Equal("hello", ServeAndComplete(flushFirst: false));
-        }, because: "#676: TcpConnectionPipeWriter.Complete only sets a flag (TcpConnectionPipeWriter.cs:93) and the plain dual pipe has no disposal; "
-                  + "TlsConnectionDualPipe.DisposeAsync flushes what is left (TlsConnectionDualPipe.cs:124-125)",
-           failsWith: "expected [hello], got []");
+        });
 
         runner.Test("pipe: control: the same bytes flushed before the pipe is completed reach the peer", () =>
         {

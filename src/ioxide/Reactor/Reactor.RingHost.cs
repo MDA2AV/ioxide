@@ -141,6 +141,19 @@ public sealed unsafe partial class Reactor : IRingHost
         SubmitClientOp(IORING_OP_SEND, fd, buffer, length, offset: 0, completion);
     }
 
+    // A SENDMSG of a msghdr that stays valid until it completes: the close_notify a connection under kTLS transmit sends
+    // ahead of its FIN (TcpConnection.EndWrites), whose record type rides in a cmsg. Reactor thread only. Submitted at
+    // once, so the kernel takes the socket while the fd is still the connection's: an SQE left in the queue past this pass
+    // could meet the fd closed by the connection's recycle and taken by the next accept, and send there.
+    internal void SubmitSendMsg(int fd, nint msghdr, IRingCompletion completion)
+    {
+        ObjectDisposedException.ThrowIf(_stopRequested, this);
+        SubmitClientOpCore(IORING_OP_SENDMSG, fd, msghdr, length: 1, offset: 0, completion);
+        while (_ring.SubmitAndWait(0) > 0)
+        {
+        }
+    }
+
     public void SubmitRecv(int fd, nint buffer, int length, IRingCompletion completion)
     {
         SubmitClientOp(IORING_OP_RECV, fd, buffer, length, offset: 0, completion);
