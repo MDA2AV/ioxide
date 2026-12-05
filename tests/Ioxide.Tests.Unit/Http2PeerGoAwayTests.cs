@@ -17,9 +17,9 @@ namespace Ioxide.Tests;
 /// the connection (5.4.1), so that one still ends it at once.
 /// </summary>
 /// <remarks>
-/// Over StrictClient, whose input is a default Pipe: its cancel ends a read already waiting, so the
-/// connection's own close shows here wherever the last stream ends. Http2PeerGoAwayWireTests (E2E) has
-/// the same over a real socket, on ioxide's TCP and TLS pipes.
+/// Over StrictClient, whose input is a default Pipe: the connection's own close shows here as the end of its writing,
+/// its output completed, wherever the last stream ends; the client's close then ends the run. Http2PeerGoAwayWireTests
+/// (E2E) has the same over a real socket, on ioxide's TCP and TLS pipes.
 /// </remarks>
 internal static class Http2PeerGoAwayTests
 {
@@ -87,7 +87,7 @@ internal static class Http2PeerGoAwayTests
             Assert.Equal("first, then the rest", Encoding.ASCII.GetString(Frame.Body(frames, 1)));
             Assert.True(frames.Last(f => f.StreamId == 1).EndStream, $"stream 1 never ended: [{Http2Wire.Shape(frames, 1)}]");
             Assert.Equal("GOAWAY 1 0x0", Errors(frames));
-            Assert.True(run.IsCompleted, "the connection stayed open once the stream the client waited on had ended");
+            Assert.True(client.OutputCompleted, "the connection did not end its writing once the stream the client waited on had ended");
             client.Close(run);
         });
 
@@ -160,7 +160,7 @@ internal static class Http2PeerGoAwayTests
             frames.AddRange(client.Drain());
             Assert.Equal("100 bytes", Encoding.ASCII.GetString(Frame.Body(frames, 1)));
             Assert.Equal("GOAWAY 1 0x0", Errors(frames));
-            Assert.True(run.IsCompleted, "the connection stayed open once the stream the client waited on was answered");
+            Assert.True(client.OutputCompleted, "the connection did not end its writing once the stream the client waited on was answered");
             client.Close(run);
         });
 
@@ -197,7 +197,7 @@ internal static class Http2PeerGoAwayTests
             frames.AddRange(client.Drain());
             Assert.True(frames.Any(f => f is { Type: Http2Wire.Headers, StreamId: 1 } && f.EndStream), $"stream 1 got no 500: [{Http2Wire.Shape(frames, 1)}]");
             Assert.Equal("GOAWAY 1 0x0", Errors(frames));
-            Assert.True(run.IsCompleted, "the connection stayed open once the stream the client waited on was answered");
+            Assert.True(client.OutputCompleted, "the connection did not end its writing once the stream the client waited on was answered");
             client.Close(run);
         });
     }
@@ -225,7 +225,7 @@ internal static class Http2PeerGoAwayTests
             Assert.Equal(64 * 1024, Frame.Body(frames, 1).Length);
             Assert.True(frames.Last(f => f.StreamId == 1).EndStream, $"stream 1 never ended: [{Http2Wire.Shape(frames, 1)}]");
             Assert.Equal("GOAWAY 1 0x0", Errors(frames));
-            Assert.True(run.IsCompleted, "the connection stayed open once the answer the client waited on had gone out");
+            Assert.True(client.OutputCompleted, "the connection did not end its writing once the answer the client waited on had gone out");
             client.Close(run);
         });
 
@@ -252,7 +252,7 @@ internal static class Http2PeerGoAwayTests
             Assert.Equal(64 * 1024, Frame.Body(frames, 1).Length);
             Assert.True(frames.Last(f => f.StreamId == 1).EndStream, $"stream 1 never ended: [{Http2Wire.Shape(frames, 1)}]");
             Assert.Equal("GOAWAY 1 0x0", Errors(frames));
-            Assert.True(run.IsCompleted, "the connection stayed open once the streamed answer had gone out");
+            Assert.True(client.OutputCompleted, "the connection did not end its writing once the streamed answer had gone out");
             client.Close(run);
         });
 
@@ -274,7 +274,7 @@ internal static class Http2PeerGoAwayTests
             Assert.Equal(100 * 1024, Frame.Body(frames, 1).Length);
             Assert.True(frames.Last(f => f.StreamId == 1).EndStream, $"stream 1 never ended: [{Http2Wire.Shape(frames, 1)}]");
             Assert.Equal("GOAWAY 1 0x0", Errors(frames));
-            Assert.True(run.IsCompleted, "the connection stayed open once the answer the client waited on had gone out");
+            Assert.True(client.OutputCompleted, "the connection did not end its writing once the answer the client waited on had gone out");
             client.Close(run);
         });
 
@@ -377,7 +377,7 @@ internal static class Http2PeerGoAwayTests
             Assert.Equal("three", Encoding.ASCII.GetString(Frame.Body(frames, 3)));
             Assert.True(frames[^1].Type == Http2Wire.GoAway, $"the GOAWAY did not come last: [{Http2Wire.Shape(frames, 3)}] then [{Errors(frames)}]");
             Assert.Equal("GOAWAY 3 0x0", Errors(frames));
-            Assert.True(run.IsCompleted, "the connection stayed open once the last stream the client waited on was answered");
+            Assert.True(client.OutputCompleted, "the connection did not end its writing once the last stream the client waited on was answered");
             client.Close(run);
 
             // Nothing in flight, as when nghttp ends a session: the GOAWAY is answered, and the connection closes.
@@ -388,7 +388,7 @@ internal static class Http2PeerGoAwayTests
             idle.Feed(Http2Wire.GoAwayFrame(0, Http2Wire.NoError));
             idleFrames.AddRange(idle.Drain());
             Assert.Equal("GOAWAY 1 0x0", Errors(idleFrames));
-            Assert.True(idleRun.IsCompleted, "the connection stayed open after a GOAWAY that found no stream in flight");
+            Assert.True(idle.OutputCompleted, "the connection did not end its writing after a GOAWAY that found no stream in flight");
             idle.Close(idleRun);
         });
 
@@ -405,7 +405,7 @@ internal static class Http2PeerGoAwayTests
             client.Feed(RstStream(1, Cancel));
             frames.AddRange(client.Drain());
             Assert.Equal("GOAWAY 1 0x0", Errors(frames));
-            Assert.True(run.IsCompleted, "the connection stayed open after the client had reset the last stream it waited on");
+            Assert.True(client.OutputCompleted, "the connection did not end its writing after the client had reset the last stream it waited on");
 
             gate.SetResult(Http2Response.Text("answered"));
             frames.AddRange(client.Drain());

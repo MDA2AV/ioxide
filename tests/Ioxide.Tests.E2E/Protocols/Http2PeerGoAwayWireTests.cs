@@ -14,17 +14,18 @@ namespace Ioxide.Tests;
 /// <summary>
 /// A client's GOAWAY(NO_ERROR) over a real socket, on ioxide's own TCP and TLS pipes: the sequence of #687, a GET and
 /// then the GOAWAY, as Go's ClientConn.Shutdown sends them, its handler answering 300 ms later. Http2PeerGoAwayTests
-/// (Unit) has the cases around it over StrictClient, whose input is a default Pipe. There the connection's own close
-/// shows wherever the last stream ends, as that pipe's cancel ends a read already waiting. On ioxide's pipes a cancel
-/// aborts the connection (#673, #716), which would cut what is still being sent: there the server reads on, dropping
-/// what the client sends, until its GOAWAY is out, half-closes, and lets the connection go at the client's next frame.
+/// (Unit) has the cases around it over StrictClient, whose input is a default Pipe. Over any pipe the server reads on,
+/// dropping what the client sends, until its GOAWAY is out, then completes its output, and lets the connection go at the
+/// client's next frame. On ioxide's pipes the completion is the FIN, over TLS behind a close_notify, and a cancel, which
+/// would abort the connection (#673, #716) and cut what is still being sent, is not used.
 /// The reactor then drops what the client sends and closes the connection ReadTimeoutMs after the FIN, unless the client
 /// closes first: one that closes once it has its answers, as Go's does, and one that keeps sending after the FIN are
 /// both served. A client still reading the answer by then is reset if it sends anything, such as credit; a silent one,
 /// or one with ReadTimeoutMs 0, gets it all. The answers that go out with the GOAWAY arrive whole: two finished
 /// together, 1 MiB and a small one, to a client that reads late, and 8 MiB to a client reading in silence or crediting
 /// what it reads, every 16 KiB or every 512 KiB, and every 16 KiB after a close inside the read pass. Each runs over TCP,
-/// TLS, and kTLS both ways where the kernel has its tls module.
+/// TLS, and kTLS both ways where the kernel has its tls module. Over TLS a close_notify comes between the GOAWAY and the
+/// FIN, also behind 8 MiB.
 /// </summary>
 internal static class Http2PeerGoAwayWireTests
 {
@@ -94,8 +95,8 @@ internal static class Http2PeerGoAwayWireTests
                 Assert.Equal("GOAWAY 1 0x0", seen.GoAway);
 
                 // The answer is sent outside a read pass, so the read loop is parked on a read when the connection
-                // closes: the server half-closes once its GOAWAY is out, rather than cancel that read, which would abort
-                // the connection (#673, #716).
+                // closes: the server completes its output once its GOAWAY is out, a FIN, rather than cancel that read,
+                // which would abort the connection (#673, #716).
                 long endedAfter = client.WaitForEnd(3_000);
                 Assert.True(endedAfter >= 0, "the server kept the connection open after its GOAWAY, its last stream answered");
             }, skip);
@@ -164,6 +165,39 @@ internal static class Http2PeerGoAwayWireTests
                 Assert.Equal("GOAWAY 1 0x0", received.GoAway);
                 Assert.True(received.EndedSoonAfterGoAway, $"the server did not end the connection after its GOAWAY: {received}");
             }, skip);
+
+            if (tls)
+            {
+                runner.Test($"h2 GOAWAY over {over}: the server's GOAWAY is followed by its close_notify, then the FIN", () =>
+                {
+                    GoAwayServer server = GoAwayServer.Start(tls, kernel, answerAfterMs: 300);
+                    using WireClient client = WireClient.Connect(server.Port, tls, rawTls: true);
+                    client.Send([.. Preface, .. Frame(SettingsType, 0, 0, []), .. Frame(HeadersType, EndHeaders | EndStream, 1, GetBlock), .. GoAwayFrame(0, 0)]);
+
+                    Received received = client.ReadToEnd(20_000);
+                    Assert.True(received.Answered(1, "answered") && received.GoAway == "GOAWAY 1 0x0" && received.Ended, $"not answered, or no end: {received}");
+                    Assert.True(client.Raw!.CloseNotify, $"the connection ended without a close_notify: {received}");
+                    Assert.True(client.Raw.FinFollows(3_000), "no FIN after the close_notify");
+                }, skip);
+
+                runner.Test($"h2 GOAWAY over {over}: after an 8 MiB answer to a client that reads late, the close_notify comes whole, after the whole answer and the GOAWAY, then the FIN", () =>
+                {
+                    // The client reads nothing for 800 ms, so the server's send buffer is full when the close_notify goes out.
+                    GoAwayServer server = GoAwayServer.Start(tls, kernel, answerAfterMs: 300, bodyBytes: LargeBody);
+                    using WireClient client = WireClient.Connect(server.Port, tls, rawTls: true);
+                    byte[] settings = new byte[6];
+                    BinaryPrimitives.WriteUInt16BigEndian(settings, 0x4);   // SETTINGS_INITIAL_WINDOW_SIZE
+                    BinaryPrimitives.WriteUInt32BigEndian(settings.AsSpan(2), int.MaxValue);
+                    client.Send([.. Preface, .. Frame(SettingsType, 0, 0, settings), .. WindowUpdateFrame(0, int.MaxValue - 65535),
+                        .. Frame(HeadersType, EndHeaders | EndStream, 1, GetBlock), .. GoAwayFrame(0, 0)]);
+                    Thread.Sleep(800);
+
+                    Received received = client.ReadToEnd(20_000);
+                    Assert.True(received.Whole(1, LargeBody) && received.GoAway == "GOAWAY 1 0x0" && received.Ended, $"not whole, or no end: {received}");
+                    Assert.True(client.Raw!.CloseNotify, $"the connection ended without a close_notify, or in a record: {received}");
+                    Assert.True(client.Raw.FinFollows(3_000), "no FIN after the close_notify");
+                }, skip, timeoutMs: 60_000);
+            }
 
             foreach (bool closeInPass in new[] { false, true })
             {
@@ -365,10 +399,20 @@ internal static class Http2PeerGoAwayWireTests
         {
             _socket = socket;
             _stream = stream;
+            Raw = stream as RawTlsStream;
         }
 
-        public static WireClient Connect(int port, bool tls)
+        /// <summary>Over BoringSSL (<see cref="Connect"/> with <c>rawTls</c>): what tells a close_notify from a bare end.</summary>
+        public RawTlsStream? Raw { get; }
+
+        public static WireClient Connect(int port, bool tls, bool rawTls = false)
         {
+            if (tls && rawTls)
+            {
+                RawTlsStream raw = RawTlsStream.Connect(port, alpn: "h2");
+                return new WireClient(raw.Socket, raw);
+            }
+
             var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
             socket.Connect(IPAddress.Loopback, port);
             Stream stream = new NetworkStream(socket, ownsSocket: false);

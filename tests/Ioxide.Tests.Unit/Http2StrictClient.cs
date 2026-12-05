@@ -77,6 +77,9 @@ internal sealed class StrictClient : IDuplexPipe, IDisposable
     public void FaultFlush() => _writer.FaultFlush();
     public void ReportPeerClosed() => _writer.ReportPeerClosed();
 
+    /// <summary>The connection ended its writing: it completed its output.</summary>
+    public bool OutputCompleted => _writer.Completed;
+
     /// <summary>Release every flush the server has in flight, returning all frames they carried.</summary>
     public List<Frame> Drain(int maxFlushes = 512)
     {
@@ -220,9 +223,10 @@ internal sealed class StrictWriter : PipeWriter
         signal.SetResult(new FlushResult(isCanceled: false, isCompleted: true));
     }
 
-    public override void Complete(Exception? exception = null)
-    {
-    }
+    /// <summary>The connection completed its output: it ended its writing.</summary>
+    public bool Completed { get; private set; }
+
+    public override void Complete(Exception? exception = null) => Completed = true;
 
     public override void CancelPendingFlush()
     {
