@@ -190,6 +190,10 @@ public sealed partial class Http2Connection : IDisposable
     /// is often made and completed on the pool. It says so on stderr, once a process. An application whose pipe runs over
     /// a <see cref="TcpConnection"/> gives the connection's host here, or calls <c>RunAsync</c> on its reactor. Given one
     /// of ioxide's own pipes, the stack follows that pipe's connection whatever host it is given.
+    ///
+    /// Over a pipe of another kind the stack can't reach the connection to half-close it: after a client's GOAWAY it ends
+    /// its read with a cancel, which on ioxide's readers, as in a pipe wrapped around one of ioxide's, is an abort, and the
+    /// answers still going out are cut. Given ioxide's own pipe, it closes gracefully.
     /// </remarks>
     public Http2Connection(IDuplexPipe pipe, IRingHost host, Http2Options? options = null)
         : this(pipe, options)
