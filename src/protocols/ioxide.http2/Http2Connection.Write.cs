@@ -207,8 +207,8 @@ public sealed partial class Http2Connection
         else if (_shutdownWhenSent && !_flushing && !_disposed)
         {
             // The GOAWAY of the close after the client's is sent, with nothing queued behind it (CloseIfDrained). The FIN
-            // follows what was sent, and nothing more goes out. The read side stays open: the read loop reads on, dropping
-            // what the client sends, credit for what it reads among it, until the client's close ends the read.
+            // follows what was sent, and nothing more goes out. The read side stays open: the read loop ends at the
+            // client's next frame, and from there the reactor drops what the client sends (the release).
             _shutdownWhenSent = false;
             _writeDead = true;
             _tcp!.ShutdownWrite();

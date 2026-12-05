@@ -16,16 +16,18 @@ namespace Ioxide.Tests;
 /// then the GOAWAY, as Go's ClientConn.Shutdown sends them, its handler answering 300 ms later. Http2PeerGoAwayTests
 /// (Unit) has the cases around it over StrictClient, whose input is a default Pipe. There the connection's own close
 /// shows wherever the last stream ends, as that pipe's cancel ends a read already waiting. On ioxide's pipes a cancel
-/// aborts the connection (#673, #716), which would cut what is still being sent: there the server half-closes once its
-/// GOAWAY is out, and reads on, dropping what the client sends, until the client's close ends the read. A client that
-/// closes once it has its answers, as Go's does, is served as well. The answers that go out with the GOAWAY arrive whole:
-/// two finished together, 1 MiB and a small one, to a client that reads late, and 8 MiB to a client reading in silence
-/// or crediting what it reads, every 16 KiB or every 512 KiB, and every 16 KiB after a close inside the read pass. Each
-/// runs over TCP, TLS, and kTLS both ways where the kernel has its tls module.
+/// aborts the connection (#673, #716), which would cut what is still being sent: there the server reads on, dropping
+/// what the client sends, until its GOAWAY is out, half-closes, and lets the connection go at the client's next frame.
+/// The reactor then drops what the client sends and closes the connection ReadTimeoutMs after the FIN, unless the client
+/// closes first: one that closes once it has its answers, as Go's does, and one that keeps sending after the FIN are
+/// both served. The answers that go out with the GOAWAY arrive whole: two finished together, 1 MiB and a small one, to
+/// a client that reads late, and 8 MiB to a client reading in silence or crediting what it reads, every 16 KiB or every
+/// 512 KiB, and every 16 KiB after a close inside the read pass. Each runs over TCP, TLS, and kTLS both ways where the
+/// kernel has its tls module.
 /// </summary>
 internal static class Http2PeerGoAwayWireTests
 {
-    private const byte DataType = 0x0, HeadersType = 0x1, SettingsType = 0x4, GoAwayType = 0x7, WindowUpdateType = 0x8;
+    private const byte DataType = 0x0, HeadersType = 0x1, SettingsType = 0x4, PingType = 0x6, GoAwayType = 0x7, WindowUpdateType = 0x8;
     private const byte EndStream = 0x1, EndHeaders = 0x4, Ack = 0x1;
 
     private const int LargeBody = 8 << 20;
@@ -161,6 +163,38 @@ internal static class Http2PeerGoAwayWireTests
                 Assert.Equal("GOAWAY 1 0x0", received.GoAway);
                 Assert.True(received.EndedSoonAfterGoAway, $"the server did not end the connection after its GOAWAY: {received}");
             }, skip);
+
+            foreach (bool closeInPass in new[] { false, true })
+            {
+                bool inPass = closeInPass;
+                runner.Test($"h2 GOAWAY over {over}: a client that keeps sending after the server's GOAWAY and FIN, a PING every 250 ms, and never closes, is let go ReadTimeoutMs after the FIN, the close {(inPass ? "inside" : "outside")} a read pass", () =>
+                {
+                    // ReadTimeoutMs bounds how long a client has to close after the server's FIN, whatever it sends: the stack
+                    // ends at the client's next frame, and the reactor drops what follows and closes the connection then.
+                    const int ReadTimeoutMs = 2_000;
+                    GoAwayServer server = GoAwayServer.Start(tls, kernel, answerAfterMs: inPass ? 0 : 300, readTimeoutMs: ReadTimeoutMs);
+                    using WireClient client = WireClient.Connect(server.Port, tls);
+                    client.Send([.. Preface, .. Frame(SettingsType, 0, 0, []), .. Frame(HeadersType, EndHeaders | EndStream, 1, GetBlock), .. GoAwayFrame(0, 0)]);
+                    Received received = client.ReadToEnd(10_000);
+                    Assert.True(received.Answered(1, "answered") && received.GoAway == "GOAWAY 1 0x0" && received.Ended, $"not answered, or no end: {received}");
+
+                    var sinceFin = Stopwatch.StartNew();
+                    long refusedAt = -1;
+                    while (sinceFin.ElapsedMilliseconds < 3 * ReadTimeoutMs)
+                    {
+                        if (!client.TrySend(Frame(PingType, 0, 0, new byte[8])))
+                        {
+                            refusedAt = sinceFin.ElapsedMilliseconds;
+                            break;
+                        }
+                        Thread.Sleep(250);
+                    }
+                    Console.WriteLine($"   a PING was refused {refusedAt} ms after the FIN; the handler {(server.Ended.Task.IsCompleted ? "had ended" : "still ran")}");
+                    Assert.True(refusedAt >= 0, $"the connection was still open {3 * ReadTimeoutMs} ms after the server's FIN, its client sending PINGs");
+                    Assert.True(refusedAt is >= ReadTimeoutMs - 500 and < ReadTimeoutMs + 2_000, $"the connection ended {refusedAt} ms after the server's FIN, not about ReadTimeoutMs ({ReadTimeoutMs} ms) after it");
+                    Assert.True(server.Ended.Task.IsCompleted, "the handler still ran when the connection ended");
+                }, skip, timeoutMs: 30_000);
+            }
         }
     }
 
@@ -235,7 +269,8 @@ internal static class Http2PeerGoAwayWireTests
 
         public Stopwatch Clock { get; } = Stopwatch.StartNew();
 
-        public static GoAwayServer Start(bool tls, bool kernelTls, int answerAfterMs, int bodyBytes = 0, int firstBodyBytes = 0)
+        public static GoAwayServer Start(bool tls, bool kernelTls, int answerAfterMs, int bodyBytes = 0, int firstBodyBytes = 0,
+            int readTimeoutMs = 10_000)
         {
             var server = new GoAwayServer();
             TlsService? service = null;
@@ -243,7 +278,7 @@ internal static class Http2PeerGoAwayWireTests
             {
                 RecvBufferSize = 4096,
                 RecvSlots = 256,
-                Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 64, RecvQueueEntries = 64, ReadTimeoutMs = 10_000 },
+                Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 64, RecvQueueEntries = 64, ReadTimeoutMs = readTimeoutMs },
             };
             byte[]? body = bodyBytes > 0 ? new byte[bodyBytes] : null;
             byte[]? first = firstBodyBytes > 0 ? new byte[firstBodyBytes] : null;   // stream 1's answer, if not body's
@@ -489,17 +524,18 @@ internal static class Http2PeerGoAwayWireTests
             }
         }
 
-        // Best effort: the server may have ended the connection already.
-        private void TrySend(byte[] bytes)
+        // Best effort: the server may have ended the connection already. False once a write is refused.
+        public bool TrySend(byte[] bytes)
         {
             try
             {
                 _stream.Write(bytes);
                 _stream.Flush();
+                return true;
             }
             catch (IOException)
             {
-                // gone
+                return false;   // gone
             }
         }
 
