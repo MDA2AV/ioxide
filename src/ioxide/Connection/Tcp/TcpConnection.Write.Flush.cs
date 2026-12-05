@@ -280,14 +280,30 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     // The one signal of a flush whose arm the caller took back. The listener is taken before the
     // in-progress guard is released, so a flush that starts the moment it is - the listener's own,
     // inline, or another thread's - cannot be signalled in this one's place; and the guard is free
-    // before the call, so that inline flush is not refused.
+    // before the call, so that inline flush is not refused. None left when an abort let the caller go
+    // (ReleaseAbortedFlush).
     private void DeliverFlush()
     {
-        IFlushListener listener = _flushListener!;   // set before every arm
+        IFlushListener? listener = _flushListener;   // set before every arm
         _flushListener = null;
         Volatile.Write(ref _flushInProgress, 0);
-        listener.OnFlushDone();
+        listener?.OnFlushDone();
     }
+
+    // An abort: a caller waiting on a flush the kernel has is let go now, the connection closed. The send goes on, and the
+    // in-progress guard with it until it is over, so the FIN waits for it, and what is written meanwhile is dropped
+    // (WritesDropped) rather than put in the slab the kernel still sends from. Reactor thread.
+    internal void ReleaseAbortedFlush()
+    {
+        if (Volatile.Read(ref _flushArmed) == 2)
+        {
+            _flushListener?.OnFlushDone();
+            _flushListener = null;
+        }
+    }
+
+    // Closed, with a send still out that an abort let its caller go from: what is written goes nowhere.
+    private bool WritesDropped => Volatile.Read(ref _closed) == 1;
 
     // FlushAsync parks the connection itself, and its awaiter's value task is _flushSignal.
     void IFlushListener.OnParking() => _flushSignal.Reset();

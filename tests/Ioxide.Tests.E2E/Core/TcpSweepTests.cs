@@ -647,10 +647,11 @@ internal static class TcpSweepTests
                 }
             }, skip: skip);
 
-            runner.Test($"abort ({name}): handlers draining a flood, aborted, let their connections go, {Rounds} x {Clients}", () =>
+            // An abort finishes the socket as a let-go does: the FIN at once, nothing being sent, and the read clock from it.
+            runner.Test($"abort ({name}): handlers draining a flood, aborted, let their connections go on the read clock, {Rounds} x {Clients}", () =>
             {
                 var draining = new BlockingCollection<(TcpConnection Conn, int Fd, string? Socket)>();
-                int port = Start(config, async conn =>
+                int port = Start(config with { Tcp = NoClocks with { ReadTimeoutMs = 500 } }, async conn =>
                 {
                     if (await FirstByte(conn) == 0)
                     {
@@ -692,8 +693,8 @@ internal static class TcpSweepTests
                         }
 
                         double[] closedAfter = Flood(clients, Stopwatch.GetTimestamp(), live, abort: () => conns.ForEach(conn => conn.Abort()));
-                        Assert.True(closedAfter.All(ms => ms < 2_000),
-                            $"round {round}: aborted connections were let go {string.Join(", ", closedAfter.Select(ms => $"{ms:F0}"))} ms after the abort");
+                        Assert.True(closedAfter.All(ms => ms is > 300 and < 2_500),
+                            $"round {round}: a 500 ms read clock let the aborted connections go {string.Join(", ", closedAfter.Select(ms => $"{ms:F0}"))} ms after the abort");
                     }
                     finally
                     {

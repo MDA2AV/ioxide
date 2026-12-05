@@ -46,7 +46,7 @@ internal static class ConnectionAbortTests
                     FlushEndedBy(moves, static (_, writer) => writer.CancelPendingFlush())));
         }
 
-        // Under ZeroCopySend the kernel keeps a send's buffer until the peer takes it, so ending the flush takes a reset.
+        // Under ZeroCopySend too: the kernel keeps the send's buffer until the peer takes it, and the flush ends all the same.
         runner.Test("abort: Abort from another thread ends a zero-copy flush waiting on a client that stopped reading", () =>
             Assert.Equal("flush ended: canceled False, completed True",
                 FlushEndedBy(moves: false, static (conn, _) => conn.Abort(), zeroCopy: true)));
@@ -133,7 +133,7 @@ internal static class ConnectionAbortTests
         foreach (bool ownRings in new[] { false, true })
         {
             string mode = ownRings ? "ring per connection" : "shared ring";
-            runner.Test($"abort: Abort of a connection whose recv is parked on -ENOBUFS ends its read, and the reactor lets it go in the same pass ({mode})", () =>
+            runner.Test($"abort: Abort of a connection whose recv is parked on -ENOBUFS ends its read, sends the client its FIN, and the read clock lets it go ({mode})", () =>
                 StarvedAbort(ownRings), skip: ownRings && !TestServer.KernelAtLeast(6, 12));
         }
 
@@ -304,9 +304,10 @@ internal static class ConnectionAbortTests
     private static extern ref List<ulong> StarvedLineOf(Reactor reactor);
 
     /// <summary>
-    /// A connection whose recv is parked on -ENOBUFS has no completion for the abort's shutdown to end, so the reactor lets it
-    /// go itself. Every handler keeps what it receives. Shared ring: one client takes the reactor's four buffers, so the
-    /// other's recv finds none. Ring per connection: the client fills its own four, and its next recv finds none.
+    /// A connection whose recv is parked on -ENOBUFS: the abort ends its handler's read and sends the client its FIN, as for
+    /// any connection, and with nothing to see the client's FIN by, the read clock lets it go. Every handler keeps what it
+    /// receives until its read ends. Shared ring: one client takes the reactor's four buffers, so the other's recv finds
+    /// none. Ring per connection: the client fills its own four, and its next recv finds none.
     /// </summary>
     private static void StarvedAbort(bool ownRings)
     {
@@ -317,14 +318,14 @@ internal static class ConnectionAbortTests
             {
                 Udp = null,
                 Incremental = new IncrementalOptions { MaxConnections = 8, RecvSlots = 4, RecvBufferSize = 1024 },
-                Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 64 },
+                Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 64, ReadTimeoutMs = 500 },
             }
             : new ServerConfig
             {
                 Udp = null,
                 RecvBufferSize = 1024,
                 RecvSlots = 4,
-                Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 64 },
+                Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 64, ReadTimeoutMs = 500 },
             };
 
         using var fleet = new MoveFleet(1, async conn =>
@@ -386,28 +387,22 @@ internal static class ConnectionAbortTests
         }
         Assert.True(SpinWait.SpinUntil(Parked, 5_000), "its recv never parked on -ENOBUFS");
         Assert.True(Moves.ReadParkedOf(starved), $"its handler isn't waiting in a read: {Moves.Describe(starved)}");
-        int live = Moves.LiveOn(reactor);
 
-        // The abort, from this thread, and a look right behind it in the same drain: no tick can come between them.
-        (bool InLine, bool InTable) after = default;
-        using var looked = new ManualResetEventSlim();
-        using (Moves.Hold(reactor))
-        {
-            starved.Abort();
-            reactor.ScheduleOnReactor(_ =>
-            {
-                after = (StarvedLineOf(reactor).Exists(e => (int)(uint)e == Moves.SlotOf(starved)), Moves.ConnectionsOf(reactor).Contains(starved));
-                looked.Set();
-            }, null);
-        }
-        Assert.True(looked.Wait(5_000), "the reactor never looked");
+        starved.Abort();
 
         Task<string> outcome = OutcomeOf(outcomes, starved).Task;
         Assert.True(outcome.Wait(EndedWithinMs), $"the read was still waiting {EndedWithinMs} ms after the abort: {Moves.Describe(starved)}");
         Assert.Equal("read ended: closed", outcome.Result);
-        Assert.Equal("connection ended", Ending(starvedClient));
-        Assert.Equal((false, false), after);   // out of the line and the table in the pass that took the abort, not at a tick
-        MoveFleet.AwaitLive(reactor, live - 1);
+        Assert.Equal("connection ended", Ending(starvedClient));   // the FIN, the client still connected
+
+        // Let go by the read clock, 500 ms from the FIN. (The holder's own read clock may end it too, by then.)
+        bool Gone()
+        {
+            bool gone = false;
+            Moves.On(reactor, () => gone = !Moves.ConnectionsOf(reactor).Contains(starved));
+            return gone;
+        }
+        Assert.True(SpinWait.SpinUntil(Gone, 5_000), $"still in the table 5 s after the abort: {Moves.Describe(starved)}");
     }
 
     private static TaskCompletionSource<T> OutcomeOf<T>(ConcurrentDictionary<TcpConnection, TaskCompletionSource<T>> outcomes, TcpConnection conn)

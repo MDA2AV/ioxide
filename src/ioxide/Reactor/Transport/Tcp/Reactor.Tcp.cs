@@ -161,10 +161,10 @@ public sealed unsafe partial class Reactor
             return;
         }
 
-        if (conn.HandlerReleased)
+        if (conn.HandlerReleased || conn.Aborted)
         {
-            // Nobody reads a connection its handler let go: what its peer sends until its FIN goes straight back. Queued,
-            // RecvQueueEntries of it would end the connection, and with it what is still being sent.
+            // Nobody reads a connection its handler let go, or one aborted: what its peer sends until its FIN goes straight
+            // back. Queued, RecvQueueEntries of it would end the connection, and with it what is still being sent.
             if (hasBuf)
             {
                 ReturnBufferDirect(bid);
@@ -270,10 +270,10 @@ public sealed unsafe partial class Reactor
             conn.KernelDone![bid] = true;
         }
 
-        if (conn.HandlerReleased)
+        if (conn.HandlerReleased || conn.Aborted)
         {
-            // Nobody reads a connection its handler let go, as in shared mode: the slice is not queued, and its buffer goes
-            // back once the kernel is done with it, unless something queued before the let-go still holds it.
+            // Nobody reads a connection its handler let go, or one aborted, as in shared mode: the slice is not queued, and
+            // its buffer goes back once the kernel is done with it, unless something queued before still holds it.
             if (conn.KernelDone![bid] && conn.RefCount![bid] <= 0)
             {
                 ReturnConnectionBuffer(conn, bid);
