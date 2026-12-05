@@ -9,7 +9,8 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// Handlers that let go of a TLS connection with its client still sending: having answered, through the pipes or the raw
-/// session, on each backend; or because the handshake failed, or never finished. Nobody decrypts what follows.
+/// session, on each backend; or because the handshake failed, or never finished. Each waits at a gate once it is done, so
+/// what its client sends meanwhile is held when it lets go. Nobody decrypts what follows.
 /// </summary>
 internal static class TlsLetGoBufferTests
 {
@@ -37,13 +38,13 @@ internal static class TlsLetGoBufferTests
 
             runner.Test($"tls let-go, a failed handshake: {name}", () =>
             {
-                Run(Pipes, Options(), mode, ending, port => LetGoDriver.Refused(port, Request));
+                Run(Pipes, Options(), mode, ending, port => LetGoDriver.Start(port, Request));
             }, skip: skip);
 
             runner.Test($"tls let-go, a handshake that timed out: {name}", () =>
             {
                 // A record header promising more than ever arrives.
-                Run(Pipes, Options(handshakeTimeoutMs: 200), mode, ending, port => LetGoDriver.Refused(port, [0x16, 0x03, 0x01, 0x01, 0x00, 0x01]));
+                Run(Pipes, Options(handshakeTimeoutMs: 200), mode, ending, port => LetGoDriver.Start(port, [0x16, 0x03, 0x01, 0x01, 0x00, 0x01]));
             }, skip: skip);
 
             runner.Test($"tls let-go, kTLS TX, answered through the pipes: {name}", () =>
@@ -78,10 +79,11 @@ internal static class TlsLetGoBufferTests
 
     private static void Run(Func<TcpConnection, Task> handler, TlsOptions options, LetGoDriver.Mode mode, LetGoDriver.Ending ending, Func<int, Socket> letGoClient)
     {
-        int port = TestServer.StartConfigured(handler, LetGoDriver.Configure(mode, ending), r => TlsService.Start(r, options)).Port;
+        var gate = new LetGoDriver.Gate();
+        int port = TestServer.StartConfigured(gate.Wrap(handler), LetGoDriver.Configure(mode, ending), r => TlsService.Start(r, options)).Port;
 
         LetGoDriver.Check(() => letGoClient(port), () => LetGoDriver.Answers(() =>
-            Client.GetTls(port, "/", LetGoDriver.GraceMs).Status == 200), mode, ending);
+            Client.GetTls(port, "/", LetGoDriver.GraceMs).Status == 200), mode, ending, gate);
     }
 
     private static async Task Pipes(TcpConnection conn)
@@ -156,6 +158,7 @@ internal static class TlsLetGoBufferTests
 
     private static unsafe int Decrypted(TlsSession tls, in SpscRecvRing.Item item) => tls.Decrypt(item.Ptr, item.Len).Length;
 
+    // The request sent, the answer left unread: the driver reads it with the let-go's FIN, once the gate opens.
     private static Socket Answered(int port)
     {
         Socket client = LetGoDriver.Connect(port);
@@ -163,18 +166,6 @@ internal static class TlsLetGoBufferTests
         {
             ssl.AuthenticateAsClient("localhost");
             ssl.Write(Request);
-
-            var buffer = new byte[4096];
-            try
-            {
-                while (ssl.Read(buffer) > 0)
-                {
-                }
-            }
-            catch (IOException e) when (e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset })
-            {
-                // A reset is an end too.
-            }
         }
 
         return client;

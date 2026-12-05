@@ -11,7 +11,8 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// An ASP.NET app on the transport, whose connections its adapter lets go whenever Kestrel is done with them: after a
-/// Connection: close answer, a request it refused, or a handshake that failed. Its clients can carry on regardless.
+/// Connection: close answer, a request it refused, or a handshake that failed. Its clients can carry on regardless: the
+/// adapter waits at a gate once Kestrel is done, so what they send meanwhile is held when it lets go.
 /// </summary>
 internal static class KestrelLetGoTests
 {
@@ -27,12 +28,12 @@ internal static class KestrelLetGoTests
 
             runner.Test($"kestrel let-go, a Connection: close answer: {name}", () =>
             {
-                Run(tls: false, mode, ending, port => LetGoDriver.Refused(port, CloseRequest));
+                Run(tls: false, mode, ending, port => LetGoDriver.Start(port, CloseRequest));
             }, skip: skip);
 
             runner.Test($"kestrel let-go, a request it refused: {name}", () =>
             {
-                Run(tls: false, mode, ending, port => LetGoDriver.Refused(port, "NOT A REQUEST\r\n\r\n"u8));
+                Run(tls: false, mode, ending, port => LetGoDriver.Start(port, "NOT A REQUEST\r\n\r\n"u8));
             }, skip: skip);
 
             runner.Test($"kestrel let-go, a Connection: close answer over TLS: {name}", () =>
@@ -42,7 +43,7 @@ internal static class KestrelLetGoTests
 
             runner.Test($"kestrel let-go, a failed TLS handshake: {name}", () =>
             {
-                Run(tls: true, mode, ending, port => LetGoDriver.Refused(port, CloseRequest));
+                Run(tls: true, mode, ending, port => LetGoDriver.Start(port, CloseRequest));
             }, skip: skip);
         }
     }
@@ -51,6 +52,7 @@ internal static class KestrelLetGoTests
     {
         int port = TestServer.NextPort();
         var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new LetGoDriver.Gate();
 
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -59,7 +61,11 @@ internal static class KestrelLetGoTests
         {
             o.ReactorCount = 1;
             o.ConfigureServer = config => LetGoDriver.Configure(mode, ending, config);
-            o.OnReactorStart = _ => listening.TrySetResult();
+            o.OnReactorStart = reactor =>
+            {
+                reactor.TcpHandle = gate.Wrap(reactor.TcpHandle);   // before the first accept is handed out
+                listening.TrySetResult();
+            };
             if (tls)
             {
                 (string certPath, string keyPath) = TestCert.Ensure();
@@ -80,7 +86,7 @@ internal static class KestrelLetGoTests
             Assert.True(listening.Task.Wait(5_000), "the reactor never came up");
 
             LetGoDriver.Check(() => letGoClient(port), () => LetGoDriver.Answers(() =>
-                (tls ? Client.GetTls(port, "/", LetGoDriver.GraceMs) : Client.Get(port, "/", LetGoDriver.GraceMs)).Status == 200), mode, ending);
+                (tls ? Client.GetTls(port, "/", LetGoDriver.GraceMs) : Client.Get(port, "/", LetGoDriver.GraceMs)).Status == 200), mode, ending, gate);
         }
         finally
         {
@@ -89,6 +95,7 @@ internal static class KestrelLetGoTests
         }
     }
 
+    // The request sent, the answer left unread: the driver reads it with the let-go's FIN, once the gate opens.
     private static Socket AnsweredOverTls(int port)
     {
         Socket client = LetGoDriver.Connect(port);
@@ -96,18 +103,6 @@ internal static class KestrelLetGoTests
         {
             ssl.AuthenticateAsClient("localhost");
             ssl.Write(CloseRequest);
-
-            var buffer = new byte[4096];
-            try
-            {
-                while (ssl.Read(buffer) > 0)
-                {
-                }
-            }
-            catch (IOException e) when (e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset })
-            {
-                // A reset is an end too.
-            }
         }
 
         return client;

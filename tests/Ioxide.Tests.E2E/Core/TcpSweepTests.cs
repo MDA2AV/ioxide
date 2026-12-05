@@ -68,6 +68,7 @@ internal static class TcpSweepTests
         RegisterFlushEndedWithoutASend(runner);
         RegisterDeferredConnectionGone(runner);
         RegisterReadClockAfterDeferred(runner);
+        RegisterPeerSendsAfterLetGo(runner);
         RegisterSendClockAlone(runner);
         RegisterAcceptPaused(runner);
         RegisterWalkForBuffers(runner);
@@ -422,6 +423,161 @@ internal static class TcpSweepTests
             AssertWholeThenFin(client, body);
             WaitFor(() => LinkOf(fd) != socket, 3_000, "not closed on the read clock after its write shutdown");
         });
+    }
+
+    // A peer still sending after the handler let go: nobody reads it, so what it sends is dropped, and the connection's
+    // receive queue (RecvQueueEntries) never fills, which closed it with the end of the answer still in the kernel's send
+    // queue. The read clock still ends a peer that never closes: from the write shutdown, which what it sends doesn't move.
+    private static void RegisterPeerSendsAfterLetGo(Runner runner)
+    {
+        (string Name, ServerConfig Config, bool Skip)[] modes =
+        [
+            ("shared ring", Config(NoClocks), false),
+            // More buffers than queue entries: each delivery takes a buffer of its own here, so the default 16 could never
+            // fill the 64 entries.
+            ("ring per connection", Config(NoClocks) with { Incremental = new IncrementalOptions { MaxConnections = 8, RecvSlots = 128 } },
+                !TestServer.KernelAtLeast(6, 12)),
+        ];
+
+        foreach ((string name, ServerConfig config, bool skip) in modes)
+        {
+            runner.Test($"tcp/exit ({name}): a client that sends 4 KiB per 16 KiB it reads after the handler let go still gets the whole answer, then the FIN", () =>
+            {
+                const int Step = 16 * 1024;
+                byte[] talk = new byte[4 * 1024];   // a buffer's worth: one delivery, one buffer, in either mode
+                byte[] body = Pattern(8 * 1024 * 1024);
+                var letGo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                int port = Start(config, async conn =>
+                {
+                    if (await FirstByte(conn) == 0)
+                    {
+                        return;
+                    }
+
+                    conn.Write(body);
+                    await conn.FlushAsync();
+                    letGo.TrySetResult();   // and returns: the end of the body is the kernel's
+                });
+
+                using TcpClient client = Connect(port, receiveTimeoutMs: 10_000);
+                NetworkStream stream = client.GetStream();
+                var got = new MemoryStream(body.Length);
+                var buffer = new byte[Step];
+                int sentAfterLetGo = 0;
+                string end = "FIN";
+                long nextByte = -1;
+                while (true)
+                {
+                    int n;
+                    try
+                    {
+                        n = stream.Read(buffer, 0, buffer.Length);
+                    }
+                    catch (IOException e)
+                    {
+                        end = e.InnerException is SocketException s ? $"{s.SocketErrorCode}" : e.Message;
+                        break;
+                    }
+                    if (n == 0)
+                    {
+                        break;
+                    }
+                    got.Write(buffer, 0, n);
+                    Assert.True(got.Length <= body.Length, $"{got.Length} bytes, past the {body.Length} sent");
+
+                    // Silent until the let-go: bytes sent to a handler that still runs and doesn't read fill its queue,
+                    // as they should. Slow, so that much of the body is still the kernel's when the flush completes.
+                    if (!letGo.Task.IsCompleted)
+                    {
+                        Thread.Sleep(1);
+                        continue;
+                    }
+
+                    if (nextByte < 0)
+                    {
+                        nextByte = got.Length + Step;
+                    }
+                    if (got.Length >= nextByte)
+                    {
+                        nextByte += Step;
+                        try
+                        {
+                            stream.Write(talk);
+                            sentAfterLetGo++;
+                        }
+                        catch (IOException)
+                        {
+                            // reset: the read that follows says so
+                        }
+                        Thread.Sleep(1);
+                    }
+                }
+
+                Assert.True(letGo.Task.IsCompleted, "the handler never let go");
+                Assert.True(sentAfterLetGo > NoClocks.RecvQueueEntries,
+                    $"only {sentAfterLetGo} sends after the let-go, too few to fill the receive queue, so this proved nothing");
+                Assert.True(got.Length == body.Length && end == "FIN", $"the client got {got.Length} of {body.Length} bytes, then {end}");
+                Assert.True(got.GetBuffer().AsSpan(0, body.Length).SequenceEqual(body), "every byte arrived before the FIN, but not intact");
+            }, skip: skip);
+
+            runner.Test($"timeout ({name}): a client that keeps sending after the handler let go is still let go on the read clock", () =>
+            {
+                var letGo = new TaskCompletionSource<(int Fd, string? Socket)>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                int port = Start(config with { Tcp = NoClocks with { ReadTimeoutMs = 500 } }, async conn =>
+                {
+                    if (await FirstByte(conn) == 0)
+                    {
+                        return;
+                    }
+
+                    conn.Write("bye"u8);
+                    await conn.FlushAsync();
+                    letGo.TrySetResult((conn.ClientFd, LinkOf(conn.ClientFd)));
+                });
+
+                using TcpClient client = Connect(port);
+                NetworkStream stream = client.GetStream();
+                Assert.True(letGo.Task.Wait(5_000), "the handler never let go");
+                (int fd, string? socket) = letGo.Task.Result;
+
+                var buffer = new byte[16];
+                int read = 0;
+                while (true)
+                {
+                    int n = ReadOnce(stream, read, buffer);
+                    if (n == 0)
+                    {
+                        break;
+                    }
+                    read += n;
+                }
+                Assert.Equal(3, read);
+                long fin = Stopwatch.GetTimestamp();
+
+                // A byte every 20 ms, from the FIN on: each one a delivery the reactor sees, none a close.
+                int sent = 0;
+                while (LinkOf(fd) == socket)
+                {
+                    Assert.True(Stopwatch.GetElapsedTime(fin).TotalMilliseconds < 5_000, $"still open 5 s after the FIN, with {sent} bytes sent since");
+                    try
+                    {
+                        stream.Write([0]);
+                        sent++;
+                    }
+                    catch (IOException)
+                    {
+                        // the server closed: the descriptor check above ends the loop
+                    }
+                    Thread.Sleep(20);
+                }
+
+                double closedAfter = Stopwatch.GetElapsedTime(fin).TotalMilliseconds;
+                Assert.True(sent >= 10, $"only {sent} bytes sent before the close, so this proved little");
+                Assert.True(closedAfter is > 300 and < 3_000, $"a 500 ms read clock closed the connection {closedAfter:F0} ms after its FIN");
+            }, skip: skip);
+        }
     }
 
     // With the send clock set alone the walk is made, or a flush its peer drains too slowly would never be cut:

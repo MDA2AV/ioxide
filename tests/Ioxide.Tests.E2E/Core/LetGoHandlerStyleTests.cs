@@ -7,7 +7,8 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// Every way a handler can be reading when it lets go, in both ring modes, against every way its client can carry on.
-/// What it took has to come back through whatever holds it: the queue or a reader's chain.
+/// Each waits at a gate once it is done, so what its client sends meanwhile is held when it lets go. What it took has
+/// to come back through whatever holds it: the queue or a reader's chain.
 /// </summary>
 internal static class LetGoHandlerStyleTests
 {
@@ -33,9 +34,10 @@ internal static class LetGoHandlerStyleTests
             {
                 runner.Test($"let-go, {style}: {name}", () =>
                 {
-                    int port = TestServer.StartConfigured(handler, LetGoDriver.Configure(mode, ending)).Port;
+                    var gate = new LetGoDriver.Gate();
+                    int port = TestServer.StartConfigured(gate.Wrap(handler), LetGoDriver.Configure(mode, ending)).Port;
 
-                    LetGoDriver.Check(() => LetGoDriver.Refused(port, "RRRR"u8), () => Asked(port), mode, ending);
+                    LetGoDriver.Check(() => LetGoDriver.Start(port, "RRRR"u8), () => Asked(port), mode, ending, gate);
                 }, skip: noIncremental && mode == LetGoDriver.Incremental);
             }
         }
