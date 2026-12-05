@@ -138,17 +138,22 @@ public sealed unsafe partial class TcpConnection
 
     /// <summary>
     /// Ends the connection for its handler, from any thread: a read waiting on it ends with the connection closed, and so
-    /// does a flush, the one waiting on a peer that stopped reading included; later reads and flushes end at once. The
-    /// reactor serving the connection does it on its next pass, after this returns.
+    /// does a flush, the one waiting on a peer that stopped reading included; later reads and flushes end at once, and
+    /// what is written from then on is dropped. The reactor serving the connection does it on its next pass, after this
+    /// returns.
     /// </summary>
     /// <remarks>
     /// The socket is then finished the way a connection whose handler returned is. What was flushed before the abort goes
     /// out, <see cref="TcpOptions.ZeroCopySend"/> sends included, and then the FIN. What the peer sends from then on is
-    /// dropped, and the peer's close ends the connection. A peer still connected <see cref="TcpOptions.ReadTimeoutMs"/>
-    /// after the FIN, or a send still stuck at <see cref="TcpOptions.SendTimeoutMs"/>, is cut, its connection reset: a
-    /// peer still reading the end of what was flushed by then, and sending meanwhile, loses the rest. With both at 0 the
-    /// connection stays until the peer closes. Call it while the handler's task runs: once it has ended, the pooled object
-    /// may be serving another client.
+    /// dropped, and the peer's close ends the connection.
+    ///
+    /// The clocks bound that, once their time is up, by shutting the socket both ways and closing it. A peer that sends
+    /// after that, or whose last bytes were still unread, is reset, and loses what it hadn't read yet; a silent one sees
+    /// the FIN it already had. <see cref="TcpOptions.ReadTimeoutMs"/> runs from the FIN, and the FIN waits for the sends
+    /// still out: a peer that stops reading holds the connection until <see cref="TcpOptions.SendTimeoutMs"/> after its
+    /// flush was handed over, and with that at 0, whatever ReadTimeoutMs is, until it reads or closes. With ReadTimeoutMs
+    /// at 0, a peer that reads it all but never closes holds it. Call it while the handler's task runs: once it has ended,
+    /// the pooled object may be serving another client.
     /// </remarks>
     public void Abort() => Abort(Generation);
 

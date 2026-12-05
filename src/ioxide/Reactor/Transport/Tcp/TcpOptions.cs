@@ -82,7 +82,8 @@ public sealed record TcpOptions
 
     /// <summary>
     /// Close a connection whose read has waited this long for the peer. 0 disables. To end one for its handler sooner,
-    /// call <see cref="TcpConnection.Abort()"/>: its socket is finished gracefully, and this bounds that too.
+    /// call <see cref="TcpConnection.Abort()"/>: its socket is finished gracefully, and this bounds that too, once the FIN
+    /// is out. The FIN waits for the sends still out, which <see cref="SendTimeoutMs"/> bounds.
     ///
     /// What it defends: a peer that connects and goes quiet holds an fd, a pooled
     /// <see cref="TcpConnection"/> with its native write slab, and a recv queue - and in

@@ -131,8 +131,8 @@ public sealed unsafe partial class Reactor
 
         if (res <= 0)
         {
-            // The recv a move cancelled, which is the move's to go on with, unless the sweep or an abort closed the
-            // connection meanwhile: then it ends here.
+            // The recv a move cancelled, which is the move's to go on with, unless the sweep closed the connection
+            // meanwhile: then it ends here. An aborted one goes on with the move, which keeps it where it is.
             if (res == -ECANCELED && conn is { MoveState: TcpConnection.MoveCancelling, SweepClosed: false })
             {
                 RecvOver(conn);
@@ -187,7 +187,7 @@ public sealed unsafe partial class Reactor
     }
 
     // A multishot recv ended on its own, short of an error: armed again, unless its connection waits for just that, or is
-    // over. A connection the sweep or an abort closed is torn down here: the cancel it was sent found nothing left.
+    // over. A connection the sweep closed is torn down here: the cancel the sweep sent found nothing left.
     private void OnRecvEnded(TcpConnection conn, ushort gen, ushort bgid)
     {
         if (conn.SweepClosed)
@@ -203,7 +203,7 @@ public sealed unsafe partial class Reactor
         SubmitRecvMultishot(conn, gen, bgid);
     }
 
-    // A connection the sweep or an abort closed parks too: CloseCondemnedStarved ends it there.
+    // A connection the sweep closed parks too: CloseCondemnedStarved ends it there.
     private void OnStarvedRecv(TcpConnection? conn, ushort gen)
     {
         if (conn is { MoveState: TcpConnection.MoveCancelling, SweepClosed: false })
@@ -238,8 +238,8 @@ public sealed unsafe partial class Reactor
 
         if (res <= 0)
         {
-            // The recv a move cancelled, which is the move's to go on with, unless the sweep or an abort closed the
-            // connection meanwhile: then it ends here.
+            // The recv a move cancelled, which is the move's to go on with, unless the sweep closed the connection
+            // meanwhile: then it ends here. An aborted one goes on with the move, which keeps it where it is.
             if (res == -ECANCELED && conn is { MoveState: TcpConnection.MoveCancelling, SweepClosed: false })
             {
                 RecvOver(conn);
