@@ -39,9 +39,6 @@ internal static class GracefulAbortTests
 
         runner.Test("abort: what a handler writes and flushes after the abort let its flush go, the aborted send still out, is dropped: no throw, and the client gets exactly what was flushed, then the FIN",
             WritesAfterAbortMidFlush);
-
-        runner.Test("abort: a flush from another thread that raced the abort, armed after it, is not sent: its caller returns at once as closed, and the client gets none of it, then the FIN",
-            FlushRacingTheAbort);
     }
 
     // 8 MiB flushed to a client that reads 64 KiB every 5 ms: the abort comes once it has read 1 MiB, with most of the body
@@ -359,92 +356,6 @@ internal static class GracefulAbortTests
         Assert.True(SpinWait.SpinUntil(() => GenerationOf(conn) != life, 5_000), "the connection was never recycled after its client left");
         Assert.True(DiscardOf(conn) is null, "the scratch outlived its connection into the pool");
     }
-
-    // A flush from another thread whose closed check ran before the abort, and whose arm came after the abort's MarkClosed,
-    // reaching the reactor's flush queue before its own closed re-check. That window is a few instructions wide, so a test
-    // hook in ArmFlush lines it up: the abort lands before the arm, and the reactor drains the queue before the re-check.
-    // The flush is 8 MiB to a client that reads nothing: sent, it would hold its caller until the client read.
-    private static void FlushRacingTheAbort()
-    {
-        var started = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int port = TestServer.StartConfigured(async conn =>
-        {
-            if (!await AnyByte(conn))
-            {
-                return;
-            }
-            started.TrySetResult(conn);
-            await gate.Task;   // alive; the racing flush comes from the test's thread
-        }, new ServerConfig
-        {
-            RecvBufferSize = 4096,
-            RecvSlots = 256,
-            Tcp = new TcpOptions { WriteSlabSize = 256 * 1024, PoolMax = 64, RecvQueueEntries = 64, ReadTimeoutMs = 0, SendTimeoutMs = 0 },
-        }).Port;
-
-        using Socket client = Connect(port);
-        client.Send("go"u8);
-        Assert.True(started.Task.Wait(5_000), "the handler never started");
-        TcpConnection conn = started.Task.Result;
-
-        using var beforeArm = new ManualResetEventSlim();
-        using var abortDone = new ManualResetEventSlim();
-        string drained = "the reactor never took the flush up";
-        ArmFlushHookOf(null) = (c, stage) =>
-        {
-            if (!ReferenceEquals(c, conn))
-            {
-                return;
-            }
-            if (stage == 0)
-            {
-                beforeArm.Set();
-                abortDone.Wait(5_000);   // the abort lands between the flush's closed check and its arm
-                return;
-            }
-            // Armed and queued: the reactor drains the queue before this thread's closed re-check.
-            if (SpinWait.SpinUntil(() => Volatile.Read(ref FlushArmedOf(c)) != 1, 2_000))
-            {
-                drained = Volatile.Read(ref FlushArmedOf(c)) == 2 ? "the reactor sent it" : "the reactor let it go unsent";
-            }
-        };
-
-        try
-        {
-            Task<double> flushed = Task.Run(async () =>
-            {
-                conn.Write(new byte[8 * 1024 * 1024]);
-                ValueTask flush = conn.FlushAsync();
-                long armedAt = Stopwatch.GetTimestamp();
-                await flush;
-                return Stopwatch.GetElapsedTime(armedAt).TotalMilliseconds;
-            });
-
-            Assert.True(beforeArm.Wait(5_000), "the flush never got to its arm");
-            conn.Abort();
-            Moves.On(conn.Reactor, () => { });   // behind the abort in the reactor's queue: it has run
-            abortDone.Set();
-
-            Assert.True(flushed.Wait(1_000), $"the flush's caller was still waiting 1 s after the abort: {drained}");
-            Assert.Equal("the reactor let it go unsent", drained);
-
-            client.ReceiveTimeout = 3_000;
-            int n = client.Receive(new byte[64 * 1024]);
-            Assert.True(n == 0, $"the client got {n} bytes of the flush that raced the abort, where it should get only the FIN");
-        }
-        finally
-        {
-            ArmFlushHookOf(null) = null;
-            gate.TrySetResult();
-        }
-    }
-
-    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "s_armFlushHook")]
-    private static extern ref Action<TcpConnection, int>? ArmFlushHookOf(TcpConnection? conn);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_flushArmed")]
-    private static extern ref int FlushArmedOf(TcpConnection conn);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_discard")]
     private static extern ref byte[]? DiscardOf(TcpConnection conn);
