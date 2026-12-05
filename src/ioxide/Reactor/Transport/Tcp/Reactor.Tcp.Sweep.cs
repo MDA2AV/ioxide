@@ -176,15 +176,22 @@ public sealed unsafe partial class Reactor
     /// already knows how to handle, rather than one io_uring round trip later. One parked on the
     /// flush being timed out wakes when shutdown() fails that send: the slab is the kernel's until then.
     ///
-    /// What this deliberately does NOT do is clear the table slot, cancel, or release a ref. The teardown
+    /// It also cancels the connection's recv, because the shutdown alone doesn't always end it. A peer still
+    /// sending when the shutdown lands gets a reset, and the kernel can then leave a multishot recv that was
+    /// busy at that moment uncompleted for good (seen on 6.14, under a flood). That holds the connection, its
+    /// descriptor and its slot until the reactor stops. The cancel's -ECANCELED runs CloseFromRecv, the same
+    /// teardown the recv's own end runs. A recv that ended first leaves the cancel nothing to find, and a recv
+    /// that ends on its own afterwards is torn down instead of armed again (OnRecvEnded).
+    ///
+    /// What this deliberately does NOT do is clear the table slot or release a ref. The teardown
     /// those completions already run (CloseFromRecv, and the send path's res &lt;= 0 branch) is the
     /// one that gets the refcount right, and it only runs once the kernel has finished with the
     /// connection's slab. Releasing the reactor's ref here instead would let the connection reach
     /// zero - and be recycled, with its slab freed or resized - while a SEND the kernel has not
     /// given back still points into it.
     ///
-    /// A recv parked on -ENOBUFS has no completion to wait for, so <see cref="TcpSweep"/> runs that
-    /// teardown itself.
+    /// A recv parked on -ENOBUFS has no completion to wait for, and nothing to cancel, so
+    /// <see cref="TcpSweep"/> runs that teardown itself.
     /// </remarks>
     private void TcpSweepClose(TcpConnection conn)
     {
@@ -193,6 +200,14 @@ public sealed unsafe partial class Reactor
         conn.SuppressWriteShutdown();   // this shutdown ends both sides
         shutdown(conn.ClientFd, SHUT_RDWR);
         conn.MarkClosed();
+
+        // A reactor without a ring, one the kernel refused or that never ran, has armed no recv to cancel. Nor is there one
+        // to cancel past the loop: the teardown's walk comes before the ring's dispose, which ends every recv, and a loop
+        // that faulted on a full ring would have the cancel's SQE throw there, and skip the rest of the teardown.
+        if (_ring is not null && !_loopOver)
+        {
+            SubmitCancel(Tag(KindTcpRecv, (ushort)conn.TagGen, conn.Slot));
+        }
     }
 
     /// <summary>

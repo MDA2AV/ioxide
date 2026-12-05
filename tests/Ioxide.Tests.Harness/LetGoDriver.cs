@@ -5,9 +5,11 @@ using ioxide;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// Clients that outlive their handlers, for any server on the TCP transport. Once a handler has let go nobody reads
-/// its connection, so what its client goes on sending holds buffers. A server survives that if a new client is still
-/// served and the connections end, whichever way the client goes and whether or not a read timeout is set.
+/// Clients that outlive their handlers, for any server on the TCP transport. With a <see cref="Gate"/>, each handler
+/// waits with its connection once it is done with it, so what its client sends meanwhile is queued, unread, and held
+/// by the connection when it lets go. What the client sends after the let-go is dropped, as nobody reads it. A server
+/// survives both if a new client is still served and the connections end, whichever way the client goes and whether
+/// or not a read timeout is set.
 /// </summary>
 public static class LetGoDriver
 {
@@ -15,7 +17,10 @@ public static class LetGoDriver
 
     private const int Clients = 3;
 
-    /// <summary>Which rings the clients empty, and what that takes: below the 64-entry queue, so nothing overflows.</summary>
+    /// <summary>
+    /// Which rings the clients fill, and what that takes, before the let-go and again after it: below the 64-entry queue,
+    /// so nothing overflows.
+    /// </summary>
     public sealed record Mode(string Name, int SendsEach, int BytesEach, Func<ServerConfig, ServerConfig> Rings);
 
     public static readonly Mode Shared = new("shared ring", SendsEach: 30, BytesEach: 1,
@@ -56,12 +61,17 @@ public static class LetGoDriver
         };
     }
 
-    /// <param name="letGoClient">A connected client whose handler has let go, or is about to.</param>
+    /// <param name="letGoClient">
+    /// A connected client whose handler has let go, or is about to. With a gate, one that has sent what ends its
+    /// handler's part, and reads nothing yet: the let-go comes when the gate opens.
+    /// </param>
     /// <param name="served">Whether a new client, using the server as it should, gets its answer.</param>
-    public static void Check(Func<Socket> letGoClient, Func<bool> served, Mode mode, Ending ending)
+    /// <param name="gate">The gate the server's handlers wait at, or null for handlers that let go when they're done.</param>
+    public static void Check(Func<Socket> letGoClient, Func<bool> served, Mode mode, Ending ending, Gate? gate = null)
     {
         Thread.Sleep(150);   // what the harness's listen probe left behind has gone
         int before = OpenSockets();
+        int waiting = gate?.Waiting ?? 0;
 
         var clients = new List<Socket>();
         try
@@ -71,16 +81,23 @@ public static class LetGoDriver
                 clients.Add(letGoClient());
             }
 
-            byte[] message = new byte[mode.BytesEach];
-            for (int round = 0; round < mode.SendsEach; round++)
+            if (gate is not null)
             {
-                foreach (Socket client in clients)
-                {
-                    TrySend(client, message);
-                }
+                // Their handlers are done with them and wait at the gate, reading nothing: what the clients send now is
+                // queued, and held by the connections when they let go.
+                Assert.True(Eventually(() => gate.Waiting >= waiting + Clients), "the handlers never came to the gate");
+                Fill(clients, mode);
+                Thread.Sleep(100);   // all of it in the queues before the let-go
 
-                Thread.Sleep(1);   // apart, so each is a recv of its own
+                gate.Open();
+                clients.ForEach(ReadToEnd);   // through to the FIN, or reset, of the let-go
+
+                // The reactor gives back what they hold, and takes in what the clients sent past the rings, so that each
+                // send below is a delivery of its own.
+                Thread.Sleep(500);
             }
+
+            Fill(clients, mode);   // after the let-go: nobody reads it, so it is dropped
 
             if (ending.Leave)
             {
@@ -103,6 +120,42 @@ public static class LetGoDriver
         {
             clients.ForEach(client => client.Dispose());
         }
+    }
+
+    /// <summary>
+    /// Holds the handlers of a test before they let go: each runs as written, then waits here with its connection until
+    /// <see cref="Open"/>, a handler that throws included.
+    /// </summary>
+    public sealed class Gate
+    {
+        private readonly TaskCompletionSource _open = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _waiting;
+
+        /// <summary>The handlers waiting at the gate so far, the harness's listen probe's included.</summary>
+        public int Waiting => Volatile.Read(ref _waiting);
+
+        public Func<TcpConnection, Task> Wrap(Func<TcpConnection, Task> handler) => async conn =>
+        {
+            try
+            {
+                await handler(conn);
+            }
+            finally
+            {
+                Interlocked.Increment(ref _waiting);
+                await _open.Task;
+            }
+        };
+
+        public void Open() => _open.TrySetResult();
+    }
+
+    /// <summary>Connected, with what ends its handler's part sent, and nothing read.</summary>
+    public static Socket Start(int port, ReadOnlySpan<byte> first)
+    {
+        Socket client = Connect(port);
+        client.Send(first);
+        return client;
     }
 
     public static Socket Connect(int port, int? receiveBuffer = null)
@@ -186,6 +239,20 @@ public static class LetGoDriver
         }
 
         return condition();
+    }
+
+    private static void Fill(List<Socket> clients, Mode mode)
+    {
+        byte[] message = new byte[mode.BytesEach];
+        for (int round = 0; round < mode.SendsEach; round++)
+        {
+            foreach (Socket client in clients)
+            {
+                TrySend(client, message);
+            }
+
+            Thread.Sleep(1);   // apart, so each is a recv of its own
+        }
     }
 
     private static void TrySend(Socket client, byte[] message)
