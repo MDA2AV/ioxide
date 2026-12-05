@@ -193,25 +193,27 @@ public sealed partial class Http2Connection
         FlushResult result = _writeDead || _disposed ? PeerGone : default;
         Wake(faulted, result);
         Wake(TakeTurn(), result);
-        if (_writeDead)
+        if (_writeDead && !_outputCompleted)
         {
             ReleaseAllCreditWaiters();   // now: the teardown waits on the read loop's next read
 
-            // The read loop waits on a read, not on this flush. The cancel ends that read, or the next one if none
-            // waits; on ioxide's TCP and TLS pipes it aborts the connection, which ends the read waiting there.
+            // The read loop waits on a read, not on this flush, and over a pipe of another kind nothing else ends it: a
+            // default Pipe's input stays open when its output's reader has gone. The cancel ends that read, or the next one
+            // if none waits. Over ioxide's pipes the read ends anyway, as the reactor closes a connection whose send failed.
             if (!_disposed)
             {
                 _pipe.Input.CancelPendingRead();
             }
         }
-        else if (_shutdownWhenSent && !_flushing && !_disposed)
+        else if (_completeWhenSent && !_flushing && !_disposed)
         {
-            // The GOAWAY of the close after the client's is sent, with nothing queued behind it (CloseIfDrained). The FIN
-            // follows what was sent, and nothing more goes out. The read side stays open: the read loop ends at the
-            // client's next frame, and from there the reactor drops what the client sends (the release).
-            _shutdownWhenSent = false;
+            // The GOAWAY of the close after the client's is sent, with nothing queued behind it (CloseIfDrained). Completing
+            // the output ends the writing: over ioxide's pipes a FIN after what was sent, over TLS behind a close_notify.
+            // Nothing more goes out. The read side stays open: the read loop ends at the client's next frame.
+            _completeWhenSent = false;
             _writeDead = true;
-            _tcp!.ShutdownWrite();
+            _outputCompleted = true;
+            _pipe.Output.Complete();
         }
     }
 
