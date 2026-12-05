@@ -110,6 +110,11 @@ public sealed partial class Http2Connection : IDisposable
     // The client has sent GOAWAY(NO_ERROR): it waits for the streams it has open, and the connection closes once they are done.
     private bool _peerGoingAway;
 
+    // That close, over ioxide's TCP or TLS pipe (CloseIfDrained): the write side shuts once the pump has sent our GOAWAY
+    // (EndTurn), and until then the read loop reads on, dropping what it reads (RunAsync).
+    private bool _shutdownWhenSent;
+    private bool _readToClose;
+
     // The peer's flow-control windows, as WE must respect them when sending. 65535 until its
     // SETTINGS say otherwise, which is the RFC's default rather than a guess.
     private int _peerConnectionWindow = 65535;
@@ -185,6 +190,12 @@ public sealed partial class Http2Connection : IDisposable
     /// is often made and completed on the pool. It says so on stderr, once a process. An application whose pipe runs over
     /// a <see cref="TcpConnection"/> gives the connection's host here, or calls <c>RunAsync</c> on its reactor. Given one
     /// of ioxide's own pipes, the stack follows that pipe's connection whatever host it is given.
+    ///
+    /// Over a pipe of another kind the stack can't reach the connection to half-close it after a client's GOAWAY. Outside
+    /// a read pass it ends its read with a cancel, which on ioxide's readers, as in a pipe wrapped around one of ioxide's,
+    /// is an abort; inside one it stops reading while its last answers go out, and a client's credit can fill the
+    /// connection's receive queue. Either way answers still going out can be cut. Given ioxide's own pipe, it closes
+    /// gracefully.
     /// </remarks>
     public Http2Connection(IDuplexPipe pipe, IRingHost host, Http2Options? options = null)
         : this(pipe, options)
@@ -300,6 +311,7 @@ public sealed partial class Http2Connection : IDisposable
                 await FlushPassAsync();
             }
 
+            bool ended = false;   // the read side ended: the client's close, ReadTimeoutMs, an abort or a stop
             while (!IsBroken)
             {
                 ReadResult read = await _pipe.Input.ReadAsync();
@@ -341,8 +353,26 @@ public sealed partial class Http2Connection : IDisposable
 
                 if (read.IsCompleted || read.IsCanceled)
                 {
+                    ended = true;
                     break;
                 }
+            }
+
+            // After our GOAWAY over ioxide's pipes, what the client sends, credit for what it reads above all, is read and
+            // dropped until our FIN is out (_writeDead, as EndTurn shuts the write side). Left unread it would fill the
+            // connection's receive queue (RecvQueueEntries), whose overflow closes the connection with the answers' tail
+            // still to be sent. The FIN ends the loop at the client's next frame, or its close, or ReadTimeoutMs: the
+            // handler returns, and the reactor drops what the client sends from there and closes the connection
+            // ReadTimeoutMs after the FIN, unless the client closes first (the release).
+            while (_readToClose && !ended && !_disposed && !_writeDead)
+            {
+                ReadResult read = await _pipe.Input.ReadAsync();
+                if (OffReactor)
+                {
+                    await new ReactorSwitch(Host);
+                }
+                _pipe.Input.AdvanceTo(read.Buffer.End);
+                ended = read.IsCompleted || read.IsCanceled;
             }
 
             // What the loop queued behind a flush, a GOAWAY among it, goes out before the teardown.
@@ -610,10 +640,25 @@ public sealed partial class Http2Connection : IDisposable
 
         GoAway(Http2Error.NoError);
 
-        // Outside a pass nothing else writes it, and the read loop waits on a read the client has no reason to end.
-        // The cancel ends that read: a default Pipe's cancel reaches a read already waiting, and on ioxide's TCP and TLS
-        // pipes it aborts the connection, which sends what was flushed before it first. The flush is started first, as
-        // the cancel can resume the loop before it returns, and the loop waits for that flush before its teardown.
+        // Over ioxide's TCP and TLS pipes, inside a read pass or outside one, the write side shuts once the GOAWAY is sent,
+        // behind every answer queued before it (EndTurn), and the read loop reads on until then (RunAsync). A cancel
+        // would abort the connection there, and with it what is still being sent. Outside a pass nothing else writes the
+        // GOAWAY, so its flush starts here.
+        if (_tcp is not null)
+        {
+            _shutdownWhenSent = true;
+            _readToClose = true;
+            if (!_passFlushPending && !_flushing)
+            {
+                _ = FlushDetachedAsync();
+            }
+            return;
+        }
+
+        // Over a pipe of another kind, outside a pass, the read loop waits on a read the client has no reason to end: the
+        // cancel ends it, as a default Pipe's reaches one already waiting. The flush is started first, as the cancel can
+        // resume the loop before it returns, and the loop waits for that flush before its teardown. Inside a pass the
+        // loop ends after it.
         if (!_passFlushPending)
         {
             if (!_flushing)
