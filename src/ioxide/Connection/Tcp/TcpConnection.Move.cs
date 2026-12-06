@@ -153,7 +153,8 @@ public sealed unsafe partial class TcpConnection
     internal bool ReadParked => Volatile.Read(ref _readWaiter) is { } waiter && waiter != Claimed && waiter != ClaimedWoken;
 
     /// <summary>Nothing can touch it but a completion of its reactor's, the send's included if one is in flight.</summary>
-    internal bool IdleButForTheSend => ReadParked && HoldsNothing && !_fileRead.InFlight && !Pinned && !HandlerReleased;
+    internal bool IdleButForTheSend => ReadParked && HoldsNothing && !_fileRead.InFlight && !Pinned && !HandlerReleased
+        && Volatile.Read(ref _closeNotifyInFlight) == 0;   // its completion makes the write shutdown here
 
     internal bool Idle => IdleButForTheSend && !FlushOutstanding;
 

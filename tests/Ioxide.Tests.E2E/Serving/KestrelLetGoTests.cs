@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using ioxide.Kestrel;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -11,7 +12,8 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// An ASP.NET app on the transport, whose connections its adapter lets go whenever Kestrel is done with them: after a
-/// Connection: close answer, a request it refused, or a handshake that failed. Its clients can carry on regardless.
+/// Connection: close answer, a request it refused, or a handshake that failed. Its clients can carry on regardless: the
+/// adapter waits at a gate once Kestrel is done, so what they send meanwhile is held when it lets go.
 /// </summary>
 internal static class KestrelLetGoTests
 {
@@ -27,12 +29,12 @@ internal static class KestrelLetGoTests
 
             runner.Test($"kestrel let-go, a Connection: close answer: {name}", () =>
             {
-                Run(tls: false, mode, ending, port => LetGoDriver.Refused(port, CloseRequest));
+                Run(tls: false, mode, ending, port => LetGoDriver.Start(port, CloseRequest));
             }, skip: skip);
 
             runner.Test($"kestrel let-go, a request it refused: {name}", () =>
             {
-                Run(tls: false, mode, ending, port => LetGoDriver.Refused(port, "NOT A REQUEST\r\n\r\n"u8));
+                Run(tls: false, mode, ending, port => LetGoDriver.Start(port, "NOT A REQUEST\r\n\r\n"u8));
             }, skip: skip);
 
             runner.Test($"kestrel let-go, a Connection: close answer over TLS: {name}", () =>
@@ -42,15 +44,21 @@ internal static class KestrelLetGoTests
 
             runner.Test($"kestrel let-go, a failed TLS handshake: {name}", () =>
             {
-                Run(tls: true, mode, ending, port => LetGoDriver.Refused(port, CloseRequest));
+                Run(tls: true, mode, ending, port => LetGoDriver.Start(port, CloseRequest));
             }, skip: skip);
         }
     }
 
     private static void Run(bool tls, LetGoDriver.Mode mode, LetGoDriver.Ending ending, Func<int, Socket> letGoClient)
     {
+        if (tls)
+        {
+            WarmTlsClient();
+        }
+
         int port = TestServer.NextPort();
         var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new LetGoDriver.Gate();
 
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -59,7 +67,11 @@ internal static class KestrelLetGoTests
         {
             o.ReactorCount = 1;
             o.ConfigureServer = config => LetGoDriver.Configure(mode, ending, config);
-            o.OnReactorStart = _ => listening.TrySetResult();
+            o.OnReactorStart = reactor =>
+            {
+                reactor.TcpHandle = gate.Wrap(reactor.TcpHandle);   // before the first accept is handed out
+                listening.TrySetResult();
+            };
             if (tls)
             {
                 (string certPath, string keyPath) = TestCert.Ensure();
@@ -80,7 +92,7 @@ internal static class KestrelLetGoTests
             Assert.True(listening.Task.Wait(5_000), "the reactor never came up");
 
             LetGoDriver.Check(() => letGoClient(port), () => LetGoDriver.Answers(() =>
-                (tls ? Client.GetTls(port, "/", LetGoDriver.GraceMs) : Client.Get(port, "/", LetGoDriver.GraceMs)).Status == 200), mode, ending);
+                (tls ? Client.GetTls(port, "/", LetGoDriver.GraceMs) : Client.Get(port, "/", LetGoDriver.GraceMs)).Status == 200), mode, ending, gate);
         }
         finally
         {
@@ -89,6 +101,52 @@ internal static class KestrelLetGoTests
         }
     }
 
+    // The .NET client's first TLS handshake in a process is slow to start: ~400 ms in a VM, longer than the 300 ms read
+    // clock of the endings that set one, which then ends the connection while the server waits on the client's Finished.
+    // One handshake with an SslStream of this process takes that first-time cost out of the cases. Best effort: one that
+    // fails leaves the cases to run cold, and the next case tries again.
+    private static bool s_tlsClientWarm;
+
+    private static void WarmTlsClient()
+    {
+        if (s_tlsClientWarm)
+        {
+            return;
+        }
+
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        try
+        {
+            (string certPath, string keyPath) = TestCert.Ensure();
+            using X509Certificate2 certificate = X509Certificate2.CreateFromPemFile(certPath, keyPath);
+            listener.Start();
+            Task server = Task.Run(() =>
+            {
+                using TcpClient accepted = listener.AcceptTcpClient();
+                using var ssl = new SslStream(accepted.GetStream());
+                ssl.AuthenticateAsServer(certificate);
+            });
+
+            using (var client = new TcpClient())
+            {
+                client.Connect(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+                using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+                ssl.AuthenticateAsClient("localhost");
+            }
+
+            s_tlsClientWarm = server.Wait(5_000);
+        }
+        catch (Exception)
+        {
+            // cold, then: the next case tries again
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    // The request sent, the answer left unread: the driver reads it with the let-go's FIN, once the gate opens.
     private static Socket AnsweredOverTls(int port)
     {
         Socket client = LetGoDriver.Connect(port);
@@ -96,18 +154,6 @@ internal static class KestrelLetGoTests
         {
             ssl.AuthenticateAsClient("localhost");
             ssl.Write(CloseRequest);
-
-            var buffer = new byte[4096];
-            try
-            {
-                while (ssl.Read(buffer) > 0)
-                {
-                }
-            }
-            catch (IOException e) when (e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset })
-            {
-                // A reset is an end too.
-            }
         }
 
         return client;

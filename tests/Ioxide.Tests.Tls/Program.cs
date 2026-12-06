@@ -22,7 +22,7 @@ internal static class Program
         DecryptFaultTests.Register(runner, ktls);
         TlsPipeTests.Register(runner, ktls);
         OffReactorFlushTests.Register(runner, ktls);
-        TlsAbortTests.Register(runner);
+        TlsAbortTests.Register(runner, ktls);
         MutualTlsTests.Register(runner, ktls);
         MutualTlsConfigTests.Register(runner);
         SniTests.Register(runner, ktls);
@@ -40,6 +40,7 @@ internal static class Program
         SessionResumptionTests.Register(runner);
         PrologueReaderTests.Register(runner);
         TruncationTests.Register(runner);
+        PipeCompleteTests.Register(runner);
         KernelRxHandoffTests.Register(runner, ktls);
         TlsIncrementalTests.Register(runner);
         WriterContractTests.Register(runner);

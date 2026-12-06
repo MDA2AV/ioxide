@@ -2,7 +2,7 @@ using System.IO.Pipelines;
 
 namespace ioxide;
 
-public sealed class TcpConnectionDualPipe : IDuplexPipe
+public sealed class TcpConnectionDualPipe : IRingHostedPipe
 {
     private readonly TcpConnectionPipeReader _input;
 
@@ -11,6 +11,9 @@ public sealed class TcpConnectionDualPipe : IDuplexPipe
 
     /// <summary>The connection this is a pipe over.</summary>
     public TcpConnection Connection { get; }
+
+    /// <summary>The host that serves the pipe: the connection's <see cref="TcpConnection.RingHost"/>.</summary>
+    public IRingHost RingHost => Connection.RingHost;
 
     public TcpConnectionDualPipe(TcpConnection connection)
     {

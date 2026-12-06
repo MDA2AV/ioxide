@@ -72,6 +72,9 @@ public sealed unsafe class TlsSession : IDisposable
 
     internal bool IsCurrentLife => _conn.Generation == _generation;
 
+    // The SSL is freed: nothing may call into it any more.
+    internal bool IsDisposed => _disposed;
+
     private bool PeekKernelCloseNotify()
     {
         if (_alertPeeked || _conn is not { IsClosed: true } conn || conn.Generation != _generation)
@@ -487,8 +490,18 @@ public sealed unsafe class TlsSession : IDisposable
 
     /// <summary>Encrypt unconditionally. Only <see cref="TlsEncryptingPipeWriter"/> wants this -
     /// it is constructed solely when kTLS is off, so the mode check would always be true.</summary>
+    /// <remarks>
+    /// Nothing on a closed connection: what is written then can't be sent, and encrypting it would spend the session's
+    /// sequence numbers on records that are dropped, after which anything the peer is sent, a close_notify included,
+    /// would not decrypt. It is dropped here, before encryption, as the connection drops a closed one's plaintext.
+    /// </remarks>
     internal void WriteEncrypted(TcpConnection connection, ReadOnlySpan<byte> plaintext)
     {
+        if (connection.IsClosed)
+        {
+            return;
+        }
+
         fixed (byte* p = plaintext)
         {
             if (BoringSsl.Write(_ssl, p, plaintext.Length, out _) <= 0)
@@ -606,8 +619,13 @@ public sealed unsafe class TlsSession : IDisposable
         // truncation, whichever backend owns the write side - also when the peer closed first, which
         // RFC 8446 6.1 asks of both sides. Skip where a raw send cannot go out cleanly: into a send
         // the ring still has, past the write shutdown - which a reactor teardown marks too - or once the
-        // connection was recycled, when the fd may be someone else's.
-        if (_conn.Generation == _generation && !_conn.FlushOutstanding && !_conn.WriteShutdownDone)
+        // connection was recycled, when the fd may be someone else's. None for a connection aborted through
+        // TcpConnection.Abort(): a TCP-level end, which leaves the TLS layer's out, so the peer gets a bare FIN, as for any
+        // connection cut short. Also while its FIN still waits behind the last send. And none where the close_notify is
+        // settled: on its way, ahead of the FIN, from the pipe writer's Complete, or ruled out by a faulted one. One sent
+        // here settles it, so a writer's completion posted from another thread and run after this sends none.
+        if (_conn.Generation == _generation && !_conn.FlushOutstanding && !_conn.WriteShutdownDone && !_conn.Aborted
+            && !_conn.CloseNotifySettled)
         {
             if (KernelTx)
             {
@@ -617,6 +635,7 @@ public sealed unsafe class TlsSession : IDisposable
             {
                 SendCloseNotifyBoringSsl();
             }
+            _conn.MarkCloseNotifySettled();
         }
 
         // The traffic secrets exist for the kTLS handoff; by teardown they are either programmed
@@ -642,6 +661,92 @@ public sealed unsafe class TlsSession : IDisposable
             CryptographicOperations.ZeroMemory(ClientSecret);
             ClientSecret = null;
         }
+    }
+
+    /// <summary>
+    /// A TLS pipe's cancel: the TLS layer ends first, then TCP. A close_notify goes out after what was flushed, the send
+    /// the abort lets go on included, then the TCP abort (<see cref="TcpConnection.Abort()"/>): reads end, nothing more is
+    /// encrypted, and the FIN follows the close_notify. From any thread: it runs on the reactor serving the connection. A
+    /// session past its connection's life ends nothing here. On a connection already closed, or once the session is
+    /// disposed, TLS has no end left to send, and only the TCP abort runs, which still lets go of a flush the kernel holds.
+    /// </summary>
+    internal void CancelEnd() => _conn.RingHost.ScheduleOnReactor(s_cancelEnd, this);
+
+    private static readonly Action<object?> s_cancelEnd = static state => ((TlsSession)state!).CancelEndOnReactor();
+
+    private void CancelEndOnReactor()
+    {
+        if (Reactor.Current is not { } reactor || _conn.Generation != _generation)
+        {
+            return;
+        }
+
+        if (!_conn.IsClosed && !_disposed)
+        {
+            byte[]? record = null;
+            if (!KernelTx && !_conn.CloseNotifySettled)
+            {
+                record = TakeCloseNotifyRecord();
+            }
+            if (KernelTx || record is not null || _conn.CloseNotifySettled)
+            {
+                _conn.QueueCloseNotifyForAbort(record);
+            }
+        }
+        reactor.TcpAbort(_conn, _generation);   // its own guards make it nothing where it should be nothing
+    }
+
+    // BoringSSL's close_notify, made now and taken out of the write BIO into a pinned array, which a cancel sends on the
+    // ring after its abort has closed the slab. Null when there is none: the handshake never completed, or SSL_shutdown
+    // failed.
+    private byte[]? TakeCloseNotifyRecord()
+    {
+        if (BoringSsl.SSL_in_init(_ssl) != 0)
+        {
+            return null;
+        }
+
+        if (BoringSsl.SSL_shutdown(_ssl) < 0)
+        {
+            BoringSsl.ERR_clear_error();   // the reactor's error queue is every connection's
+            return null;
+        }
+
+        int pending = (int)BoringSsl.BIO_ctrl_pending(_wbio);
+        if (pending <= 0)
+        {
+            return null;
+        }
+
+        byte[] record = GC.AllocateUninitializedArray<byte>(pending, pinned: true);
+        int n;
+        fixed (byte* p = record)
+        {
+            n = BoringSsl.BIO_read(_wbio, p, pending);
+        }
+        return n == pending ? record : null;
+    }
+
+    /// <summary>
+    /// The close_notify, when BoringSSL owns the write side, into the connection's slab behind what is staged there, so
+    /// that the connection's own send carries it out whole (TlsEncryptingPipeWriter.Complete). False when there is none to
+    /// send: the handshake never completed, or SSL_shutdown failed.
+    /// </summary>
+    internal bool StageCloseNotify(TcpConnection connection)
+    {
+        if (BoringSsl.SSL_in_init(_ssl) != 0)
+        {
+            return false;
+        }
+
+        if (BoringSsl.SSL_shutdown(_ssl) < 0)
+        {
+            BoringSsl.ERR_clear_error();   // the reactor's error queue is every connection's
+            return false;
+        }
+
+        StageRecords(connection);
+        return true;
     }
 
     /// <summary>
