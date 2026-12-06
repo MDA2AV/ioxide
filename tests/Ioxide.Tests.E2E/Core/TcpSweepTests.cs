@@ -68,6 +68,8 @@ internal static class TcpSweepTests
         RegisterFlushEndedWithoutASend(runner);
         RegisterDeferredConnectionGone(runner);
         RegisterReadClockAfterDeferred(runner);
+        RegisterPeerSendsAfterLetGo(runner);
+        RegisterFloodAtTheClose(runner);
         RegisterSendClockAlone(runner);
         RegisterAcceptPaused(runner);
         RegisterWalkForBuffers(runner);
@@ -422,6 +424,360 @@ internal static class TcpSweepTests
             AssertWholeThenFin(client, body);
             WaitFor(() => LinkOf(fd) != socket, 3_000, "not closed on the read clock after its write shutdown");
         });
+    }
+
+    // A peer still sending after the handler let go: nobody reads it, so what it sends is dropped, and the connection's
+    // receive queue (RecvQueueEntries) never fills, which closed it with the end of the answer still in the kernel's send
+    // queue. The read clock still ends a peer that never closes: from the write shutdown, which what it sends doesn't move.
+    private static void RegisterPeerSendsAfterLetGo(Runner runner)
+    {
+        (string Name, ServerConfig Config, bool Skip)[] modes =
+        [
+            ("shared ring", Config(NoClocks), false),
+            // More buffers than queue entries: each delivery takes a buffer of its own here, so the default 16 could never
+            // fill the 64 entries.
+            ("ring per connection", Config(NoClocks) with { Incremental = new IncrementalOptions { MaxConnections = 8, RecvSlots = 128 } },
+                !TestServer.KernelAtLeast(6, 12)),
+        ];
+
+        foreach ((string name, ServerConfig config, bool skip) in modes)
+        {
+            runner.Test($"tcp/exit ({name}): a client that sends 4 KiB per 16 KiB it reads after the handler let go still gets the whole answer, then the FIN", () =>
+            {
+                const int Step = 16 * 1024;
+                byte[] talk = new byte[4 * 1024];   // a buffer's worth: one delivery, one buffer, in either mode
+                byte[] body = Pattern(8 * 1024 * 1024);
+                var letGo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                int port = Start(config, async conn =>
+                {
+                    if (await FirstByte(conn) == 0)
+                    {
+                        return;
+                    }
+
+                    conn.Write(body);
+                    await conn.FlushAsync();
+                    letGo.TrySetResult();   // and returns: the end of the body is the kernel's
+                });
+
+                using TcpClient client = Connect(port, receiveTimeoutMs: 10_000);
+                NetworkStream stream = client.GetStream();
+                var got = new MemoryStream(body.Length);
+                var buffer = new byte[Step];
+                int sentAfterLetGo = 0;
+                string end = "FIN";
+                long nextByte = -1;
+                while (true)
+                {
+                    int n;
+                    try
+                    {
+                        n = stream.Read(buffer, 0, buffer.Length);
+                    }
+                    catch (IOException e)
+                    {
+                        end = e.InnerException is SocketException s ? $"{s.SocketErrorCode}" : e.Message;
+                        break;
+                    }
+                    if (n == 0)
+                    {
+                        break;
+                    }
+                    got.Write(buffer, 0, n);
+                    Assert.True(got.Length <= body.Length, $"{got.Length} bytes, past the {body.Length} sent");
+
+                    // Silent until the let-go: bytes sent to a handler that still runs and doesn't read fill its queue,
+                    // as they should. Slow, so that much of the body is still the kernel's when the flush completes.
+                    if (!letGo.Task.IsCompleted)
+                    {
+                        Thread.Sleep(1);
+                        continue;
+                    }
+
+                    if (nextByte < 0)
+                    {
+                        nextByte = got.Length + Step;
+                    }
+                    if (got.Length >= nextByte)
+                    {
+                        nextByte += Step;
+                        try
+                        {
+                            stream.Write(talk);
+                            sentAfterLetGo++;
+                        }
+                        catch (IOException)
+                        {
+                            // reset: the read that follows says so
+                        }
+                        Thread.Sleep(1);
+                    }
+                }
+
+                Assert.True(letGo.Task.IsCompleted, "the handler never let go");
+                Assert.True(sentAfterLetGo > NoClocks.RecvQueueEntries,
+                    $"only {sentAfterLetGo} sends after the let-go, too few to fill the receive queue, so this proved nothing");
+                Assert.True(got.Length == body.Length && end == "FIN", $"the client got {got.Length} of {body.Length} bytes, then {end}");
+                Assert.True(got.GetBuffer().AsSpan(0, body.Length).SequenceEqual(body), "every byte arrived before the FIN, but not intact");
+            }, skip: skip);
+
+            runner.Test($"timeout ({name}): a client that keeps sending after the handler let go is still let go on the read clock", () =>
+            {
+                var letGo = new TaskCompletionSource<(int Fd, string? Socket)>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                int port = Start(config with { Tcp = NoClocks with { ReadTimeoutMs = 500 } }, async conn =>
+                {
+                    if (await FirstByte(conn) == 0)
+                    {
+                        return;
+                    }
+
+                    conn.Write("bye"u8);
+                    await conn.FlushAsync();
+                    letGo.TrySetResult((conn.ClientFd, LinkOf(conn.ClientFd)));
+                });
+
+                using TcpClient client = Connect(port);
+                NetworkStream stream = client.GetStream();
+                Assert.True(letGo.Task.Wait(5_000), "the handler never let go");
+                (int fd, string? socket) = letGo.Task.Result;
+
+                var buffer = new byte[16];
+                int read = 0;
+                while (true)
+                {
+                    int n = ReadOnce(stream, read, buffer);
+                    if (n == 0)
+                    {
+                        break;
+                    }
+                    read += n;
+                }
+                Assert.Equal(3, read);
+                long fin = Stopwatch.GetTimestamp();
+
+                // A byte every 20 ms, from the FIN on: each one a delivery the reactor sees, none a close.
+                int sent = 0;
+                while (LinkOf(fd) == socket)
+                {
+                    Assert.True(Stopwatch.GetElapsedTime(fin).TotalMilliseconds < 5_000, $"still open 5 s after the FIN, with {sent} bytes sent since");
+                    try
+                    {
+                        stream.Write([0]);
+                        sent++;
+                    }
+                    catch (IOException)
+                    {
+                        // the server closed: the descriptor check above ends the loop
+                    }
+                    Thread.Sleep(20);
+                }
+
+                double closedAfter = Stopwatch.GetElapsedTime(fin).TotalMilliseconds;
+                Assert.True(sent >= 10, $"only {sent} bytes sent before the close, so this proved little");
+                Assert.True(closedAfter is > 300 and < 3_000, $"a 500 ms read clock closed the connection {closedAfter:F0} ms after its FIN");
+            }, skip: skip);
+        }
+    }
+
+    // Peers flooding their connections when the sweep's close (the read clock's, or an abort's) lands: their next segments
+    // meet sockets shut both ways, and the kernel resets them. A multishot recv busy at that moment can then stay
+    // uncompleted for good, so only the close's cancel of the recv ends the connection. Any one connection gets stuck
+    // that way only sometimes, so each round floods several at once, half in 64 KiB writes and half in 1-byte writes:
+    // connections their handlers let go, closed by the read clock, and connections whose handlers drain them, aborted.
+    private static void RegisterFloodAtTheClose(Runner runner)
+    {
+        const int Rounds = 6;
+        const int Clients = 4;
+
+        (string Name, ServerConfig Config, bool Skip)[] modes =
+        [
+            ("shared ring", Config(NoClocks), false),
+            ("ring per connection", Config(NoClocks) with { Incremental = new IncrementalOptions { MaxConnections = 8 } },
+                !TestServer.KernelAtLeast(6, 12)),
+        ];
+
+        foreach ((string name, ServerConfig config, bool skip) in modes)
+        {
+            runner.Test($"timeout ({name}): clients that flood after their handlers let go are let go on the read clock, {Rounds} x {Clients}", () =>
+            {
+                var letGo = new BlockingCollection<(int Fd, string? Socket)>();
+                int port = Start(config with { Tcp = NoClocks with { ReadTimeoutMs = 500 } }, async conn =>
+                {
+                    if (await FirstByte(conn) == 0)
+                    {
+                        return;
+                    }
+
+                    conn.Write("bye"u8);
+                    await conn.FlushAsync();
+                    letGo.Add((conn.ClientFd, LinkOf(conn.ClientFd)));
+                });
+
+                for (int round = 0; round < Rounds; round++)
+                {
+                    var clients = new List<TcpClient>();
+                    var gone = new List<(int Fd, string? Socket)>();
+                    try
+                    {
+                        for (int c = 0; c < Clients; c++)
+                        {
+                            clients.Add(Connect(port));
+                            Assert.True(letGo.TryTake(out (int Fd, string? Socket) one, 5_000), $"round {round}: a handler never let go");
+                            gone.Add(one);
+                        }
+
+                        var buffer = new byte[16];
+                        foreach (TcpClient client in clients)
+                        {
+                            for (int read = 0, n; (n = ReadOnce(client.GetStream(), read, buffer)) > 0; read += n)
+                            {
+                            }
+                        }
+
+                        double[] closedAfter = Flood(clients, Stopwatch.GetTimestamp(), gone, abort: null);
+                        Assert.True(closedAfter.All(ms => ms is > 300 and < 2_500),
+                            $"round {round}: a 500 ms read clock let the connections go {string.Join(", ", closedAfter.Select(ms => $"{ms:F0}"))} ms after their FINs");
+                    }
+                    finally
+                    {
+                        clients.ForEach(client => client.Dispose());
+                    }
+                }
+            }, skip: skip);
+
+            runner.Test($"abort ({name}): handlers draining a flood, aborted, let their connections go, {Rounds} x {Clients}", () =>
+            {
+                var draining = new BlockingCollection<(TcpConnection Conn, int Fd, string? Socket)>();
+                int port = Start(config, async conn =>
+                {
+                    if (await FirstByte(conn) == 0)
+                    {
+                        return;
+                    }
+
+                    draining.Add((conn, conn.ClientFd, LinkOf(conn.ClientFd)));
+                    while (true)
+                    {
+                        RecvSnapshot snapshot = await conn.ReadAsync();
+                        while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                        {
+                            if (item.HasBuffer)
+                            {
+                                conn.ReturnBuffer(in item);
+                            }
+                        }
+
+                        if (snapshot.IsClosed)
+                        {
+                            return;
+                        }
+                    }
+                });
+
+                for (int round = 0; round < Rounds; round++)
+                {
+                    var clients = new List<TcpClient>();
+                    var live = new List<(int Fd, string? Socket)>();
+                    var conns = new List<TcpConnection>();
+                    try
+                    {
+                        for (int c = 0; c < Clients; c++)
+                        {
+                            clients.Add(Connect(port));
+                            Assert.True(draining.TryTake(out (TcpConnection Conn, int Fd, string? Socket) one, 5_000), $"round {round}: a handler never started");
+                            live.Add((one.Fd, one.Socket));
+                            conns.Add(one.Conn);
+                        }
+
+                        double[] closedAfter = Flood(clients, Stopwatch.GetTimestamp(), live, abort: () => conns.ForEach(conn => conn.Abort()));
+                        Assert.True(closedAfter.All(ms => ms < 2_000),
+                            $"round {round}: aborted connections were let go {string.Join(", ", closedAfter.Select(ms => $"{ms:F0}"))} ms after the abort");
+                    }
+                    finally
+                    {
+                        clients.ForEach(client => client.Dispose());
+                    }
+                }
+            }, skip: skip);
+        }
+    }
+
+    // Floods the server from a thread per client, half in 64 KiB writes and half in 1-byte writes, until each connection
+    // is gone or 3 s pass: how long after from each took. With an abort, it comes 200 ms into the flood, and counts from
+    // there.
+    private static double[] Flood(List<TcpClient> clients, long from, List<(int Fd, string? Socket)> connections, Action? abort)
+    {
+        bool stop = false;
+        var floods = new List<Thread>();
+        for (int c = 0; c < clients.Count; c++)
+        {
+            Socket socket = clients[c].Client;
+            int chunk = c % 2 == 0 ? 64 * 1024 : 1;
+            var flood = new Thread(() =>
+            {
+                byte[] bytes = new byte[chunk];
+                try
+                {
+                    while (!Volatile.Read(ref stop))
+                    {
+                        socket.Send(bytes);
+                    }
+                }
+                catch (SocketException)
+                {
+                    // reset by the server's close
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }) { IsBackground = true };
+            flood.Start();
+            floods.Add(flood);
+        }
+
+        if (abort is not null)
+        {
+            Thread.Sleep(200);
+            abort();
+            from = Stopwatch.GetTimestamp();
+        }
+
+        var closedAfter = new double[connections.Count];
+        Array.Fill(closedAfter, -1);
+        while (closedAfter.Any(ms => ms < 0) && Stopwatch.GetElapsedTime(from).TotalMilliseconds < 3_000)
+        {
+            for (int i = 0; i < connections.Count; i++)
+            {
+                if (closedAfter[i] < 0 && LinkOf(connections[i].Fd) != connections[i].Socket)
+                {
+                    closedAfter[i] = Stopwatch.GetElapsedTime(from).TotalMilliseconds;
+                }
+            }
+            Thread.Sleep(5);
+        }
+        for (int i = 0; i < closedAfter.Length; i++)
+        {
+            if (closedAfter[i] < 0)
+            {
+                closedAfter[i] = Stopwatch.GetElapsedTime(from).TotalMilliseconds;   // never: past the bound
+            }
+        }
+
+        Volatile.Write(ref stop, true);
+        foreach (TcpClient client in clients)
+        {
+            try
+            {
+                client.Client.Shutdown(SocketShutdown.Both);
+            }
+            catch (SocketException)
+            {
+            }
+        }
+        floods.ForEach(flood => flood.Join(2_000));
+        return closedAfter;
     }
 
     // With the send clock set alone the walk is made, or a flush its peer drains too slowly would never be cut:
