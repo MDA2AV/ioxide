@@ -64,6 +64,12 @@ public sealed unsafe partial class TcpConnection
     internal bool SweepClosed;
 
     /// <summary>
+    /// <see cref="Abort()"/> took it, on the reactor thread: closed for its handler, finishing as a let-go connection does.
+    /// What its peer sends from then on is dropped, and its read clock runs from the FIN.
+    /// </summary>
+    internal bool Aborted;
+
+    /// <summary>
     /// Whether this connection sends with SEND_ZC (zero-copy). Bound at accept from
     /// <see cref="TcpOptions.ZeroCopySend"/>; kTLS forces it back to plain via the
     /// <see cref="SendOpFlags"/> setter. The reactor branches on this bool per send instead of
@@ -131,13 +137,24 @@ public sealed unsafe partial class TcpConnection
     }
 
     /// <summary>
-    /// Has the reactor serving the connection end it, from any thread, as <see cref="TcpOptions.ReadTimeoutMs"/> and
-    /// <see cref="TcpOptions.SendTimeoutMs"/> do when their time is up: a read waiting on it ends with the connection
-    /// closed, and so does a flush waiting on a peer that stopped reading. What was flushed before goes out ahead of the
-    /// end, except under <see cref="TcpOptions.ZeroCopySend"/>, where a send still out is reset with the connection: the
-    /// kernel keeps its buffer until the peer takes it. The reactor does it on its next pass, after this returns. Call it
-    /// while the handler's task runs: once it has ended, the pooled object may be serving another client.
+    /// Ends the connection from code other than its handler, on another thread or another task on the reactor, while the
+    /// handler is parked in a read or a flush: that read or flush ends with the connection closed, later ones end at once,
+    /// and what is written from then on is dropped. A handler that can return should just return: that is the normal
+    /// ending, and the connection ends the same way. The reactor serving the connection does it on its next pass.
     /// </summary>
+    /// <remarks>
+    /// The socket is finished as a returned handler's is: what was flushed before goes out,
+    /// <see cref="TcpOptions.ZeroCopySend"/> sends included, then the FIN; what the peer sends is dropped, and its close
+    /// ends the connection. <see cref="TcpOptions.ReadTimeoutMs"/>, from the FIN, which waits for the sends still out, and
+    /// <see cref="TcpOptions.SendTimeoutMs"/>, for a send a peer stopped reading, cut it once their time is up, and a peer
+    /// that sends after that is reset. With SendTimeoutMs at 0, a peer that stops reading holds it until it reads or closes.
+    ///
+    /// Over TLS, Abort() itself sends no close_notify and encrypts nothing more, so the connection ends with a bare FIN and
+    /// the peer can tell it was cut. A handler that disposes its TLS pipe before the posted abort runs closes TLS normally
+    /// first: close_notify, then the FIN. To end a TLS connection with its close_notify, cancel through its TLS pipe.
+    ///
+    /// Call it while the handler's task runs: once it has ended, the pooled object may be serving another client.
+    /// </remarks>
     public void Abort() => Abort(Generation);
 
     // Posted to the reactor serving the connection, wherever it has moved, which ends it if it is still in that life.
@@ -261,7 +278,7 @@ public sealed unsafe partial class TcpConnection
     // sweep skips it during a flush.
     internal bool WaitingOnPeer(out long sinceMs)
     {
-        if (HandlerReleased)
+        if (HandlerReleased || Aborted)
         {
             sinceMs = Volatile.Read(ref _writeShutdownMs);   // 0 until it is made
             return sinceMs != 0;
@@ -298,6 +315,8 @@ public sealed unsafe partial class TcpConnection
         Volatile.Write(ref _writeShutdownMs, 0);
         Volatile.Write(ref _writeShutdown, 0);
         SweepClosed = false;
+        Aborted = false;
+        _discard = null;   // the scratch an aborted send's writes went to: not kept for the next life
         CloseAfterSend = false;
 
         WriteHead = 0;

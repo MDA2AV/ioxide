@@ -249,6 +249,10 @@ public static class Moves
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_FlushOutstanding")]
     public static extern bool FlushOutstandingOf(TcpConnection conn);
 
+    /// <summary>Whether the connection's write side is shut down, its FIN made, or a teardown suppressed it.</summary>
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_WriteShutdownDone")]
+    public static extern bool WriteShutdownDoneOf(TcpConnection conn);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_slots")]
     private static extern ref TcpConnection?[] SlotsOf(Reactor reactor);
 
