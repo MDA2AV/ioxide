@@ -354,7 +354,8 @@ internal static class GracefulAbortTests
         int life = GenerationOf(conn);
         client.Shutdown(SocketShutdown.Both);
         Assert.True(SpinWait.SpinUntil(() => GenerationOf(conn) != life, 5_000), "the connection was never recycled after its client left");
-        Assert.True(DiscardOf(conn) is null, "the scratch outlived its connection into the pool");
+        // Clear() moves the generation on first and resets the scratch a few stores later: wait for the reset itself.
+        Assert.True(SpinWait.SpinUntil(() => DiscardOf(conn) is null, 5_000), "the scratch outlived its connection into the pool");
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_discard")]
