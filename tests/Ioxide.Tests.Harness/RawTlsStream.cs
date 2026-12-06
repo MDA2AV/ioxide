@@ -53,10 +53,18 @@ public sealed unsafe class RawTlsStream : Stream
     /// <summary>The socket underneath.</summary>
     public Socket Socket => _socket;
 
-    /// <summary>Connects to 127.0.0.1:<paramref name="port"/> and completes the handshake, offering <paramref name="alpn"/>.</summary>
-    public static RawTlsStream Connect(int port, string? alpn = null)
+    /// <summary>
+    /// Connects to 127.0.0.1:<paramref name="port"/> and completes the handshake, offering <paramref name="alpn"/>. A
+    /// <paramref name="receiveBuffer"/> other than 0 is the socket's SO_RCVBUF, set before the connect: it bounds what the
+    /// client's kernel takes in while the client reads nothing.
+    /// </summary>
+    public static RawTlsStream Connect(int port, string? alpn = null, int receiveBuffer = 0)
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        if (receiveBuffer > 0)
+        {
+            socket.ReceiveBufferSize = receiveBuffer;
+        }
         socket.Connect(IPAddress.Loopback, port);
 
         nint ctx = SSL_CTX_new(TLS_method());

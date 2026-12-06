@@ -621,10 +621,11 @@ public sealed unsafe class TlsSession : IDisposable
         // the ring still has, past the write shutdown - which a reactor teardown marks too - or once the
         // connection was recycled, when the fd may be someone else's. None for a connection aborted through
         // TcpConnection.Abort(): a TCP-level end, which leaves the TLS layer's out, so the peer gets a bare FIN, as for any
-        // connection cut short. Also while its FIN still waits behind the last send. And none where one is already on its
-        // way, ahead of the FIN, from the pipe writer's Complete.
+        // connection cut short. Also while its FIN still waits behind the last send. And none where the close_notify is
+        // settled: on its way, ahead of the FIN, from the pipe writer's Complete, or ruled out by a faulted one. One sent
+        // here settles it, so a writer's completion posted from another thread and run after this sends none.
         if (_conn.Generation == _generation && !_conn.FlushOutstanding && !_conn.WriteShutdownDone && !_conn.Aborted
-            && !_conn.CloseNotifyQueued)
+            && !_conn.CloseNotifySettled)
         {
             if (KernelTx)
             {
@@ -634,6 +635,7 @@ public sealed unsafe class TlsSession : IDisposable
             {
                 SendCloseNotifyBoringSsl();
             }
+            _conn.MarkCloseNotifySettled();
         }
 
         // The traffic secrets exist for the kTLS handoff; by teardown they are either programmed
@@ -665,7 +667,8 @@ public sealed unsafe class TlsSession : IDisposable
     /// A TLS pipe's cancel: the TLS layer ends first, then TCP. A close_notify goes out after what was flushed, the send
     /// the abort lets go on included, then the TCP abort (<see cref="TcpConnection.Abort()"/>): reads end, nothing more is
     /// encrypted, and the FIN follows the close_notify. From any thread: it runs on the reactor serving the connection. A
-    /// session past its connection's life, or a connection already closed, ends nothing here.
+    /// session past its connection's life ends nothing here. On a connection already closed, or once the session is
+    /// disposed, TLS has no end left to send, and only the TCP abort runs, which still lets go of a flush the kernel holds.
     /// </summary>
     internal void CancelEnd() => _conn.RingHost.ScheduleOnReactor(s_cancelEnd, this);
 
@@ -673,21 +676,24 @@ public sealed unsafe class TlsSession : IDisposable
 
     private void CancelEndOnReactor()
     {
-        if (Reactor.Current is not { } reactor || _conn.Generation != _generation || _conn.IsClosed || _disposed)
+        if (Reactor.Current is not { } reactor || _conn.Generation != _generation)
         {
             return;
         }
 
-        byte[]? record = null;
-        if (!KernelTx && !_conn.CloseNotifyQueued)
+        if (!_conn.IsClosed && !_disposed)
         {
-            record = TakeCloseNotifyRecord();
+            byte[]? record = null;
+            if (!KernelTx && !_conn.CloseNotifySettled)
+            {
+                record = TakeCloseNotifyRecord();
+            }
+            if (KernelTx || record is not null || _conn.CloseNotifySettled)
+            {
+                _conn.QueueCloseNotifyForAbort(record);
+            }
         }
-        if (KernelTx || record is not null || _conn.CloseNotifyQueued)
-        {
-            _conn.QueueCloseNotifyForAbort(record);
-        }
-        reactor.TcpAbort(_conn, _generation);
+        reactor.TcpAbort(_conn, _generation);   // its own guards make it nothing where it should be nothing
     }
 
     // BoringSSL's close_notify, made now and taken out of the write BIO into a pinned array, which a cancel sends on the

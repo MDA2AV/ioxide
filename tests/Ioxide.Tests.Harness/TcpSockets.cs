@@ -1,6 +1,11 @@
+using System.Runtime.InteropServices;
+
 namespace Ioxide.Tests;
 
-/// <summary>This process's TCP connections from /proc/net/tcp, which unlike a descriptor count shows a socket outliving its close().</summary>
+/// <summary>
+/// This process's TCP connections from /proc/net/tcp, which unlike a descriptor count shows a socket outliving its close(),
+/// and a socket's send buffer.
+/// </summary>
 public static class TcpSockets
 {
     private const string Established = "01";   // the "st" column
@@ -83,6 +88,38 @@ public static class TcpSockets
 
         return null;
     }
+
+    /// <summary>The send buffer of the socket <paramref name="fd"/> as the kernel keeps it (SO_SNDBUF).</summary>
+    public static int SendBuffer(int fd)
+    {
+        int bytes = 0, length = sizeof(int);
+        if (getsockopt(fd, SolSocket, SoSndBuf, ref bytes, ref length) != 0)
+        {
+            throw new InvalidOperationException($"getsockopt(SO_SNDBUF) failed: {Marshal.GetLastPInvokeError()}");
+        }
+        return bytes;
+    }
+
+    /// <summary>
+    /// Sets the send buffer of the socket <paramref name="fd"/> (SO_SNDBUF; the kernel keeps twice the value). Set on a
+    /// socket that holds more than that, unsent, it leaves no room for the next send until the peer has taken nearly all
+    /// of it.
+    /// </summary>
+    public static void SetSendBuffer(int fd, int bytes)
+    {
+        if (setsockopt(fd, SolSocket, SoSndBuf, ref bytes, sizeof(int)) != 0)
+        {
+            throw new InvalidOperationException($"setsockopt(SO_SNDBUF) failed: {Marshal.GetLastPInvokeError()}");
+        }
+    }
+
+    private const int SolSocket = 1, SoSndBuf = 7;
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int getsockopt(int fd, int level, int name, ref int value, ref int length);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int setsockopt(int fd, int level, int name, ref int value, int length);
 
     // Columns: sl, local_address, rem_address, st, tx:rx queues, tr:when, retrnsmt, uid, timeout, inode.
     private static IEnumerable<string[]> Rows()

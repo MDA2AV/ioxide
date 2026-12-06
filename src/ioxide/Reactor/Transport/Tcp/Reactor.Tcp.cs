@@ -376,13 +376,15 @@ public sealed unsafe partial class Reactor
     }
 
     // Recv-side teardown, shared by both modes. With a send in the kernel the reactor keeps its ref
-    // and the table slot, so the slab cannot be recycled under it; FinishSend lets go (#221).
+    // and the table slot, so the slab cannot be recycled under it; FinishSend lets go (#221). So too
+    // with a close_notify's send on the ring, queued or in flight, so its descriptor stays the
+    // connection's until the kernel has it; its completion lets go (CloseNotifyOver).
     private void CloseFromRecv(TcpConnection conn)
     {
         EndMove(conn);
         conn.SuppressWriteShutdown();
 
-        if (conn.FlushSubmitted)
+        if (conn.FlushSubmitted || conn.CloseNotifyInFlight)
         {
             conn.CloseAfterSend = true;
             conn.MarkClosed();
@@ -392,6 +394,16 @@ public sealed unsafe partial class Reactor
         Untrack(conn);
         conn.MarkClosed();
         conn.ReleaseReactorRef();
+    }
+
+    // A close_notify's send is over (TcpConnection.CloseNotifySent): a teardown that waited for it lets go, unless a send of
+    // the connection's own is still in the kernel, whose FinishSend then does.
+    internal void CloseNotifyOver(TcpConnection conn)
+    {
+        if (conn.CloseAfterSend && !conn.FlushSubmitted)
+        {
+            LetGoAfterSend(conn);
+        }
     }
 
     // Recv-queue overflow - tear down rather than zombify. The multishot recv is still armed
