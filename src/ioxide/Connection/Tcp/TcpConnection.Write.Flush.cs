@@ -229,8 +229,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     // The reactor takes a queued flush to the kernel. Fails if it was released first.
     internal bool TryClaimFlush() => Interlocked.CompareExchange(ref _flushArmed, 2, 1) == 1;
 
-    // A flush the kernel doesn't have, let go unsent: its bytes dropped, its caller told the connection closed. Any thread:
-    // the arm is taken back once, by whichever gets it first.
+    // A flush the kernel doesn't have, let go unsent and its bytes dropped. Any thread: the arm's CAS decides who.
     private void LetGoUnsentFlush()
     {
         if (Interlocked.CompareExchange(ref _flushArmed, 0, 1) == 1)
@@ -254,11 +253,8 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         listener?.OnFlushDone();
     }
 
-    // The end for the handler (MarkClosed), and a flush that reached the reactor after it (DrainFlushQ): one the kernel
-    // doesn't have is let go unsent, and the caller of one it has is let go now. That send goes on, and the in-progress
-    // guard with it until it is over, so the FIN waits for it, and what is written meanwhile goes to a scratch
-    // (WritesDropped) rather than into the slab the kernel still sends from. Reactor thread: only the send's completion
-    // takes a flush from 2.
+    // Reactor thread, which alone takes a flush out of 2: one the kernel has goes on, its guard held until the send is over
+    // so the FIN waits for it, and only its caller is let go now.
     internal void ReleaseFlush()
     {
         LetGoUnsentFlush();
@@ -269,7 +265,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         }
     }
 
-    // Closed, its flush let go: what is written goes nowhere, while the kernel may still send from the slab.
+    // Ended: writes go to the scratch, as the kernel may still send from the slab.
     private bool WritesDropped => Volatile.Read(ref _closed) == 1;
 
     // FlushAsync parks the connection itself, and its awaiter's value task is _flushSignal.

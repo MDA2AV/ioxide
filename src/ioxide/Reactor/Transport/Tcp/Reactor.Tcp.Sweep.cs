@@ -211,10 +211,9 @@ public sealed unsafe partial class Reactor
     }
 
     /// <summary>
-    /// <see cref="TcpConnection.Abort()"/> on the reactor serving the connection: ended for its handler at once
-    /// (MarkClosed), and finished as a let-go connection is, its flushed sends out before the FIN, what its peer sends
-    /// dropped, and the clocks behind it. A TLS pipe's cancel passes its session, whose end puts a close_notify ahead of
-    /// the FIN; TCP's own leaves out one still queued. A connection already ended, in another life, or not this
+    /// <see cref="TcpConnection.Abort()"/> on the reactor serving the connection: the FIN after the sends still out, as for
+    /// a let-go connection, then the end for its handler. A TLS pipe's cancel passes its session, whose close_notify goes
+    /// ahead of the FIN; TCP's own drops one still queued. A connection already ended, in another life, or not this
     /// reactor's, is left alone.
     /// </summary>
     internal void TcpAbort(TcpConnection conn, int generation, ioxide.tls.TlsSession? tls = null)
@@ -230,8 +229,7 @@ public sealed unsafe partial class Reactor
         // (FlushOutstanding), so nothing has to be submitted here.
         DrainFlushQ();
 
-        // The end of the writing first: the handler that MarkClosed wakes runs inline, and what it ends on its way out, as
-        // a TLS pipe's dispose, then finds it decided.
+        // The FIN first: MarkClosed wakes the handler inline, and a TLS pipe it disposes must find the end decided.
         if (tls is not null)
         {
             tls.EndWrites(default, closeNotify: true);

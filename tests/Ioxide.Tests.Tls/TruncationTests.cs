@@ -564,8 +564,7 @@ internal static class TruncationTests
         }
     }
 
-    // Answers, then ends its writing as TLS asks (TlsSession.ShutdownWrite): close_notify, then the FIN. Raw, not
-    // TlsConnectionDualPipe, for the session's own end; it then reads until the client hangs up.
+    // Answers, then TlsSession.ShutdownWrite(): close_notify, then the FIN. Then reads until the client hangs up.
     private static Func<TcpConnection, Task> AnswerThenShutdownWriteHandler(TaskCompletionSource<bool> kernelTx)
         => async connection =>
         {

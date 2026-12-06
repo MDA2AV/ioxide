@@ -40,10 +40,8 @@ internal static class MoveEndTests
     private static void RegisterBatch(Runner runner)
     {
         // Its recv's cancel and its send's failure come back in one batch. A recv armed at the first would only be submitted
-        // after the second has closed the descriptor, whose number may be another socket's by then. The connection is shut as
-        // the sweep shuts it, but left to end for its handler with the send's failure, in that batch: the sweep's own
-        // MarkClosed would let the handler go before it, and the release, with the socket opened behind it, would come too
-        // early to take the number.
+        // after the second has closed the descriptor, whose number may be another socket's by then. Shut as the sweep shuts it,
+        // short of its MarkClosed, which would let the handler go before that batch.
         runner.Test("move end: a connection that ends as its recv is cancelled leaves no recv for whatever takes its descriptor's number", () =>
         {
             const int Rounds = 8, Big = 8 * 1024 * 1024;

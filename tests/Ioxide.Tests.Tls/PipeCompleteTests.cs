@@ -617,8 +617,7 @@ internal static class PipeCompleteTests
     }
 
     // The client sends "go", then its FIN, and reads nothing. The handler's flush of 8 MiB waits on it; the client's FIN
-    // ends the connection for the handler with that send still in the kernel, which lets go of the flush at once. The
-    // writer's cancel after it has nothing left to end.
+    // ends the connection for the handler with that send still in the kernel, which lets go of the flush at once.
     private static void CancelClosed(Mode mode)
     {
         Serve(mode, async (pipe, connection, _) =>

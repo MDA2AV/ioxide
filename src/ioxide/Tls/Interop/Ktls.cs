@@ -217,9 +217,8 @@ internal static unsafe class Ktls
     }
 
     /// <summary>
-    /// The close_notify under kTLS transmit as a msghdr for a SENDMSG on the ring: the iovec over the {warning,
-    /// close_notify} alert and the cmsg (SOL_TLS / TLS_SET_RECORD_TYPE) that makes its record an alert. One for the
-    /// process, never freed. The kernel only reads it, so every connection's send can point at it at once.
+    /// The kTLS close_notify alert as a msghdr for a SENDMSG on the ring, whose cmsg makes its record an alert. One for the
+    /// process, never freed: the kernel only reads it.
     /// </summary>
     internal static readonly nint CloseNotifyMsg = BuildCloseNotifyMsg();
 

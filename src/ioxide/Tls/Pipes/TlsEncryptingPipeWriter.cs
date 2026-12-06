@@ -237,8 +237,7 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
             return;
         }
 
-        // The session's end: what is staged and the close_notify, encrypted now and sent after any flush in flight, which
-        // has the slab; then the FIN. Faulted, the FIN alone.
+        // Encrypted now, it goes after any flush in flight: no need to wait for the slab.
         _tls.EndWrites(_staging.AsSpan(0, _staged), closeNotify: exception is null);
         DropStaging();
     }

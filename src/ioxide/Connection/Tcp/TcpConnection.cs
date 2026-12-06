@@ -58,8 +58,8 @@ public sealed unsafe partial class TcpConnection
     private long _writeShutdownMs;
     private int _writeShutdown;   // 0, 1 made (or suppressed), 2 deferred behind a flush - the tick makes it
 
-    // The TLS session's close_notify (QueueCloseNotify), to go out ahead of the FIN once the flush is idle; then in flight on
-    // the ring until its completion makes the write shutdown.
+    // A close_notify the TLS session queued goes out ahead of the FIN: pending until the flush is idle, then in flight on the
+    // ring until its completion makes the write shutdown.
     private CloseNotifySent? _closeNotify;
     private int _closeNotifyInFlight;
 
@@ -128,11 +128,9 @@ public sealed unsafe partial class TcpConnection
     }
 
     /// <summary>
-    /// The end of the connection for its handler, the same for every ending: a read waiting on it ends with the connection
-    /// closed, and so does a flush, at once, whether the kernel has its bytes or not; later reads and flushes end at once,
-    /// and what is written from then on is dropped. What the peer sends from then on is dropped too. The socket is
-    /// finished by whoever ended it: a FIN after what the kernel has (<see cref="Abort()"/>, the handler's return), or a
-    /// teardown (the peer's close, a timeout, the stop). Reactor thread only.
+    /// Ends the connection for its handler, the same way for every ending: a read or a flush waiting on it ends at once as
+    /// closed, one the kernel is still sending included, and what is written or received from then on is dropped. Reactor
+    /// thread only.
     /// </summary>
     public void MarkClosed()
     {
@@ -195,8 +193,7 @@ public sealed unsafe partial class TcpConnection
     /// </summary>
     internal void ReleaseHandlerRef()
     {
-        // Before the decrement, while our ref keeps this life and its fd from being recycled. The FIN is decided before the
-        // end wakes what the handler left parked.
+        // Before the decrement, while our ref keeps this life and its fd from being recycled; the FIN before what the end wakes.
         if (Volatile.Read(ref _refs) == 2)
         {
             ShutdownWrite();
@@ -236,7 +233,7 @@ public sealed unsafe partial class TcpConnection
 
     internal bool WriteShutdownDone => Volatile.Read(ref _writeShutdown) == 1;   // or suppressed
 
-    // The FIN is made, deferred behind a flush, or suppressed by a teardown: nothing more may go ahead of it.
+    // The FIN is made, deferred or suppressed: no close_notify can go ahead of it any more.
     internal bool WriteSideEnded => Volatile.Read(ref _writeShutdown) != 0;
 
     /// <summary>
@@ -276,11 +273,7 @@ public sealed unsafe partial class TcpConnection
         return true;
     }
 
-    /// <summary>
-    /// What a pipe writer's Complete does with what is staged: sends it, behind any flush still in flight, or drops it, for
-    /// a faulted end. Then the writer ends the writing: <see cref="ShutdownWrite"/>, or over TLS the session's end, which
-    /// puts a close_notify ahead of the FIN. Reactor thread only.
-    /// </summary>
+    // A pipe writer's Complete: what is staged is sent, or dropped for a faulted end. Reactor thread only.
     internal void SendOrDropStaged(bool send)
     {
         if (FlushOutstanding)
@@ -304,14 +297,10 @@ public sealed unsafe partial class TcpConnection
         }
     }
 
-    /// <summary>
-    /// The TLS session's close_notify (TlsSession.EndWrites), while the write side is open: it goes out ahead of the FIN,
-    /// after what the kernel has. Under kTLS transmit the alert (<paramref name="record"/> null), over BoringSSL the records
-    /// it made. <see cref="Abort()"/> drops one still queued. Reactor thread only.
-    /// </summary>
+    // From TlsSession.EndWrites, while the write side is open; a null record is the kTLS alert. Reactor thread only.
     internal void QueueCloseNotify(byte[]? record) => _closeNotify = new CloseNotifySent(this, Generation, record);
 
-    // Abort() ends TCP alone, with a bare FIN: a close_notify not yet on the ring stays unsent. Reactor thread.
+    // Abort() is TCP's end, a bare FIN: a close_notify not yet on the ring stays unsent. Reactor thread only.
     internal void DropCloseNotify() => _closeNotify = null;
 
     // The write side ends: a close_notify waiting for its turn goes out first, and the FIN follows its completion.

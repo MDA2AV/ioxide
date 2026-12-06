@@ -161,8 +161,7 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
         }
     };
 
-    // What is staged goes, or is dropped for a faulted end; then the FIN, under kTLS transmit behind the session's
-    // close_notify. On a connection that has ended for its handler what is staged was dropped already.
+    // Under kTLS transmit the session's end puts its close_notify ahead of the FIN.
     private void End(Exception? exception)
     {
         if (!IsValid())

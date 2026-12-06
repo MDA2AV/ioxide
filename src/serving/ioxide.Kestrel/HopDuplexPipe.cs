@@ -294,8 +294,7 @@ internal sealed class HopDuplexPipe : IDuplexPipe, IAsyncDisposable
         }
         else
         {
-            // TLS: unwind the recv side FIRST so the recv pump stops touching the session; then, on the reactor, end the
-            // writing as TLS asks - a close_notify, then the FIN - and free the session.
+            // TLS: unwind the recv pump FIRST, so it stops touching the session; then, on the reactor, close_notify and FIN.
             _reactor.ScheduleOnReactor(static c => ((TcpConnection)c!).MarkClosed(), _conn);
             _inbound.Writer.CancelPendingFlush();
             try

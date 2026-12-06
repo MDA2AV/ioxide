@@ -225,10 +225,8 @@ public sealed unsafe partial class Reactor
                 continue;
             }
 
-            // A flush from another thread that raced the end: asked for before it, armed after its MarkClosed, which found
-            // nothing armed to let go. Not sent: its caller is let go as closed, and its bytes dropped. TcpAbort drains this
-            // queue before it ends the connection, so what was queued before the abort still goes out. (A flush on the
-            // reactor thread can't race it: before the end it's before the cut, and after it FlushAsync finds it closed.)
+            // A flush from another thread armed after the end's MarkClosed, which found nothing to let go: let go unsent.
+            // TcpAbort drains this queue first, so what was flushed before an abort still goes out.
             if (conn.IsClosed)
             {
                 conn.ReleaseFlush();

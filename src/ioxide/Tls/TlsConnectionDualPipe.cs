@@ -116,10 +116,7 @@ public sealed class TlsConnectionDualPipe : IRingHostedPipe, IAsyncDisposable
             // The reactor has stopped, so nothing races the disposal: it goes on here.
         }
 
-        // Write side first: Complete() ends the writing, sending any advanced-but-unflushed plaintext, then the
-        // close_notify and the FIN, unless the writer was completed already. The read side's disposal ends the
-        // connection for its handler when a read was left parked on a quiet peer (nothing else would release it), and
-        // after that what is written is dropped - so this order is load-bearing.
+        // Write side first: the read side's dispose can end the connection for its handler, after which nothing is written.
         try
         {
             _writer.Complete();

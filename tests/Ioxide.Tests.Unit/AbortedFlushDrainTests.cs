@@ -54,7 +54,7 @@ internal static class AbortedFlushDrainTests
 
         // An entry that reaches the drain after the abort for a flush the kernel already has: claimed by another look, an
         // arrival's or an earlier entry's. Left alone: its send goes on, its guard held and its bytes kept, and its caller,
-        // let go by the end itself, isn't told twice.
+        // let go by the end, isn't told twice.
         runner.Test("abort: an entry the queue's drain finds after the abort, for a flush the kernel already has, leaves that send alone: its guard held, its bytes kept", () =>
         {
             var reactor = new Reactor(0, new ServerConfig { ReactorCount = 1, Tcp = new TcpOptions(), Udp = null });
