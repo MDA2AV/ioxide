@@ -62,6 +62,7 @@ public sealed class Runner
     /// Part of the message it fails with, when it fails for that reason: failing otherwise, as on a
     /// setup gone wrong, is a FAIL, not the defect it is there for.
     /// </param>
+    /// <param name="skip">As for a test: true when what it runs against, such as a server, is not there.</param>
     /// <remarks>
     /// This exists so that "I found a bug" and "I fixed a bug" can be separate pieces of work
     /// without either one being lost. A finding described in prose is a claim; a test that
@@ -75,8 +76,15 @@ public sealed class Runner
     /// immediately rather than whenever somebody next reads the file. An expected-failure marker
     /// that can rot into a permanently-ignored test is worse than no marker.
     /// </remarks>
-    public void Pending(string name, Action body, string because, int timeoutMs = DefaultTimeoutMs, string? failsWith = null)
+    public void Pending(string name, Action body, string because, int timeoutMs = DefaultTimeoutMs, string? failsWith = null, bool skip = false)
     {
+        if (skip)
+        {
+            Console.WriteLine($"SKIP  {name}");
+            _skipped++;
+            return;
+        }
+
         try
         {
             RunWithWatchdog(name, body, timeoutMs);

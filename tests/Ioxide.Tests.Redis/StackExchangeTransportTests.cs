@@ -42,12 +42,16 @@ internal static class StackExchangeTransportTests
 
         // StackExchange.Redis 3.4.0's RecordConnectionFailed reports a failure only for a connection
         // with a Stream (PhysicalConnection.cs:571, `_ioStream is not null`), which a transport never
-        // has: a command caught by the close is cancelled instead, and no ConnectionFailed is raised.
-        // On its own sockets the same command fails with RedisConnectionException(SocketClosed).
+        // has: a command caught by the close gets the close unwrapped instead, cancelled after a FIN or
+        // failed with the transport's IOException after a reset, and no ConnectionFailed is raised.
+        // On its own sockets the same command fails with RedisConnectionException (SocketClosed, or
+        // SocketFailure after a reset).
         runner.Pending("redis over SE.Redis: a command caught by a server-side close fails with the connection's error", () =>
         {
-            Assert.Equal("RedisConnectionException", Get(redis, run, "/stranded"));
-        }, because: "StackExchange.Redis reports transport closes only for Stream-backed connections");
+            string got = Get(redis, run, "/stranded");
+            Assert.Equal("RedisConnectionException", got is "TaskCanceledException" or "IOException" ? $"{got}, the close unwrapped" : got);
+        }, because: "StackExchange.Redis reports transport closes only for Stream-backed connections",
+           failsWith: ", the close unwrapped]", skip: !redisUp);
 
         // No stopper: each transport always has a receive on the ring, which the stop cancels.
         runner.Test("redis over SE.Redis: a reactor's stop closes the connections its multiplexer has on the ring", () =>
@@ -82,7 +86,14 @@ internal static class StackExchangeTransportTests
             var endpoint = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, TestServer.DeadPort());
 #pragma warning disable SER009   // the transport seam, which StackExchange.Redis drives on a reconnect
             var tls = new StackExchange.Redis.Configuration.TlsOptions(new ConfigurationOptions());
-            int before = FdCount.Stable();
+            // Sockets only: the first connect also loads assemblies, whose descriptors stay open for good.
+            int Sockets()
+            {
+                FdCount.Stable();
+                return LetGoDriver.OpenSockets();
+            }
+
+            int before = Sockets();
             string outcome = "";
             for (int i = 0; i < 8; i++)
             {
@@ -98,7 +109,7 @@ internal static class StackExchangeTransportTests
             }
 #pragma warning restore SER009
 
-            Assert.Equal("ObjectDisposedException, sockets left open: 0", $"{outcome}, sockets left open: {FdCount.Stable() - before}");
+            Assert.Equal("ObjectDisposedException, sockets left open: 0", $"{outcome}, sockets left open: {Sockets() - before}");
         });
 
         runner.Test("redis over SE.Redis: TLS is refused with the transport's reason, not a timeout", () =>
@@ -257,10 +268,14 @@ internal static class StackExchangeTransportTests
             case "/stranded":
             {
                 long id = (long)await db.ExecuteAsync("CLIENT", "ID");
-                await db.ExecuteAsync("CLIENT", "KILL", "ID", id, "SKIPME", "no");
+                // The GET is sent behind the kill, before its answer, so the server's close catches it. Sent after the
+                // answer, it could go out once the close was seen, on the next connection, and be answered.
+                Task kill = db.ExecuteAsync("CLIENT", "KILL", "ID", id, "SKIPME", "no");
+                Task<RedisValue> get = db.StringGetAsync(key);
+                await kill;
                 try
                 {
-                    await db.StringGetAsync(key);   // written behind the kill, as the server closes
+                    await get;
                     return "answered";
                 }
                 catch (Exception e)
