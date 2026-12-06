@@ -137,8 +137,9 @@ internal sealed class StrictClient : IDuplexPipe, IDisposable
 }
 
 /// <summary>
-/// The real transport's write contract, distilled: writes throw while a flush is in flight, a
-/// second flush throws, and a flush completes only when the reactor - here, the test - says so.
+/// The real transport's write contract, distilled: writes throw while a flush is in flight, and
+/// once the writer is completed, as ioxide's writers' do; a second flush throws, and a flush
+/// completes only when the reactor - here, the test - says so.
 /// </summary>
 internal sealed class StrictWriter : PipeWriter
 {
@@ -154,6 +155,7 @@ internal sealed class StrictWriter : PipeWriter
 
     public override Memory<byte> GetMemory(int sizeHint = 0)
     {
+        ThrowIfCompleted();
         ThrowIfFlushing();
         OnBuffer?.Invoke();
         EnsureScratch(sizeHint);
@@ -162,6 +164,7 @@ internal sealed class StrictWriter : PipeWriter
 
     public override Span<byte> GetSpan(int sizeHint = 0)
     {
+        ThrowIfCompleted();
         ThrowIfFlushing();
         OnBuffer?.Invoke();
         EnsureScratch(sizeHint);
@@ -170,6 +173,7 @@ internal sealed class StrictWriter : PipeWriter
 
     public override void Advance(int bytes)
     {
+        ThrowIfCompleted();
         ThrowIfFlushing();
         _staged.AddRange(_scratch.AsSpan(0, bytes));
     }
@@ -230,6 +234,14 @@ internal sealed class StrictWriter : PipeWriter
 
     public override void CancelPendingFlush()
     {
+    }
+
+    private void ThrowIfCompleted()
+    {
+        if (Completed)
+        {
+            throw new InvalidOperationException("Writing is not allowed after the writer was completed.");
+        }
     }
 
     private void ThrowIfFlushing()

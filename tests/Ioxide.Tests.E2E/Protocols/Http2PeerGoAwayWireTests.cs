@@ -175,7 +175,7 @@ internal static class Http2PeerGoAwayWireTests
                     client.Send([.. Preface, .. Frame(SettingsType, 0, 0, []), .. Frame(HeadersType, EndHeaders | EndStream, 1, GetBlock), .. GoAwayFrame(0, 0)]);
 
                     Received received = client.ReadToEnd(20_000);
-                    Assert.True(received.Answered(1, "answered") && received.GoAway == "GOAWAY 1 0x0" && received.Ended, $"not answered, or no end: {received}");
+                    Assert.True(received.Answered(1, "answered") && received.GoAway == "GOAWAY 1 0x0" && received.EndedCleanly, $"not answered, or no clean end: {received}");
                     Assert.True(client.Raw!.CloseNotify, $"the connection ended without a close_notify: {received}");
                     Assert.True(client.Raw.FinFollows(3_000), "no FIN after the close_notify");
                 }, skip);
@@ -193,7 +193,7 @@ internal static class Http2PeerGoAwayWireTests
                     Thread.Sleep(800);
 
                     Received received = client.ReadToEnd(20_000);
-                    Assert.True(received.Whole(1, LargeBody) && received.GoAway == "GOAWAY 1 0x0" && received.Ended, $"not whole, or no end: {received}");
+                    Assert.True(received.Whole(1, LargeBody) && received.GoAway == "GOAWAY 1 0x0" && received.EndedCleanly, $"not whole, or no clean end: {received}");
                     Assert.True(client.Raw!.CloseNotify, $"the connection ended without a close_notify, or in a record: {received}");
                     Assert.True(client.Raw.FinFollows(3_000), "no FIN after the close_notify");
                 }, skip, timeoutMs: 60_000);
@@ -211,7 +211,7 @@ internal static class Http2PeerGoAwayWireTests
                     using WireClient client = WireClient.Connect(server.Port, tls);
                     client.Send([.. Preface, .. Frame(SettingsType, 0, 0, []), .. Frame(HeadersType, EndHeaders | EndStream, 1, GetBlock), .. GoAwayFrame(0, 0)]);
                     Received received = client.ReadToEnd(10_000);
-                    Assert.True(received.Answered(1, "answered") && received.GoAway == "GOAWAY 1 0x0" && received.Ended, $"not answered, or no end: {received}");
+                    Assert.True(received.Answered(1, "answered") && received.GoAway == "GOAWAY 1 0x0" && received.EndedCleanly, $"not answered, or no clean end: {received}");
 
                     var sinceFin = Stopwatch.StartNew();
                     long refusedAt = -1;
@@ -273,11 +273,17 @@ internal static class Http2PeerGoAwayWireTests
 
         public bool Ended { get; set; }
 
+        /// <summary>The read that saw the end failed: a reset, or over TLS a fault. Not the end the PR's close makes.</summary>
+        public bool Reset { get; set; }
+
+        /// <summary>The connection ended with a FIN, over TLS after a close_notify, not a reset.</summary>
+        public bool EndedCleanly => Ended && !Reset;
+
         /// <summary>From the server's GOAWAY to the connection's end, or -1.</summary>
         public long EndedAfterGoAwayMs { get; set; } = -1;
 
         // Well before the server's read timeout (10 s), which would end the connection too.
-        public bool EndedSoonAfterGoAway => Ended && GoAway is not null && EndedAfterGoAwayMs is >= 0 and < 3_000;
+        public bool EndedSoonAfterGoAway => EndedCleanly && GoAway is not null && EndedAfterGoAwayMs is >= 0 and < 3_000;
 
         public bool Answered(int streamId, string body)
             => Streams.TryGetValue(streamId, out var stream) && stream.Ended && stream.Length == body.Length && stream.Head == body;
@@ -287,7 +293,7 @@ internal static class Http2PeerGoAwayWireTests
 
         public override string ToString()
             => string.Join("; ", Streams.OrderBy(s => s.Key).Select(s => $"stream {s.Key}: {s.Value.Length} bytes, {(s.Value.Ended ? "END_STREAM" : "no END_STREAM")}"))
-               + $"; {GoAway ?? "no GOAWAY from the server"}; {(Ended ? $"connection ended{(EndedAfterGoAwayMs >= 0 ? $" {EndedAfterGoAwayMs} ms after the GOAWAY" : "")}" : "connection open")}";
+               + $"; {GoAway ?? "no GOAWAY from the server"}; {(Ended ? $"connection ended{(Reset ? " by a reset" : "")}{(EndedAfterGoAwayMs >= 0 ? $" {EndedAfterGoAwayMs} ms after the GOAWAY" : "")}" : "connection open")}";
     }
 
     /// <summary>
@@ -531,8 +537,9 @@ internal static class Http2PeerGoAwayWireTests
                 if (frame is null)
                 {
                     received.Ended = true;
+                    received.Reset = _reset;
                     received.EndedAfterGoAwayMs = sinceGoAway?.ElapsedMilliseconds ?? -1;
-                    Console.WriteLine($"   saw: {received}{(_reset ? ", by a reset" : "")}");
+                    Console.WriteLine($"   saw: {received}");
                     return received;
                 }
 
