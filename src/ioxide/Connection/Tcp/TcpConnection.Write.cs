@@ -35,7 +35,7 @@ public sealed unsafe partial class TcpConnection : IBufferWriter<byte>
 
 #region IBufferWriter<byte>
 
-    // Where writes go while an aborted connection's last send is still out (WritesDropped): nowhere that is sent.
+    // Where writes go once the connection has ended while its last send is still out (WritesDropped): nowhere that is sent.
     private byte[]? _discard;
 
     private Memory<byte> Discard(int sizeHint)

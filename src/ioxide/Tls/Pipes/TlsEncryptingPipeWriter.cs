@@ -177,19 +177,10 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
         return new FlushResult(isCanceled: false, isCompleted: true);
     }
 
-    // Completion of a flush that waited - runs inline on the reactor. A completion that came meanwhile ends the writing
-    // now that the slab is free, before the caller resumes: what it does next, the pipe's dispose included, finds the
-    // close_notify on its way and the session done with.
+    // Completion of a flush that waited - runs inline on the reactor.
     private void OnFlushDone()
     {
         _pendingFlush.GetResult();
-
-        if (_endAfterFlush is { } end)
-        {
-            _endAfterFlush = null;
-            End(ReferenceEquals(end, NoFault) ? null : end);
-        }
-
         _core.SetResult(new FlushResult(isCanceled: false, _completed || _conn.IsClosed));
     }
 
@@ -202,9 +193,9 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
 
     /// <summary>
     /// Ends the writing: what was written and not flushed is encrypted and goes out, then a close_notify, then the FIN,
-    /// all through the connection's own send, behind any flush still in flight; the read side stays open. A faulted
-    /// completion drops what was staged and sends no close_notify, only the FIN, so a failure isn't dressed up as a
-    /// whole answer. From any thread: the session is the reactor's, so off it the completion is posted there.
+    /// behind any flush still in flight; the read side stays open. A faulted completion drops what was staged and sends no
+    /// close_notify, only the FIN, so a failure isn't dressed up as a whole answer. From any thread: the session is the
+    /// reactor's, so off it the completion is posted there.
     /// </summary>
     public override void Complete(Exception? exception = null)
     {
@@ -246,59 +237,11 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
             return;
         }
 
-        // A flush of this writer's is still in flight, and the slab is its until it is done: the end follows it.
-        if (_conn.FlushOutstanding && _conn.Generation == _generation)
-        {
-            _endAfterFlush = exception ?? NoFault;
-            return;
-        }
-
-        End(exception);
-    }
-
-    // The end, on the reactor with no flush in flight: what is staged, then the close_notify, into the slab, and one send
-    // carries them, with the FIN behind it. Faulted: nothing more but the FIN. A connection already closed or aborted, or
-    // a session already disposed, gets nothing from here: the transport's own ending is the end, and nothing encrypted
-    // now could be sent, while it would spend a sequence number the client then misses.
-    private void End(Exception? exception)
-    {
-        if (_conn.Generation != _generation || _conn.IsClosed || _tls.IsDisposed)
-        {
-            DropStaging();
-            return;
-        }
-
-        bool closeNotify = false;
-        if (exception is null)
-        {
-            try
-            {
-                if (_staged > 0)
-                {
-                    _tls.WriteEncrypted(_conn, _staging.AsSpan(0, _staged));
-                }
-                closeNotify = _tls.StageCloseNotify(_conn);
-            }
-            catch (Exception e) when (e is IOException or InvalidOperationException)
-            {
-                // Best effort, because Complete is a notification and PipeWriter forbids it from throwing. Encrypting can
-                // fail - the session is already dead, from a decrypt fault or a peer that vanished - and on a connection
-                // being torn down there is nobody left to tell. Letting it escape aborted the caller's teardown mid-way
-                // and leaked the SSL, its BIOs and the handle rooting the session.
-            }
-        }
+        // The session's end: what is staged and the close_notify, encrypted now and sent after any flush in flight, which
+        // has the slab; then the FIN. Faulted, the FIN alone.
+        _tls.EndWrites(_staging.AsSpan(0, _staged), closeNotify: exception is null);
         DropStaging();
-
-        if (closeNotify)
-        {
-            _conn.MarkCloseNotifySettled();
-        }
-        _conn.EndWrites(sendStaged: exception is null, kernelCloseNotify: false);
     }
-
-    // The end a completion left to the flush that was in flight (CompleteOnReactor).
-    private Exception? _endAfterFlush;
-    private static readonly Exception NoFault = new();
 
     private void DropStaging()
     {

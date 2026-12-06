@@ -196,6 +196,7 @@ for (int i = 0; i < threads.Length; i++)
         }
         finally
         {
+            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };

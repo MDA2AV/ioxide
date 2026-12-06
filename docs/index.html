@@ -2077,6 +2077,7 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         finally
         {
+            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
@@ -4084,6 +4085,7 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         finally
         {
+            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
@@ -5967,6 +5969,7 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         finally
         {
+            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
@@ -7497,6 +7500,7 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         finally
         {
+            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };

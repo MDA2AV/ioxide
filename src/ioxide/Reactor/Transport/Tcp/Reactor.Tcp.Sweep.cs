@@ -172,9 +172,9 @@ public sealed unsafe partial class Reactor
     /// one it is a SEND the peer's closed window is holding, which otherwise never completes
     /// either. Shutting the socket down ends both.
     ///
-    /// MarkClosed is what wakes a handler parked on a read NOW, with the closed state its loop
-    /// already knows how to handle, rather than one io_uring round trip later. One parked on the
-    /// flush being timed out wakes when shutdown() fails that send: the slab is the kernel's until then.
+    /// MarkClosed is what wakes a handler parked on a read or a flush NOW, with the closed state its
+    /// loop already knows how to handle, rather than one io_uring round trip later. The send being
+    /// timed out ends when shutdown() fails it: the slab is the kernel's until then.
     ///
     /// It also cancels the connection's recv, because the shutdown alone doesn't always end it. A peer still
     /// sending when the shutdown lands gets a reset, and the kernel can then leave a multishot recv that was
@@ -211,14 +211,16 @@ public sealed unsafe partial class Reactor
     }
 
     /// <summary>
-    /// <see cref="TcpConnection.Abort()"/> on the reactor serving the connection: closed for its handler at once, and
-    /// finished as a let-go connection is, its flushed sends out before the FIN, what its peer sends dropped, and the
-    /// clocks behind it. A connection in another life, or not this reactor's, is left alone.
+    /// <see cref="TcpConnection.Abort()"/> on the reactor serving the connection: ended for its handler at once
+    /// (MarkClosed), and finished as a let-go connection is, its flushed sends out before the FIN, what its peer sends
+    /// dropped, and the clocks behind it. A TLS pipe's cancel passes its session, whose end puts a close_notify ahead of
+    /// the FIN; TCP's own leaves out one still queued. A connection already ended, in another life, or not this
+    /// reactor's, is left alone.
     /// </summary>
-    internal void TcpAbort(TcpConnection conn, int generation)
+    internal void TcpAbort(TcpConnection conn, int generation, ioxide.tls.TlsSession? tls = null)
     {
         int slot = conn.Slot;
-        if (conn.Generation != generation || (uint)slot >= (uint)_slots.Length || _slots[slot] != conn || conn.SweepClosed || conn.Aborted)
+        if (conn.Generation != generation || (uint)slot >= (uint)_slots.Length || _slots[slot] != conn || conn.SweepClosed || conn.IsClosed)
         {
             return;
         }
@@ -228,9 +230,17 @@ public sealed unsafe partial class Reactor
         // (FlushOutstanding), so nothing has to be submitted here.
         DrainFlushQ();
 
-        conn.Aborted = true;
-        conn.MarkClosed();            // its reads end, and a flush the kernel doesn't have yet
-        conn.ReleaseAbortedFlush();   // and one it has: that send goes on
-        conn.ShutdownWrite();         // the FIN, behind the sends still out, zero-copy ones included
+        // The end of the writing first: the handler that MarkClosed wakes runs inline, and what it ends on its way out, as
+        // a TLS pipe's dispose, then finds it decided.
+        if (tls is not null)
+        {
+            tls.EndWrites(default, closeNotify: true);
+        }
+        else
+        {
+            conn.DropCloseNotify();
+            conn.ShutdownWrite();   // the FIN, behind the sends still out, zero-copy ones included
+        }
+        conn.MarkClosed();
     }
 }
