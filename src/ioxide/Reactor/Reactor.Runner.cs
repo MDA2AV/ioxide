@@ -198,6 +198,7 @@ public sealed unsafe partial class Reactor
     {
         // A faulted loop never set it: UdpSendTo sends directly from here, as the ring may never be submitted again.
         _stopRequested = true;
+        _loopOver = true;   // nor does TcpSweepClose cancel a recv: the ring may take no more SQEs
         CloseAll();
         LeaveFleet();
 
@@ -299,6 +300,9 @@ public sealed unsafe partial class Reactor
     // Set cross-thread by Stop(); the loop checks it once a pass, and the teardown that follows the loop runs on this
     // (the reactor) thread - mandatory for a single-issuer ring.
     private volatile bool _stopRequested;
+
+    // The loop is over, and the teardown runs: nothing more goes to the ring but its dispose. Reactor thread.
+    private bool _loopOver;
 
     /// <summary>
     /// Requests the reactor to stop. Safe to call from any thread. From then on a ring op submitted on

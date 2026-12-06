@@ -30,6 +30,7 @@ public sealed class TlsProloguePipeReader : PipeReader
     private const int MaxCarryBytes = 1 << 20;
 
     private readonly PipeReader _inner;
+    private readonly TlsSession? _session;   // a TLS pipe's under kTLS receive: its cancel ends the TLS layer first
 
     private byte[] _carry;
     private int _length;
@@ -38,6 +39,13 @@ public sealed class TlsProloguePipeReader : PipeReader
     private bool _drained;      // the carry is gone; pure delegation from here
     private bool _completed;
     private bool _innerCompleted;   // an inner read reported the peer gone; the carry paths report it too
+
+    // TlsConnectionDualPipe's reader under kTLS receive: a cancel ends the TLS layer before the connection.
+    internal TlsProloguePipeReader(PipeReader inner, ReadOnlySpan<byte> prologue, TlsSession session)
+        : this(inner, prologue)
+    {
+        _session = session;
+    }
 
     public TlsProloguePipeReader(PipeReader inner, ReadOnlySpan<byte> prologue)
     {
@@ -142,9 +150,20 @@ public sealed class TlsProloguePipeReader : PipeReader
 
     /// <summary>
     /// Passes the cancel to the reader this wraps. Over a connection, that is <see cref="TcpConnectionPipeReader"/>, whose
-    /// cancel aborts the connection.
+    /// cancel aborts the connection. The reader of a TLS pipe ends the TLS layer first: a close_notify after what was
+    /// flushed, then the abort, whose FIN follows it.
     /// </summary>
-    public override void CancelPendingRead() => _inner.CancelPendingRead();
+    public override void CancelPendingRead()
+    {
+        if (_session is not null)
+        {
+            _session.CancelEnd();
+        }
+        else
+        {
+            _inner.CancelPendingRead();
+        }
+    }
 
     public override void Complete(Exception? exception = null)
     {

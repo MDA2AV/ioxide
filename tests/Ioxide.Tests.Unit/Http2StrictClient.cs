@@ -77,6 +77,9 @@ internal sealed class StrictClient : IDuplexPipe, IDisposable
     public void FaultFlush() => _writer.FaultFlush();
     public void ReportPeerClosed() => _writer.ReportPeerClosed();
 
+    /// <summary>The connection ended its writing: it completed its output.</summary>
+    public bool OutputCompleted => _writer.Completed;
+
     /// <summary>Release every flush the server has in flight, returning all frames they carried.</summary>
     public List<Frame> Drain(int maxFlushes = 512)
     {
@@ -134,8 +137,9 @@ internal sealed class StrictClient : IDuplexPipe, IDisposable
 }
 
 /// <summary>
-/// The real transport's write contract, distilled: writes throw while a flush is in flight, a
-/// second flush throws, and a flush completes only when the reactor - here, the test - says so.
+/// The real transport's write contract, distilled: writes throw while a flush is in flight, and
+/// once the writer is completed, as ioxide's writers' do; a second flush throws, and a flush
+/// completes only when the reactor - here, the test - says so.
 /// </summary>
 internal sealed class StrictWriter : PipeWriter
 {
@@ -151,6 +155,7 @@ internal sealed class StrictWriter : PipeWriter
 
     public override Memory<byte> GetMemory(int sizeHint = 0)
     {
+        ThrowIfCompleted();
         ThrowIfFlushing();
         OnBuffer?.Invoke();
         EnsureScratch(sizeHint);
@@ -159,6 +164,7 @@ internal sealed class StrictWriter : PipeWriter
 
     public override Span<byte> GetSpan(int sizeHint = 0)
     {
+        ThrowIfCompleted();
         ThrowIfFlushing();
         OnBuffer?.Invoke();
         EnsureScratch(sizeHint);
@@ -167,6 +173,7 @@ internal sealed class StrictWriter : PipeWriter
 
     public override void Advance(int bytes)
     {
+        ThrowIfCompleted();
         ThrowIfFlushing();
         _staged.AddRange(_scratch.AsSpan(0, bytes));
     }
@@ -220,12 +227,21 @@ internal sealed class StrictWriter : PipeWriter
         signal.SetResult(new FlushResult(isCanceled: false, isCompleted: true));
     }
 
-    public override void Complete(Exception? exception = null)
-    {
-    }
+    /// <summary>The connection completed its output: it ended its writing.</summary>
+    public bool Completed { get; private set; }
+
+    public override void Complete(Exception? exception = null) => Completed = true;
 
     public override void CancelPendingFlush()
     {
+    }
+
+    private void ThrowIfCompleted()
+    {
+        if (Completed)
+        {
+            throw new InvalidOperationException("Writing is not allowed after the writer was completed.");
+        }
     }
 
     private void ThrowIfFlushing()
