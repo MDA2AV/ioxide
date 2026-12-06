@@ -22,7 +22,6 @@ namespace ioxide.tls;
 public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRecvListener
 {
     private readonly TcpConnection _conn;
-    private readonly int _generation;   // the connection's life this reader is for: a cancel ends that one only
     private readonly TlsSession _session;
     private readonly Pipe _plain;
 
@@ -34,7 +33,6 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
     public TlsDecryptingPipeReader(TcpConnection connection, TlsSession session)
     {
         _conn = connection ?? throw new ArgumentNullException(nameof(connection));
-        _generation = connection.Generation;
         _session = session ?? throw new ArgumentNullException(nameof(session));
 
         // A buffer, not a channel: no pause threshold, because nothing is decrypted beyond what a

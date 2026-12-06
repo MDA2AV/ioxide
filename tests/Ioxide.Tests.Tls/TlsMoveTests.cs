@@ -291,7 +291,9 @@ internal static class TlsMoveTests
                 Assert.True(SpinWait.SpinUntil(() => Moves.IsOn(conn, fleet.B), 5_000), Moves.Describe(conn));
                 Assert.True(Task.Run(async () => await pipe.DisposeAsync()).Wait(5_000), "the pipe was never disposed");   // on B, ahead of it
             }
-            Assert.Equal(0, client.Read(new byte[16]));   // the close_notify, and no half a response before it
+            // The end, and no half a response before it: a faulted completion ends with the FIN alone, which SslStream reads
+            // as 0, as it does a close_notify.
+            Assert.Equal(0, client.Read(new byte[16]));
             client.Dispose();
             MoveFleet.AwaitLive(fleet.A, 0);
             MoveFleet.AwaitLive(fleet.B, 0);
