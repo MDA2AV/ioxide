@@ -259,8 +259,8 @@ internal static class TlsMoveKtlsTests
     }
 
     // TlsMoveTests' "what another thread asks of a pipe while its connection is between two reactors is done on the second",
-    // under kTLS: the flush is armed in transit and picked up by the arrival; the dispose's staged bytes, its flush and its
-    // close_notify (Ktls.SendCloseNotify) are made on the reactor the connection came to.
+    // under kTLS: the flush is armed in transit and picked up by the arrival; the dispose's staged bytes and its
+    // close_notify are sent from the reactor the connection came to.
     private static void RegisterInTransit(Runner runner, string mode, Func<TlsOptions> options, bool skip)
     {
         runner.Test($"tls move ({mode}): a flush another thread asks for while its connection is between two reactors is sent by the second, and so is the dispose", () =>
@@ -310,7 +310,7 @@ internal static class TlsMoveKtlsTests
             var last = new byte[12];
             client.ReadExactly(last);
             Assert.Equal("from B, last", Encoding.ASCII.GetString(last));
-            Assert.Equal(0, client.Read(new byte[16]));   // the end: a FIN under kTLS send, where the pipe's dispose from another thread doesn't send a close_notify yet (also on main), a close_notify both ways
+            Assert.Equal(0, client.Read(new byte[16]));   // the end, which SslStream reads alike whether a close_notify comes first or not
             client.Dispose();
             MoveFleet.AwaitLive(fleet.A, 0);
             MoveFleet.AwaitLive(fleet.B, 0);

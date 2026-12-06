@@ -26,12 +26,14 @@ namespace ioxide.tls;
 public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<FlushResult>
 {
     private readonly TcpConnection _conn;
-    private readonly int _generation;   // the connection's life this writer is for: a cancel ends that one only
     private readonly TlsSession _tls;
 
     private byte[] _staging;
     private int _staged;
-    private bool _completed;
+
+    // Completed at once, on any thread; its end (what is staged, the close_notify, the FIN) runs once, on the reactor.
+    private const int Open = 0, Completing = 1, Ended = 2;
+    private int _state;
 
     // One flush at a time, so one reused completion serves every flush that has to wait.
     private ManualResetValueTaskSourceCore<FlushResult> _core = new()
@@ -42,13 +44,11 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
     private readonly Action _onFlushDone;
     private readonly Action _flushOnReactor;
 
-    // A faulted Complete asked for on another thread, ahead of getting to the reactor.
-    private Exception? _completeFault;
+    private Exception? _completeFault;   // a faulted Complete's, until its end runs
 
     public TlsEncryptingPipeWriter(TcpConnection connection, TlsSession session)
     {
         _conn = connection ?? throw new ArgumentNullException(nameof(connection));
-        _generation = connection.Generation;
         _tls = session ?? throw new ArgumentNullException(nameof(session));
         _staging = ArrayPool<byte>.Shared.Rent(16 * 1024);
         _onFlushDone = OnFlushDone;
@@ -87,7 +87,7 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
     /// </summary>
     public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
     {
-        if (_completed)
+        if (Completed)
         {
             return new ValueTask<FlushResult>(new FlushResult(isCanceled: false, isCompleted: true));
         }
@@ -127,7 +127,7 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
         ValueTask inner = _conn.FlushAsync();
         if (inner.IsCompletedSuccessfully)
         {
-            result = new FlushResult(isCanceled: false, isCompleted: _completed || _conn.IsClosed);
+            result = new FlushResult(isCanceled: false, isCompleted: Completed || _conn.IsClosed);
             return true;
         }
 
@@ -148,7 +148,7 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
             {
                 _core.SetResult(Stopped());   // SSL_write is that reactor's alone (#249)
             }
-            else if (_completed)
+            else if (Completed)
             {
                 _core.SetResult(new FlushResult(isCanceled: false, isCompleted: true));
             }
@@ -181,7 +181,7 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
     private void OnFlushDone()
     {
         _pendingFlush.GetResult();
-        _core.SetResult(new FlushResult(isCanceled: false, _completed || _conn.IsClosed));
+        _core.SetResult(new FlushResult(isCanceled: false, Completed || _conn.IsClosed));
     }
 
     /// <summary>
@@ -194,51 +194,46 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
     /// <summary>
     /// Ends the writing: what was written and not flushed is encrypted and goes out, then a close_notify, then the FIN,
     /// behind any flush still in flight; the read side stays open. A faulted completion drops what was staged and sends no
-    /// close_notify, only the FIN, so a failure isn't dressed up as a whole answer. From any thread: the session is the
-    /// reactor's, so off it the completion is posted there.
+    /// close_notify, only the FIN, so a failure isn't dressed up as a whole answer. From any thread: completed at once, and
+    /// as the session is the reactor's, off it the end is posted there.
     /// </summary>
     public override void Complete(Exception? exception = null)
     {
-        if (_completed)
-        {
-            return;
-        }
-
-        // Encrypting is the reactor's, so from another thread it runs there. If the pipe's dispose gets there first, it
-        // completes the writer itself - unless this one was faulted, which it knows before it is posted: across a move the
-        // dispose can overtake it.
-        if (!_conn.Reactor.OnReactorThread)
+        if (Volatile.Read(ref _state) == Open)
         {
             if (exception is not null)
             {
-                Volatile.Write(ref _completeFault, exception);
+                Volatile.Write(ref _completeFault, exception);   // before the state, which publishes it
             }
-            _conn.RingHost.ScheduleOnReactor(s_complete, this);
-            return;
+
+            // Encrypting is the reactor's, so from another thread the end runs there; if the pipe's dispose gets there
+            // first, across a move say, its Complete runs it.
+            if (Interlocked.CompareExchange(ref _state, Completing, Open) == Open && !_conn.Reactor.OnReactorThread)
+            {
+                _conn.RingHost.ScheduleOnReactor(s_complete, this);
+                return;
+            }
         }
 
-        CompleteOnReactor(exception);
+        if (_conn.Reactor.OnReactorThread)
+        {
+            CompleteOnReactor();
+        }
     }
 
-    private static readonly Action<object?> s_complete = static state => ((TlsEncryptingPipeWriter)state!).CompleteOnReactor(null);
+    private static readonly Action<object?> s_complete = static state => ((TlsEncryptingPipeWriter)state!).CompleteOnReactor();
 
-    private void CompleteOnReactor(Exception? exception)
+    private bool Completed => Volatile.Read(ref _state) != Open;
+
+    private void CompleteOnReactor()
     {
-        if (_completed)
+        if (Interlocked.CompareExchange(ref _state, Ended, Completing) != Completing)
         {
-            return;
-        }
-        exception ??= Volatile.Read(ref _completeFault);
-        _completed = true;
-
-        if (!_conn.Reactor.OnReactorThread)
-        {
-            DropStaging();   // the reactor has stopped: nothing will encrypt or send any more
             return;
         }
 
         // Encrypted now, it goes after any flush in flight: no need to wait for the slab.
-        _tls.EndWrites(_staging.AsSpan(0, _staged), closeNotify: exception is null);
+        _tls.EndWrites(_staging.AsSpan(0, _staged), closeNotify: Volatile.Read(ref _completeFault) is null);
         DropStaging();
     }
 
@@ -257,7 +252,7 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
     // exception on the offending caller, not as native corruption of the whole reactor.
     private void ThrowIfCompleted()
     {
-        if (_completed)
+        if (Completed)
         {
             throw new InvalidOperationException("The PipeWriter is completed; no further writes are allowed.");
         }

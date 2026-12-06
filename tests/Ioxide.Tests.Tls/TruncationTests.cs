@@ -168,7 +168,93 @@ internal static class TruncationTests
                 "the client sent close_notify and the server closed without its own: " + Describe(types));
         });
 
+        foreach ((string mode, bool kernelTx) in new[] { ("BoringSSL", false), ("kTLS send", true) })
+        {
+            bool tx = kernelTx;
+            runner.Test($"tls truncation ({mode}): TlsSession.ShutdownWrite() after a flushed answer ends the stream with a close_notify, then the FIN", () =>
+            {
+                RawEnd end = ShutdownWriteRaw(tx, unflushed: "");
+                Assert.True(end.Answer == Response, $"the answer was cut: {end.Answer.Length} of {Response.Length} bytes");
+                Assert.True(end.CloseNotify, $"the end without a close_notify (SSL error {end.SslError})");
+                Assert.True(end.Fin, "no FIN right after the close_notify");
+            }, skip: tx && !ktls);
+
+            runner.Test($"tls truncation ({mode}): TlsSession.ShutdownWrite() with the answer's end written and not flushed doesn't certify it: what was flushed, then the FIN alone", () =>
+            {
+                RawEnd end = ShutdownWriteRaw(tx, unflushed: "-and-what-was-never-flushed");
+                Assert.True(!end.CloseNotify || end.Answer.EndsWith("-and-what-was-never-flushed", StringComparison.Ordinal),
+                    $"a close_notify after {end.Answer.Length} bytes, the last ones written never sent: a truncated answer certified whole");
+                Assert.True(end.SslError != RawTlsStream.SslErrorSsl,
+                    $"the client met a record it couldn't decrypt after {end.Answer.Length} bytes: the close_notify went ahead of records written before it");
+                Assert.True(end.Answer.StartsWith(Response, StringComparison.Ordinal), $"what was flushed was cut: {end.Answer.Length} bytes");
+            }, skip: tx && !ktls);
+        }
+
         RegisterKernelRx(runner, ktls);
+    }
+
+    private readonly record struct RawEnd(string Answer, bool CloseNotify, int SslError, bool Fin);
+
+    // A handler on the raw session: the answer written and flushed, then what is given written and not flushed, then
+    // TlsSession.ShutdownWrite(); it reads on until the client hangs up.
+    private static RawEnd ShutdownWriteRaw(bool kernelTx, string unflushed)
+    {
+        (string certPath, string keyPath) = TestCert.Ensure();
+        var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = kernelTx };
+        var session = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        int port = TestServer.Start(async connection =>
+        {
+            TlsSession? tls = null;
+            try
+            {
+                tls = await connection.Reactor.GetService<TlsService>()!.AcceptAsync(connection);
+                session.TrySetResult(tls.KernelTx == kernelTx);
+
+                tls.Write(connection, Encoding.ASCII.GetBytes(Response));
+                await connection.FlushAsync();
+                tls.Write(connection, Encoding.ASCII.GetBytes(unflushed));   // not flushed
+                tls.ShutdownWrite();
+
+                while (true)
+                {
+                    RecvSnapshot snapshot = await connection.ReadAsync();
+                    while (connection.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                    {
+                        if (item.HasBuffer)
+                        {
+                            connection.ReturnBuffer(in item);
+                        }
+                    }
+
+                    if (snapshot.IsClosed)
+                    {
+                        break;
+                    }
+                }
+            }
+            catch (IOException)
+            {
+                // The harness probes the port with a raw TCP connection, which fails the handshake.
+            }
+            finally
+            {
+                tls?.Dispose();
+            }
+        }, r => TlsService.Start(r, options));
+
+        using RawTlsStream client = RawTlsStream.Connect(port);
+        client.Socket.ReceiveTimeout = 10_000;
+        var inbound = new MemoryStream();
+        byte[] buffer = new byte[4096];
+        for (int n; (n = client.Read(buffer)) > 0;)
+        {
+            inbound.Write(buffer, 0, n);
+        }
+
+        Assert.True(session.Task.Wait(10_000) && session.Task.Result, $"the session isn't kTLS send {kernelTx}, as the case is for");
+        bool fin = client.CloseNotify ? client.FinFollows(3_000) : true;
+        return new RawEnd(Encoding.ASCII.GetString(inbound.ToArray()), client.CloseNotify, client.LastError, fin);
     }
 
     private static async Task ReadUntilPeerClosesHandler(TcpConnection connection)

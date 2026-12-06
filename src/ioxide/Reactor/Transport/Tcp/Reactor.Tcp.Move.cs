@@ -62,7 +62,7 @@ public sealed unsafe partial class Reactor
     /// </summary>
     internal bool StartMove(TcpConnection conn, Reactor target)
     {
-        if (target == this || !conn.Movable || conn.MoveState != TcpConnection.MoveNone || conn.Pinned || conn.IsClosed || conn.HandlerReleased
+        if (target == this || !conn.Movable || conn.MoveState != TcpConnection.MoveNone || conn.Pinned || conn.IsClosed
             || _stopRequested || target._stopRequested)
         {
             return false;
@@ -130,7 +130,7 @@ public sealed unsafe partial class Reactor
 
         // Over, held back, or waiting for the rest of something it holds a part of in this reactor's buffers. A handler at
         // work is waited for, for a while; once it waits in a read, what keeps the connection from being idle has 100 ms.
-        if (conn.IsClosed || conn.HandlerReleased || conn.Pinned || (conn.ReadParked && !conn.HoldsNothing)
+        if (conn.IsClosed || conn.Pinned || (conn.ReadParked && !conn.HoldsNothing)
             || NowMs - conn.MoveSinceMs >= MoveAtMostMs
             || (conn.ReadParked && NowMs - Math.Max(Volatile.Read(ref conn.ReadParkedMs), conn.MoveSinceMs) >= MoveGiveUpMs))
         {

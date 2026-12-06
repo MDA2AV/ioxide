@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Net.Sockets;
@@ -187,6 +188,37 @@ internal static class MoveFlushTests
                     Thread.Sleep(20);
                 }
                 Assert.True(said.Wait(5_000), "whoever waits for the flush was never told");
+                Assert.Equal("push", MoveFleet.Receive(client, 4));
+                Assert.Equal(0, client.Receive(new byte[4]));
+                client.Dispose();
+                MoveFleet.AwaitLive(fleet.A, 0);
+                MoveFleet.AwaitLive(fleet.B, 0);
+            }, skip);
+
+            runner.Test($"move flush: a pipe's writer completed from another thread in transit, then let go of on the reactor it came to, ahead of the end held where it was: the bytes, then the end ({mode})", () =>
+            {
+                var end = new TaskCompletionSource();   // inline: the handler ends on the thread that completes it
+                var pipes = new ConcurrentDictionary<TcpConnection, TcpConnectionDualPipe>();
+                using var fleet = new MoveFleet(2, async conn =>
+                {
+                    var pipe = pipes[conn] = new TcpConnectionDualPipe(conn);
+                    await Task.WhenAny(pipe.Input.ReadAsync().AsTask(), end.Task);   // ends with its read still parked
+                }, config());
+                (Socket client, TcpConnection conn) = fleet.Connect();
+                Moves.Held a;
+                using (InTransit(conn, fleet.B))
+                {
+                    a = Moves.Hold(fleet.A);   // the end of a Complete from this thread goes where it sees the connection, A
+                    TcpConnectionDualPipe pipe = pipes[conn];
+                    pipe.Output.Write("push"u8);
+                    pipe.Output.Complete();
+                }
+                using (a)
+                {
+                    Assert.True(SpinWait.SpinUntil(() => Moves.IsOn(conn, fleet.B), 5_000), Moves.Describe(conn));
+                    end.SetResult();   // its release goes to B, where the connection is now, ahead of the end held on A
+                    Assert.True(SpinWait.SpinUntil(() => conn.IsClosed, 5_000), "the handler was never let go");
+                }
                 Assert.Equal("push", MoveFleet.Receive(client, 4));
                 Assert.Equal(0, client.Receive(new byte[4]));
                 client.Dispose();

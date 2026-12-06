@@ -53,6 +53,9 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     /// </summary>
     internal bool FlushOutstanding => Volatile.Read(ref _flushInProgress) != 0;
 
+    // Written and not flushed: what the next flush would send.
+    internal bool HasUnflushed => !FlushOutstanding && (WriteTail > 0 || _ovCount > 0);
+
     /// <summary>
     /// Sends what was written since the last flush, and completes when the send has, or when the connection closes under
     /// it; at once when nothing was written or the connection is closed. One at a time: a flush while one is in flight
@@ -87,7 +90,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
             throw new InvalidOperationException("FlushAsync already in progress.");
         }
 
-        return FlushCore();
+        return ArmFlush(this, out int gen) ? new ValueTask(this, (short)gen) : default;   // parked on the connection itself
     }
 
     /// <summary>
@@ -133,10 +136,6 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
             ReleaseOverflow();
         }
     }
-
-    // FlushAsync past its guards: the connection parks itself on the flush.
-    private ValueTask FlushCore()
-        => ArmFlush(this, out int gen) ? new ValueTask(this, (short)gen) : default;
 
     // Every entry point past its guard: whoever gets here owns _flushInProgress and is the one flush
     // the connection is allowed to have outstanding. False when nothing was staged - the flush is

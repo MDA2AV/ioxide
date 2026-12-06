@@ -26,7 +26,6 @@ public sealed unsafe class TlsSession : IDisposable
     private GCHandle _handle;   // roots this session so the keylog callback can reach it via SSL ex_data
     private readonly int _fd;   // the connection's fd, where kTLS keeps the peer's alerts
     private readonly TcpConnection _conn;
-    private bool _writeEnded;   // EndWrites ran: one close_notify at most, whoever ends the writing first
 
     /// <summary>The captured TLS 1.3 server traffic secret (set by the keylog callback during the handshake).</summary>
     internal byte[]? ServerSecret;
@@ -72,9 +71,6 @@ public sealed unsafe class TlsSession : IDisposable
     private readonly int _generation;   // the connection's life this session belongs to; _fd is someone else's after it
 
     internal bool IsCurrentLife => _conn.Generation == _generation;
-
-    // The SSL is freed: nothing may call into it any more.
-    internal bool IsDisposed => _disposed;
 
     private bool PeekKernelCloseNotify()
     {
@@ -642,12 +638,14 @@ public sealed unsafe class TlsSession : IDisposable
     }
 
     /// <summary>
-    /// Ends the writing as TLS asks: a close_notify after what was flushed, then the FIN; the read side stays open. For a
-    /// handler that writes with <see cref="Write"/>, as <see cref="Dispose"/> sends no close_notify. Reactor thread only.
+    /// Ends the writing as TLS asks: a close_notify after what was flushed, then the FIN; the read side stays open. What was
+    /// written and not flushed isn't sent, and then the FIN goes alone, so a cut answer isn't certified whole. For a
+    /// handler that writes with <see cref="Write"/>, as <see cref="Dispose"/> sends no close_notify. Reactor thread only: from
+    /// another, switch to it first (<c>await new ReactorSwitch(connection.RingHost)</c>).
     /// </summary>
-    public void ShutdownWrite() => EndWrites(default, closeNotify: true);
+    public void ShutdownWrite() => EndWrites(default, closeNotify: !_conn.HasUnflushed);
 
-    // The one place a close_notify is made, once per session and never once the FIN is decided: the kTLS alert, or over
+    // The one place a close_notify is made, never once the FIN is decided or one is on the ring: the kTLS alert, or over
     // BoringSSL what the writer still holds and the close_notify, queued to go out after what the kernel has. Reactor thread.
     internal void EndWrites(ReadOnlySpan<byte> unflushed, bool closeNotify)
     {
@@ -656,7 +654,7 @@ public sealed unsafe class TlsSession : IDisposable
             return;
         }
 
-        if (closeNotify && !_writeEnded && !_conn.WriteSideEnded)
+        if (closeNotify && !_conn.WriteSideEnded && !_conn.CloseNotifyInFlight)
         {
             if (KernelTx)
             {
@@ -667,7 +665,6 @@ public sealed unsafe class TlsSession : IDisposable
                 _conn.QueueCloseNotify(records);
             }
         }
-        _writeEnded = true;
         _conn.ShutdownWrite();
     }
 

@@ -25,7 +25,8 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
         RunContinuationsAsynchronously = false,
     };
 
-    // Completed at once, on any thread; its end (what is staged, the close_notify, the FIN) runs once, on the reactor.
+    // Completed at once, on any thread, which sends or drops what is staged; the rest of its end (the close_notify, the FIN)
+    // runs once, on the reactor.
     private const int Open = 0, Completing = 1, Ended = 2;
     private int _state;
     private Exception? _completeFault;   // a faulted Complete's, until its end runs
@@ -133,9 +134,10 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     /// Ends the writing on the socket: what was written and not flushed goes out, then the FIN, behind any flush still in
     /// flight; the read side stays open. A faulted completion sends nothing more than the FIN, so it isn't dressed up as a
     /// whole answer. Under kTLS transmit a close_notify goes ahead of the FIN, once a clean completion's bytes are out.
-    /// From any thread: off the connection's reactor its end is posted there, and a Complete on the reactor that gets
-    /// there first, as the TLS pipe's dispose, runs it. A writer kept past its connection's life ends nothing. Writing
-    /// after it throws <see cref="InvalidOperationException"/>, as a <see cref="Pipe"/>'s writer does.
+    /// From any thread: off the connection's reactor what was written is flushed from there and the rest of the end is
+    /// posted, and a Complete on the reactor that gets there first, as the TLS pipe's dispose, runs it. A writer kept past
+    /// its connection's life ends nothing. Writing after it throws <see cref="InvalidOperationException"/>, as a
+    /// <see cref="Pipe"/>'s writer does.
     /// </summary>
     public override void Complete(Exception? exception = null)
     {
@@ -151,6 +153,12 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
                 _unflushed = 0;
                 if (!_conn.Reactor.OnReactorThread)
                 {
+                    // Flushed from here, as FlushAsync would be: a flush follows the connection's moves, which a post can't
+                    // keep in order with the release or an abort posted after it.
+                    if (IsValid())
+                    {
+                        _conn.SendOrDropStaged(send: exception is null);
+                    }
                     _conn.RingHost.ScheduleOnReactor(s_end, this);
                     return;
                 }
@@ -173,26 +181,19 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
 
     private bool Completed => Volatile.Read(ref _state) != Open;
 
+    // Under kTLS transmit the session's end puts its close_notify ahead of the FIN.
     private void RunEnd()
     {
-        if (Interlocked.CompareExchange(ref _state, Ended, Completing) == Completing)
-        {
-            End(Volatile.Read(ref _completeFault));
-        }
-    }
-
-    // Under kTLS transmit the session's end puts its close_notify ahead of the FIN.
-    private void End(Exception? exception)
-    {
-        if (!IsValid())
+        if (Interlocked.CompareExchange(ref _state, Ended, Completing) != Completing || !IsValid())
         {
             return;
         }
 
-        _conn.SendOrDropStaged(send: exception is null);
+        bool clean = Volatile.Read(ref _completeFault) is null;
+        _conn.SendOrDropStaged(send: clean);
         if (_tls is not null)
         {
-            _tls.EndWrites(default, closeNotify: exception is null);
+            _tls.EndWrites(default, closeNotify: clean);
         }
         else
         {

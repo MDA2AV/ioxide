@@ -27,14 +27,18 @@ internal static class ConnectionMoveTests
             conn.Pinned = true;
             Assert.True(!conn.Idle && !conn.IdleButForTheSend, "a pinned one is idle");
             conn.Pinned = false;
-
-            RefsOf(conn) = 1;
-            Assert.True(!conn.Idle && !conn.IdleButForTheSend, "one its handler has let go of is idle");
-            RefsOf(conn) = 2;
             Assert.True(conn.Idle, "what made it busy was not all of it");
 
             conn.MarkClosed();
             Assert.True(read.IsCompleted && !conn.Idle && !conn.IdleButForTheSend, "one that is closed is idle");
+
+            // The release the reactor makes when the handler's task ends closes the connection, and ends the read left
+            // waiting.
+            TcpConnection letGo = Connection();
+            ValueTask<RecvSnapshot> left = letGo.ReadAsync();
+            Assert.True(letGo.Idle, "one whose read waits is not");
+            letGo.ReleaseHandlerRef();
+            Assert.True(left.IsCompleted && !letGo.Idle && !letGo.IdleButForTheSend, "one its handler has let go of is idle");
         });
 
         runner.Test("move: what was received and not taken, or taken and not given back, is held", () =>
@@ -368,9 +372,6 @@ internal static class ConnectionMoveTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_flushInProgress")]
     private static extern ref int InProgressOf(TcpConnection conn);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_refs")]
-    private static extern ref int RefsOf(TcpConnection conn);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_reactorThreadId")]
     private static extern ref int ThreadOf(Reactor reactor);

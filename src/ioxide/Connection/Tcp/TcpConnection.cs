@@ -277,7 +277,8 @@ public sealed unsafe partial class TcpConnection
         return true;
     }
 
-    // A pipe writer's Complete: what is staged is sent, or dropped for a faulted end. Reactor thread only.
+    // A pipe writer's Complete: what is staged is sent, or dropped for a faulted end. Any thread: off the reactor its flush
+    // is one asked for there.
     internal void SendOrDropStaged(bool send)
     {
         if (FlushOutstanding)
@@ -302,7 +303,14 @@ public sealed unsafe partial class TcpConnection
     }
 
     // From TlsSession.EndWrites, while the write side is open; a null record is the kTLS alert. Reactor thread only.
-    internal void QueueCloseNotify(byte[]? record) => _closeNotify = new CloseNotifySent(this, Generation, record);
+    internal void QueueCloseNotify(byte[]? record)
+    {
+        if (FlushOutstanding && !FlushSubmitted)
+        {
+            _reactor.DrainFlushQ();   // a flush asked for off the reactor goes first: no end can then let it go unsent ahead of the close_notify
+        }
+        _closeNotify = new CloseNotifySent(this, Generation, record);
+    }
 
     // Abort() is TCP's end, a bare FIN: a close_notify not yet on the ring stays unsent. Reactor thread only.
     internal void DropCloseNotify() => _closeNotify = null;
@@ -409,8 +417,8 @@ public sealed unsafe partial class TcpConnection
     public void DisableReadTimeout() => Volatile.Write(ref _readTimeoutDisabled, 1);
 
     // The peer owes the next move: a read is parked on a connection still on the read timeout, or
-    // the handler let go and the write side is shut down. The server's own sends restart the clock; the
-    // sweep skips it during a flush.
+    // the connection has ended for its handler and its write side is ending. The server's own sends
+    // restart the clock; the sweep skips it during a flush.
     internal bool WaitingOnPeer(out long sinceMs)
     {
         if (IsClosed)

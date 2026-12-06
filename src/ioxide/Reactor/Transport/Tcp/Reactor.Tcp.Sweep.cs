@@ -219,8 +219,8 @@ public sealed unsafe partial class Reactor
     internal void TcpAbort(TcpConnection conn, int generation, ioxide.tls.TlsSession? tls = null)
     {
         int slot = conn.Slot;
-        if (conn.Generation != generation || (uint)slot >= (uint)_slots.Length || _slots[slot] != conn || conn.SweepClosed
-            || (conn.IsClosed && conn.WriteSideEnded))
+        if (conn.Generation != generation || (uint)slot >= (uint)_slots.Length || _slots[slot] != conn
+            || (conn.IsClosed && conn.WriteSideEnded))   // a sweep's close included
         {
             return;
         }

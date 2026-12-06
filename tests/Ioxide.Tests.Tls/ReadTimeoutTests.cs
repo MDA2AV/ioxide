@@ -56,8 +56,8 @@ internal static class ReadTimeoutTests
             string how = parked ? "BoringSSL, a read parked" : "BoringSSL";
             runner.Test($"tls exit ({how}): a response still sending when its handler lets go reaches a slow reader whole", () =>
             {
-                // The teardown close_notify is a raw send: inside a send the ring still has, it would
-                // split a record, so it is skipped then.
+                // The close_notify the pipe's dispose queues waits for the send the ring still has: inside
+                // it, it would split a record.
                 const int total = 16 * 1024 * 1024;
                 int port = StartWith(false, LetGoMidFlush(total, parked), readTimeoutMs: 10_000);
 

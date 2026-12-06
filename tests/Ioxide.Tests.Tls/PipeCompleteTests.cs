@@ -74,6 +74,11 @@ internal static class PipeCompleteTests
                 FromAnotherThread(m);
             }, m.Skip, timeoutMs: 30_000);
 
+            runner.Test($"pipe complete ({m.Name}): completed from another thread, the writer refuses writing at once, and a faulted Complete after it changes nothing: what was written, unflushed, then {end}", () =>
+            {
+                CompletedOnceFromAnotherThread(m);
+            }, m.Skip, timeoutMs: 30_000);
+
             runner.Test($"pipe complete ({m.Name}): completing the writer while a flush of 8 MiB is out ends the writing after it: whole, then {end}", () =>
             {
                 WhileFlushing(m, fromAnotherThread: false);
@@ -166,6 +171,11 @@ internal static class PipeCompleteTests
                     OvertakenParkedUnflushed(m);
                 }, m.Skip, timeoutMs: 30_000);
 
+                runner.Test($"pipe complete ({m.Name}): a read parked, 64 KiB flushed from another thread and not awaited, then the pipe disposed before the reactor sends it: the 64 KiB, then a close_notify, then the FIN", () =>
+                {
+                    QueuedFlushThenDispose(m);
+                }, m.Skip, timeoutMs: 30_000);
+
                 runner.Test($"pipe complete ({m.Name}): a read parked, 4 bytes not flushed, the writer completed with a fault from another thread and overtaken by the pipe's dispose: what was flushed, then the FIN alone, no close_notify", () =>
                 {
                     OvertakenFaulted(m);
@@ -212,6 +222,25 @@ internal static class PipeCompleteTests
         AssertEnd(mode, ending, closeNotify: true);
     }
 
+    // A flush asked for on another thread and not awaited waits in the reactor's queue for its next pass. The pipe's
+    // dispose, in this one, ends the writing behind it, and its read side then ends the connection for the parked read.
+    private static void QueuedFlushThenDispose(Mode mode)
+    {
+        const int Size = 64 * 1024;
+        Ending ending = Serve(mode, async (pipe, _, _) =>
+        {
+            Task<ReadResult> parked = pipe.Input.ReadAsync().AsTask();   // the pipe's dispose ends it
+            WriteAnswer(pipe.Output, Size);
+            Task.Run(() => { _ = pipe.Output.FlushAsync(); }).Wait();   // queued behind this pass, whose dispose (Serve) comes first
+            Assert.True(!parked.IsCompleted, "the read was over before the pipe's dispose");
+            await Task.CompletedTask;
+        }, large: false);
+        Assert.True(!ending.CloseNotify || ending.Total == Size,
+            $"a close_notify after {ending.Total} of the {Size} bytes flushed: a truncated answer certified whole");
+        Assert.Equal(Size, ending.Total);
+        AssertEnd(mode, ending, closeNotify: true);
+    }
+
     // As OvertakenParkedUnflushed, the completion faulted: the dispose runs the posted end with its fault, so the bytes not
     // flushed are dropped and no close_notify dresses the answer up as whole.
     private static void OvertakenFaulted(Mode mode)
@@ -227,6 +256,34 @@ internal static class PipeCompleteTests
         }, large: false);
         Assert.Equal(6, ending.Total);
         AssertEnd(mode, ending, closeNotify: false);
+    }
+
+    // Complete from another thread completes the writer there and then, though its end waits for the reactor, which is in
+    // this pass: a write after it is refused, and a second Complete, faulted, is a Complete after the first, which wins.
+    private static void CompletedOnceFromAnotherThread(Mode mode)
+    {
+        Ending ending = Serve(mode, async (pipe, _, _) =>
+        {
+            pipe.Output.Write("hello"u8);   // not flushed: the completion carries it out
+            bool refused = false;
+            Task.Run(() =>
+            {
+                pipe.Output.Complete();
+                try
+                {
+                    pipe.Output.GetSpan();
+                }
+                catch (InvalidOperationException)
+                {
+                    refused = true;
+                }
+                pipe.Output.Complete(new InvalidOperationException("after the answer was complete"));
+            }).Wait();
+            Assert.True(refused, "a write after Complete, on the thread that completed it, was not refused");
+            await Task.CompletedTask;
+        }, large: false);
+        Assert.Equal(5, ending.Total);
+        AssertEnd(mode, ending, closeNotify: mode.Tls);
     }
 
     // What the writer still held at Complete goes with the close_notify, a send of its own: its progress restarts the read

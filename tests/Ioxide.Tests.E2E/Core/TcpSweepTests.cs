@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -213,6 +214,7 @@ internal static class TcpSweepTests
             using var held = new ManualResetEventSlim(false);
             using var release = new ManualResetEventSlim(false);
             using var flushed = new ManualResetEventSlim(false);
+            Reactor? reactor = null;
 
             int port = Start(Config(NoClocks), async conn =>
             {
@@ -221,10 +223,11 @@ internal static class TcpSweepTests
                     return;
                 }
 
-                Reactor reactor = conn.Reactor;
+                Reactor own = conn.Reactor;
+                reactor = own;
                 await Task.Run(() =>
                 {
-                    reactor.ScheduleOnReactor(_ =>
+                    own.ScheduleOnReactor(_ =>
                     {
                         held.Set();
                         release.Wait(5_000);
@@ -238,10 +241,17 @@ internal static class TcpSweepTests
 
             using TcpClient client = Connect(port);
             Assert.True(flushed.Wait(5_000), "the handler never flushed");
-            Thread.Sleep(300);   // the handler has returned
+            Assert.True(SpinWait.SpinUntil(() => PostsQueued(reactor!) > 0, 5_000), "the handler's release was never posted");
             release.Set();
             AssertWholeThenFin(client, body);
         });
+    }
+
+    // What waits in a reactor's post queue: the handler's release, once it is posted behind the held post.
+    private static int PostsQueued(Reactor reactor)
+    {
+        object queue = typeof(Reactor).GetField("_postQ", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(reactor)!;
+        return (int)queue.GetType().GetProperty("Count")!.GetValue(queue)!;
     }
 
     private static void RegisterShutdownWrite(Runner runner)

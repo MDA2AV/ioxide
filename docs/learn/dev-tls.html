@@ -172,7 +172,9 @@ if (kernel)
     close_notify). <code>EndWrites</code> is the one place the server's close_notify is made, for a
     TLS pipe writer's completion, a TLS pipe's cancel and <code>ShutdownWrite</code>: the kTLS alert,
     or <code>SSL_shutdown</code>'s record behind what the writer still held, queued on the connection
-    to go out after what the kernel has, then the FIN. <code>Dispose</code> sends nothing: it zeroes
+    to go out after what the kernel has, then the FIN. A flush still queued from another thread is handed to the kernel
+    first; <code>ShutdownWrite</code> with something written and not flushed sends the FIN alone, so a cut answer isn't
+    certified whole. <code>Dispose</code> sends nothing: it zeroes
     any remaining secrets, then <code>SSL_free</code>s (which frees both BIOs) and releases the
     ex_data handle.</p>
 
