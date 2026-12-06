@@ -169,10 +169,14 @@ if (kernel)
     it is a pass-through, since recv already delivered plaintext. <code>Write</code> is the
     mode-aware outbound: plaintext straight to the slab under kTLS TX, encrypted through the write
     BIO otherwise. <code>SSL_ERROR_ZERO_RETURN</code> sets <code>Closed</code> (the peer's
-    close_notify). On a clean server-side teardown, <code>Dispose</code> sends close_notify in
-    whichever mode applies - a kTLS control send, or <code>SSL_shutdown</code>'s record delivered
-    with a best-effort raw send - zeroes any remaining secrets, then <code>SSL_free</code>s (which
-    frees both BIOs) and releases the ex_data handle.</p>
+    close_notify). <code>EndWrites</code> is the one place the server's close_notify is made, for a
+    TLS pipe writer's completion, a TLS pipe's cancel and <code>ShutdownWrite</code>: the kTLS alert,
+    or <code>SSL_shutdown</code>'s record behind what the writer still held, queued on the connection
+    to go out after what the kernel has, then the FIN. A flush still queued from another thread is handed to the kernel
+    first; <code>ShutdownWrite</code> with something written and not flushed sends the FIN alone, so a cut answer isn't
+    certified whole. <code>Dispose</code> sends nothing: it zeroes
+    any remaining secrets, then <code>SSL_free</code>s (which frees both BIOs) and releases the
+    ex_data handle.</p>
 
     <h2>Ktls &middot; <span class="dim">Ktls.cs</span></h2>
     <p>The kernel-TLS transmit offload. <code>Attach</code> puts the ULP on the socket with
@@ -186,9 +190,9 @@ if (kernel)
     <code>finally</code> with <code>CryptographicOperations.ZeroMemory</code> once programmed.
     <code>EnableRx</code> is the same dance for the receive keys, taking the record sequence the
     handshake already consumed (the sequence is part of the AEAD nonce, so it cannot be guessed).
-    <code>SendCloseNotify</code> sends a <code>{warning, close_notify}</code> alert as a control
-    message (<code>sendmsg</code> with a <code>SOL_TLS / TLS_SET_RECORD_TYPE = alert</code> cmsg),
-    best-effort.</p>
+    <code>CloseNotifyMsg</code> is the <code>{warning, close_notify}</code> alert as a control
+    message (a <code>SOL_TLS / TLS_SET_RECORD_TYPE = alert</code> cmsg), which the connection sends
+    as a <code>SENDMSG</code> on the ring ahead of its FIN.</p>
 <p class="src"><b>Ktls.cs</b> · attach the ULP after the handshake; derive the AES-128-GCM key/iv and install the TX keys</p>
 <pre><code class="language-csharp">public static unsafe bool Attach(int fd)
 {

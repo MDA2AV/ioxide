@@ -102,48 +102,31 @@ internal static class TruncationTests
                 + "indistinguishable from a truncation: " + Describe(types));
         });
 
-        runner.Test("tls truncation (ktls tx): the server ends its own stream with close_notify", () =>
+        runner.Test("tls truncation (ktls tx): the server ends its own stream with close_notify, then the FIN", () =>
         {
-            // TLS 1.3 hides record types, so the server holds its FIN: a clean end before it is the alert.
+            // TLS 1.3 hides record types, so the client tells the alert from a bare FIN by its own read of it.
             (string certPath, string keyPath) = TestCert.Ensure();
             var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = true };
             var kernelTx = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            int port = TestServer.Start(CloseNotifyThenHoldHandler(kernelTx), r => TlsService.Start(r, options));
+            int port = TestServer.Start(AnswerThenShutdownWriteHandler(kernelTx), r => TlsService.Start(r, options));
 
-            using var sock = new TcpClient();
-            sock.Connect("127.0.0.1", port);
-            sock.ReceiveTimeout = 10_000;
-
-            var ssl = new SslStream(sock.GetStream(), leaveInnerStreamOpen: true, (_, _, _, _) => true);
-            ssl.AuthenticateAsClient(new SslClientAuthenticationOptions
+            using RawTlsStream client = RawTlsStream.Connect(port);
+            var inbound = new MemoryStream();
+            byte[] buffer = new byte[4096];
+            for (int n; (n = client.Read(buffer)) > 0;)
             {
-                TargetHost = "localhost",
-                EnabledSslProtocols = SslProtocols.Tls13,
-            });
+                inbound.Write(buffer, 0, n);
+            }
+            string answer = Encoding.ASCII.GetString(inbound.ToArray());
 
-            string answer = ReadResponse(ssl);
             Assert.True(answer.Contains(ResponseBody, StringComparison.Ordinal),
                 "this test's server never answered, so the teardown observed below is not its own. "
                 + $"Got {answer.Length} B: {answer}");
             Assert.True(kernelTx.Task.Wait(10_000) && kernelTx.Task.Result,
                 "kTLS TX did not take this connection's write side, so its close_notify was BoringSSL's");
-
-            int n = -1;
-            string? error = null;
-            try
-            {
-                n = ssl.Read(new byte[64]);
-            }
-            catch (IOException e)
-            {
-                error = e.Message;
-            }
-
-            Assert.True(n == 0, "the server ended its stream without a close_notify alert: "
-                + (error ?? $"{n} bytes of application data arrived where the alert belongs"));
-            Assert.True(!sock.Client.Poll(0, SelectMode.SelectRead),
-                "the server's FIN had arrived too, so the clean end may have been the FIN's, not the alert's");
+            Assert.True(client.CloseNotify, $"the server ended its stream without a close_notify alert (SSL error {client.LastError})");
+            Assert.True(client.FinFollows(3_000), "no FIN right after the close_notify");
         }, skip: !ktls);
 
         runner.Test("tls truncation: a client's close_notify is answered with the server's own", () =>
@@ -185,7 +168,93 @@ internal static class TruncationTests
                 "the client sent close_notify and the server closed without its own: " + Describe(types));
         });
 
+        foreach ((string mode, bool kernelTx) in new[] { ("BoringSSL", false), ("kTLS send", true) })
+        {
+            bool tx = kernelTx;
+            runner.Test($"tls truncation ({mode}): TlsSession.ShutdownWrite() after a flushed answer ends the stream with a close_notify, then the FIN", () =>
+            {
+                RawEnd end = ShutdownWriteRaw(tx, unflushed: "");
+                Assert.True(end.Answer == Response, $"the answer was cut: {end.Answer.Length} of {Response.Length} bytes");
+                Assert.True(end.CloseNotify, $"the end without a close_notify (SSL error {end.SslError})");
+                Assert.True(end.Fin, "no FIN right after the close_notify");
+            }, skip: tx && !ktls);
+
+            runner.Test($"tls truncation ({mode}): TlsSession.ShutdownWrite() with the answer's end written and not flushed doesn't certify it: what was flushed, then the FIN alone", () =>
+            {
+                RawEnd end = ShutdownWriteRaw(tx, unflushed: "-and-what-was-never-flushed");
+                Assert.True(!end.CloseNotify || end.Answer.EndsWith("-and-what-was-never-flushed", StringComparison.Ordinal),
+                    $"a close_notify after {end.Answer.Length} bytes, the last ones written never sent: a truncated answer certified whole");
+                Assert.True(end.SslError != RawTlsStream.SslErrorSsl,
+                    $"the client met a record it couldn't decrypt after {end.Answer.Length} bytes: the close_notify went ahead of records written before it");
+                Assert.True(end.Answer.StartsWith(Response, StringComparison.Ordinal), $"what was flushed was cut: {end.Answer.Length} bytes");
+            }, skip: tx && !ktls);
+        }
+
         RegisterKernelRx(runner, ktls);
+    }
+
+    private readonly record struct RawEnd(string Answer, bool CloseNotify, int SslError, bool Fin);
+
+    // A handler on the raw session: the answer written and flushed, then what is given written and not flushed, then
+    // TlsSession.ShutdownWrite(); it reads on until the client hangs up.
+    private static RawEnd ShutdownWriteRaw(bool kernelTx, string unflushed)
+    {
+        (string certPath, string keyPath) = TestCert.Ensure();
+        var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = kernelTx };
+        var session = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        int port = TestServer.Start(async connection =>
+        {
+            TlsSession? tls = null;
+            try
+            {
+                tls = await connection.Reactor.GetService<TlsService>()!.AcceptAsync(connection);
+                session.TrySetResult(tls.KernelTx == kernelTx);
+
+                tls.Write(connection, Encoding.ASCII.GetBytes(Response));
+                await connection.FlushAsync();
+                tls.Write(connection, Encoding.ASCII.GetBytes(unflushed));   // not flushed
+                tls.ShutdownWrite();
+
+                while (true)
+                {
+                    RecvSnapshot snapshot = await connection.ReadAsync();
+                    while (connection.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                    {
+                        if (item.HasBuffer)
+                        {
+                            connection.ReturnBuffer(in item);
+                        }
+                    }
+
+                    if (snapshot.IsClosed)
+                    {
+                        break;
+                    }
+                }
+            }
+            catch (IOException)
+            {
+                // The harness probes the port with a raw TCP connection, which fails the handshake.
+            }
+            finally
+            {
+                tls?.Dispose();
+            }
+        }, r => TlsService.Start(r, options));
+
+        using RawTlsStream client = RawTlsStream.Connect(port);
+        client.Socket.ReceiveTimeout = 10_000;
+        var inbound = new MemoryStream();
+        byte[] buffer = new byte[4096];
+        for (int n; (n = client.Read(buffer)) > 0;)
+        {
+            inbound.Write(buffer, 0, n);
+        }
+
+        Assert.True(session.Task.Wait(10_000) && session.Task.Result, $"the session isn't kTLS send {kernelTx}, as the case is for");
+        bool fin = client.CloseNotify ? client.FinFollows(3_000) : true;
+        return new RawEnd(Encoding.ASCII.GetString(inbound.ToArray()), client.CloseNotify, client.LastError, fin);
     }
 
     private static async Task ReadUntilPeerClosesHandler(TcpConnection connection)
@@ -581,9 +650,8 @@ internal static class TruncationTests
         }
     }
 
-    // Answers, sends close_notify, then holds its FIN until the client hangs up.
-    // Raw, not TlsConnectionDualPipe: disposing that pipe's reader closes the connection.
-    private static Func<TcpConnection, Task> CloseNotifyThenHoldHandler(TaskCompletionSource<bool> kernelTx)
+    // Answers, then TlsSession.ShutdownWrite(): close_notify, then the FIN. Then reads until the client hangs up.
+    private static Func<TcpConnection, Task> AnswerThenShutdownWriteHandler(TaskCompletionSource<bool> kernelTx)
         => async connection =>
         {
             Reactor reactor = connection.Reactor;
@@ -595,7 +663,7 @@ internal static class TruncationTests
 
                 session.Write(connection, Encoding.ASCII.GetBytes(Response));
                 await connection.FlushAsync();
-                session.Dispose();   // this is the teardown whose close_notify is asserted
+                session.ShutdownWrite();   // this is the end whose close_notify is asserted
 
                 while (true)
                 {

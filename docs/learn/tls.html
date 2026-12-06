@@ -158,7 +158,11 @@ reactor.OnStart = r =&gt; TlsService.Start(r, options);</code></pre>
             if (snapshot.IsClosed || (tls?.Closed ?? false)) return;
         }
     }
-    finally { tls?.Dispose(); }
+    finally
+    {
+        tls?.ShutdownWrite();   // close_notify, then the FIN
+        tls?.Dispose();
+    }
 };</code></pre>
     <p>Two details worth knowing. First, <b>send first.</b> A request can ride in with the
     handshake's final flight (returned by <code>DrainPlaintext</code>), so a loop that blocks on a

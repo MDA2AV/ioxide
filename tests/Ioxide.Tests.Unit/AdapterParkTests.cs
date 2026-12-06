@@ -165,7 +165,7 @@ internal static class AdapterParkTests
             conn.Dispose();
         });
 
-        runner.Test("pipewriter: a flush made after the peer closed, while the kernel holds an earlier one, leaves that one to complete", () =>
+        runner.Test("pipewriter: the peer's close lets go at once of a flush the kernel holds, a flush after it returns at once, and the send's completion signals nothing more", () =>
         {
             // The second flush is not even refused here: on a closed connection it returns at once.
             (TcpConnection conn, _) = Connection();
@@ -176,12 +176,12 @@ internal static class AdapterParkTests
             first.GetAwaiter().UnsafeOnCompleted(() => resumed = true);
             Assert.True(conn.TryClaimFlush(), "the flush was not armed for the reactor to claim");   // the kernel has it now
 
-            conn.MarkClosed();   // which does not release a flush the kernel holds
+            conn.MarkClosed();   // the end lets go of a flush the kernel holds, whose send goes on
+            Assert.True(resumed && first.Result.IsCompleted, "the flush the kernel held was not let go, completed, at the close");
             ValueTask<FlushResult> second = writer.FlushAsync();
             Assert.True(second.IsCompleted && second.Result.IsCompleted, "the flush on a closed connection did not return at once, completed");
 
-            conn.CompleteFlush();   // the send's completion
-            Assert.True(resumed, "the flush the kernel held was never resumed after its send completed");
+            conn.CompleteFlush();   // the send's completion, which must not signal the flush a second time
             conn.Dispose();
         });
 

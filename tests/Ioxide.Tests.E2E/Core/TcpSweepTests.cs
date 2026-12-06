@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -63,6 +64,7 @@ internal static class TcpSweepTests
     {
         RegisterSendShapes(runner);
         RegisterManyOffThread(runner);
+        RegisterOffThreadFlushNotAwaited(runner);
         RegisterShutdownWrite(runner);
         RegisterLetGoInsideCompletion(runner);
         RegisterFlushEndedWithoutASend(runner);
@@ -107,7 +109,8 @@ internal static class TcpSweepTests
                     StallSends(conn);
                     conn.Write(body);
                     ValueTask flush = conn.FlushAsync();
-                    letGo.TrySetResult(() => !flush.IsCompleted);   // and ends, on the reactor thread, with the flush still the kernel's
+                    _ = flush;   // let go by the handler's end, its send still the kernel's
+                    letGo.TrySetResult(() => Moves.FlushOutstandingOf(conn));   // and ends, on the reactor thread
                 });
 
                 using TcpClient client = Connect(port);
@@ -201,6 +204,56 @@ internal static class TcpSweepTests
     }
 
     // The handler keeps the connection, so no let-go can be what shut it down.
+    // A flush asked for off the reactor and not awaited: the handler's release, posted, can reach the reactor before the
+    // flush queue is drained. Here it does, the reactor held in a post: the release drains the queue ahead of the FIN.
+    private static void RegisterOffThreadFlushNotAwaited(Runner runner)
+    {
+        runner.Test("tcp/exit: a flush asked for off the reactor and not awaited, the handler's release reaching the reactor ahead of the flush queue: the whole answer, then the FIN", () =>
+        {
+            byte[] body = Pattern(64 * 1024);
+            using var held = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            using var flushed = new ManualResetEventSlim(false);
+            Reactor? reactor = null;
+
+            int port = Start(Config(NoClocks), async conn =>
+            {
+                if (await FirstByte(conn) == 0)
+                {
+                    return;
+                }
+
+                Reactor own = conn.Reactor;
+                reactor = own;
+                await Task.Run(() =>
+                {
+                    own.ScheduleOnReactor(_ =>
+                    {
+                        held.Set();
+                        release.Wait(5_000);
+                    }, null);
+                    held.Wait(5_000);
+                    conn.Write(body);
+                    _ = conn.FlushAsync();
+                    flushed.Set();
+                }).ConfigureAwait(false);   // and ends on the thread pool: the release is posted, behind the held post
+            });
+
+            using TcpClient client = Connect(port);
+            Assert.True(flushed.Wait(5_000), "the handler never flushed");
+            Assert.True(SpinWait.SpinUntil(() => PostsQueued(reactor!) > 0, 5_000), "the handler's release was never posted");
+            release.Set();
+            AssertWholeThenFin(client, body);
+        });
+    }
+
+    // What waits in a reactor's post queue: the handler's release, once it is posted behind the held post.
+    private static int PostsQueued(Reactor reactor)
+    {
+        object queue = typeof(Reactor).GetField("_postQ", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(reactor)!;
+        return (int)queue.GetType().GetProperty("Count")!.GetValue(queue)!;
+    }
+
     private static void RegisterShutdownWrite(Runner runner)
     {
         runner.Test("tcp/half-close: with no clock set, ShutdownWrite behind a flush shuts the write side down after the last byte, and the read side stays open", () =>

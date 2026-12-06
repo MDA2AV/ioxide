@@ -5,10 +5,10 @@ using ioxide.utils;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// A flush from another thread that raced an abort: its closed check ran before the abort, and its arm came after the
-/// abort's MarkClosed, which found nothing armed to let go. The reactor's flush queue then finds it armed on an aborted
-/// connection, and lets it go unsent: its caller as closed, its bytes dropped. The race itself is a few instructions
-/// wide, so the state it leaves is set up here, on a reactor that never runs, and the queue drained by hand.
+/// A flush from another thread that raced the connection's end: its closed check ran before the end, and its arm came
+/// after the end's MarkClosed, which found nothing armed to let go. The reactor's flush queue then finds it armed on a
+/// closed connection, and lets it go unsent: its caller as closed, its bytes dropped. The race itself is a few
+/// instructions wide, so the state it leaves is set up here, on a reactor that never runs, and the queue drained by hand.
 /// </summary>
 internal static class AbortedFlushDrainTests
 {
@@ -22,8 +22,7 @@ internal static class AbortedFlushDrainTests
             conn.InitRefs();
             try
             {
-                conn.Aborted = true;   // as TcpAbort leaves it
-                conn.MarkClosed();     // with nothing armed yet
+                conn.MarkClosed();   // the end, with nothing armed yet
 
                 // The racing flush: its guard taken and its bytes staged before the abort, armed and queued after it.
                 conn.Write(new byte[1000]);
@@ -54,7 +53,8 @@ internal static class AbortedFlushDrainTests
         });
 
         // An entry that reaches the drain after the abort for a flush the kernel already has: claimed by another look, an
-        // arrival's or an earlier entry's. Left alone: its send goes on, its guard held and its bytes kept.
+        // arrival's or an earlier entry's. Left alone: its send goes on, its guard held and its bytes kept, and its caller,
+        // let go by the end, isn't told twice.
         runner.Test("abort: an entry the queue's drain finds after the abort, for a flush the kernel already has, leaves that send alone: its guard held, its bytes kept", () =>
         {
             var reactor = new Reactor(0, new ServerConfig { ReactorCount = 1, Tcp = new TcpOptions(), Udp = null });
@@ -69,13 +69,12 @@ internal static class AbortedFlushDrainTests
                 FlushListenerOf(conn) = listener;
                 FlushArmedOf(conn) = 2;   // with the kernel
                 conn.WriteInFlight = 1000;
-                conn.Aborted = true;
                 conn.MarkClosed();
 
                 Assert.True(FlushQOf(reactor).TryEnqueue(((ulong)(ushort)conn.TagGen << 32) | (uint)conn.Slot), "the queue took nothing");
                 DrainFlushQ(reactor);
 
-                Assert.Equal("armed 2, guard held True, signalled 0, staged 1000, in flight 1000",
+                Assert.Equal("armed 2, guard held True, signalled 1, staged 1000, in flight 1000",
                     $"armed {FlushArmedOf(conn)}, guard held {conn.FlushOutstanding}, signalled {listener.Done}, staged {conn.WriteTail}, in flight {conn.WriteInFlight}");
             }
             finally

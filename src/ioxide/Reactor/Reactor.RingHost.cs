@@ -142,7 +142,7 @@ public sealed unsafe partial class Reactor : IRingHost
     }
 
     // A SENDMSG of a msghdr that stays valid until it completes: the close_notify a connection under kTLS transmit sends
-    // ahead of its FIN (TcpConnection.EndWrites), whose record type rides in a cmsg. Reactor thread only. Submitted at
+    // ahead of its FIN (TcpConnection.EndWriteSide), whose record type rides in a cmsg. Reactor thread only. Submitted at
     // once, so the kernel takes the socket while the fd is still the connection's: an SQE left in the queue past this pass
     // could meet the fd closed by the connection's recycle and taken by the next accept, and send there.
     internal void SubmitSendMsg(int fd, nint msghdr, IRingCompletion completion)
@@ -154,8 +154,8 @@ public sealed unsafe partial class Reactor : IRingHost
         }
     }
 
-    // A SEND submitted at once, for the same reason as SubmitSendMsg: BoringSSL's close_notify after a TLS pipe's cancel,
-    // whose buffer stays valid until it completes. Reactor thread only.
+    // A SEND submitted at once, for the same reason as SubmitSendMsg: BoringSSL's close_notify, behind what the writer
+    // still held, whose buffer stays valid until it completes. Reactor thread only.
     internal void SubmitSendNow(int fd, nint buffer, int length, IRingCompletion completion)
     {
         ObjectDisposedException.ThrowIf(_stopRequested, this);

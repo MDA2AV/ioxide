@@ -36,6 +36,7 @@ internal static class TlsMoveTests
             RegisterOne(runner, mode, options, skip);
         }
         RegisterOffReactor(runner);
+        RegisterOvertakenComplete(runner, ktls);
         RegisterHandshake(runner);
     }
 
@@ -300,10 +301,48 @@ internal static class TlsMoveTests
         });
     }
 
+    // The faulted case's sequence, completed cleanly, under kTLS send, whose writer is the connection's own: the Complete
+    // from the test thread goes to A, held there, and the dispose overtakes it on B.
+    private static void RegisterOvertakenComplete(Runner runner, bool ktls)
+    {
+        runner.Test("tls move (kTLS send): a clean Complete from another thread, overtaken by the pipe's dispose on the connection's new reactor: what was written arrives", () =>
+        {
+            TlsConnectionDualPipe? pipe = null;
+            using MoveFleet fleet = PipeFleet(made => pipe = made, () => Options(kernelTx: true));
+            (SslStream client, TcpConnection conn) = Connect(fleet);
+            Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn) && Moves.HoldsNothingOf(conn) && !conn.Pinned && pipe is not null, 5_000), "the handler never got to wait");
+
+            Moves.Held a;
+            using (Moves.Hold(fleet.B))
+            {
+                Assert.True(Moves.Begin(conn, fleet.B), "the move was refused");
+                Moves.WaitFor(conn, Moves.Given);
+                a = Moves.Hold(fleet.A);   // the Complete goes where this thread sees the connection, A, and waits there
+                pipe!.Output.Write("half"u8);
+                pipe.Output.Complete();
+            }
+
+            using (a)
+            {
+                Assert.True(SpinWait.SpinUntil(() => Moves.IsOn(conn, fleet.B), 5_000), Moves.Describe(conn));
+                Assert.True(Task.Run(async () => await pipe.DisposeAsync()).Wait(5_000), "the pipe was never disposed");   // on B, ahead of it
+            }
+            var buffer = new byte[4];
+            int got = 0;
+            for (int n; got < 4 && (n = client.Read(buffer, got, 4 - got)) > 0;)
+            {
+                got += n;
+            }
+            Assert.True(got == 4 && Encoding.ASCII.GetString(buffer) == "half", $"{got} of the 4 bytes written arrived before the end");
+            client.Dispose();
+        }, !ktls);
+    }
+
     // Two reactors, each with its TLS service, whose handlers wrap the connection in a pipe and wait in a read: the pipe
     // of one that completed its handshake (those the kernel put elsewhere are dropped before theirs).
-    private static MoveFleet PipeFleet(Action<TlsConnectionDualPipe> made)
+    private static MoveFleet PipeFleet(Action<TlsConnectionDualPipe> made, Func<TlsOptions>? options = null)
     {
+        options ??= () => Options();
         TlsService[] services = new TlsService[2];
         return new MoveFleet(2, async conn =>
         {
@@ -320,7 +359,7 @@ internal static class TlsMoveTests
             {
                 // one that came to the other reactor, and was dropped
             }
-        }, null, (i, reactor) => services[i] = TlsService.Start(reactor, Options()));
+        }, null, (i, reactor) => services[i] = TlsService.Start(reactor, options()));
     }
 
     private static void RegisterHandshake(Runner runner)

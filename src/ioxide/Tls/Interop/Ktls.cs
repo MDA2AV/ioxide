@@ -217,9 +217,8 @@ internal static unsafe class Ktls
     }
 
     /// <summary>
-    /// The close_notify of <see cref="SendCloseNotify"/> as a msghdr for a SENDMSG on the ring: the iovec over the
-    /// {warning, close_notify} alert and the cmsg that makes its record an alert. One for the process, never freed. The
-    /// kernel only reads it, so every connection's send can point at it at once.
+    /// The kTLS close_notify alert as a msghdr for a SENDMSG on the ring, whose cmsg makes its record an alert. One for the
+    /// process, never freed: the kernel only reads it.
     /// </summary>
     internal static readonly nint CloseNotifyMsg = BuildCloseNotifyMsg();
 
@@ -246,38 +245,6 @@ internal static unsafe class Ktls
         msg->msg_control = control;
         msg->msg_controllen = 24;
         return (nint)block;
-    }
-
-    /// <summary>
-    /// Best-effort TLS 1.3 close_notify over kTLS: a {warning, close_notify} alert sent as a control
-    /// message (SOL_TLS / TLS_SET_RECORD_TYPE = alert). Non-fatal - on a clean server-side close it
-    /// lets the peer distinguish a real end-of-stream from a truncation; the peer may already be gone.
-    /// </summary>
-    public static void SendCloseNotify(int fd)
-    {
-        byte* alert = stackalloc byte[2];
-        alert[0] = 1;   // level: warning
-        alert[1] = 0;   // description: close_notify
-
-        const int cmsgLen = 17;     // CMSG_LEN(1):   sizeof(cMsghdr=16) + 1
-        const int cmsgSpace = 24;   // CMSG_SPACE(1): align8(16) + align8(1)
-        byte* control = stackalloc byte[cmsgSpace];
-        new Span<byte>(control, cmsgSpace).Clear();
-        *(nuint*)(control + 0) = cmsgLen;               // cmsg_len
-        *(int*)(control + 8) = SOL_TLS;                 // cmsg_level
-        *(int*)(control + 12) = TLS_SET_RECORD_TYPE;    // cmsg_type
-        control[16] = TLS_RECORD_TYPE_ALERT;            // CMSG_DATA[0]: this record is an alert
-
-        var iov = new Native.iovec { iov_base = alert, iov_len = 2 };
-        var msg = new Native.msghdr
-        {
-            msg_iov = &iov,
-            msg_iovlen = 1,
-            msg_control = control,
-            msg_controllen = cmsgSpace,
-            msg_flags = 0,
-        };
-        Native.sendmsg(fd, &msg, Native.MSG_NOSIGNAL | Native.MSG_DONTWAIT);
     }
 
     /// <summary>RFC 8446 HKDF-Expand-Label with an empty context.</summary>

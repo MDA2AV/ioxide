@@ -25,7 +25,11 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
         RunContinuationsAsynchronously = false,
     };
 
-    private bool _completed;
+    // Completed at once, on any thread, which sends or drops what is staged; the rest of its end (the close_notify, the FIN)
+    // runs once, on the reactor.
+    private const int Open = 0, Completing = 1, Ended = 2;
+    private int _state;
+    private Exception? _completeFault;   // a faulted Complete's, until its end runs
     private long _unflushed;
 
     public TcpConnectionPipeWriter(TcpConnection connection)
@@ -76,7 +80,7 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     /// </summary>
     public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
     {
-        if (_completed)
+        if (Completed)
         {
             return new ValueTask<FlushResult>(new FlushResult(isCanceled: false, isCompleted: true));   // Complete sent it
         }
@@ -85,7 +89,7 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
 
         if (_conn.TryFlushOrPark(this))
         {
-            return new ValueTask<FlushResult>(new FlushResult(isCanceled: false, isCompleted: _completed || _conn.IsClosed));
+            return new ValueTask<FlushResult>(new FlushResult(isCanceled: false, isCompleted: Completed || _conn.IsClosed));
         }
 
         // The arm reset the core first (OnParking), so the version is read after it.
@@ -106,7 +110,7 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
         // by teardown told the caller the pipe was still open - and a caller doing the ordinary
         // "write until IsCompleted" loop kept producing against a peer that had gone, which is the
         // unbounded growth TcpConnection.DropStaged warns about.
-        _core.SetResult(new FlushResult(isCanceled: false, _completed || _conn.IsClosed));
+        _core.SetResult(new FlushResult(isCanceled: false, Completed || _conn.IsClosed));
     }
 
     /// <summary>
@@ -130,54 +134,76 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     /// Ends the writing on the socket: what was written and not flushed goes out, then the FIN, behind any flush still in
     /// flight; the read side stays open. A faulted completion sends nothing more than the FIN, so it isn't dressed up as a
     /// whole answer. Under kTLS transmit a close_notify goes ahead of the FIN, once a clean completion's bytes are out.
-    /// From any thread: off the connection's reactor it is posted there. A writer kept past its connection's life ends
-    /// nothing. Writing after it throws <see cref="InvalidOperationException"/>, as a <see cref="Pipe"/>'s writer does.
+    /// From any thread: off the connection's reactor what was written is flushed from there and the rest of the end is
+    /// posted, and a Complete on the reactor that gets there first, as the TLS pipe's dispose, runs it. A writer kept past
+    /// its connection's life ends nothing. Writing after it throws <see cref="InvalidOperationException"/>, as a
+    /// <see cref="Pipe"/>'s writer does.
     /// </summary>
     public override void Complete(Exception? exception = null)
     {
-        if (_completed)
+        if (Volatile.Read(ref _state) == Open)
         {
-            return;
+            if (exception is not null)
+            {
+                Volatile.Write(ref _completeFault, exception);   // before the state, which publishes it
+            }
+
+            if (Interlocked.CompareExchange(ref _state, Completing, Open) == Open)
+            {
+                _unflushed = 0;
+                if (!_conn.Reactor.OnReactorThread)
+                {
+                    // Flushed from here, as FlushAsync would be: a flush follows the connection's moves, which a post can't
+                    // keep in order with the release or an abort posted after it.
+                    if (IsValid())
+                    {
+                        _conn.SendOrDropStaged(send: exception is null);
+                    }
+                    _conn.RingHost.ScheduleOnReactor(s_end, this);
+                    return;
+                }
+            }
         }
-        _completed = true;
-        _unflushed = 0;
 
         if (_conn.Reactor.OnReactorThread)
         {
-            End(exception);
-        }
-        else
-        {
-            _conn.RingHost.ScheduleOnReactor(s_end, (this, exception));
+            RunEnd();
         }
     }
 
     private static readonly Action<object?> s_end = static state =>
     {
-        (TcpConnectionPipeWriter writer, Exception? exception) = ((TcpConnectionPipeWriter, Exception?))state!;
         if (Reactor.Current is not null)
         {
-            writer.End(exception);
+            ((TcpConnectionPipeWriter)state!).RunEnd();
         }
     };
 
-    // A connection already closed or aborted gets nothing from here: the transport's own ending is the end. A faulted end
-    // under kTLS rules the close_notify out, so the session's dispose doesn't send one behind a flush still out.
-    private void End(Exception? exception)
+    private bool Completed => Volatile.Read(ref _state) != Open;
+
+    // Under kTLS transmit the session's end puts its close_notify ahead of the FIN.
+    private void RunEnd()
     {
-        if (IsValid() && !_conn.IsClosed)
+        if (Interlocked.CompareExchange(ref _state, Ended, Completing) != Completing || !IsValid())
         {
-            if (_tls is not null && exception is not null)
-            {
-                _conn.MarkCloseNotifySettled();
-            }
-            _conn.EndWrites(sendStaged: exception is null, kernelCloseNotify: _tls is not null && exception is null);
+            return;
+        }
+
+        bool clean = Volatile.Read(ref _completeFault) is null;
+        _conn.SendOrDropStaged(send: clean);
+        if (_tls is not null)
+        {
+            _tls.EndWrites(default, closeNotify: clean);
+        }
+        else
+        {
+            _conn.ShutdownWrite();
         }
     }
 
     private void ThrowIfCompleted()
     {
-        if (_completed)
+        if (Completed)
         {
             throw new InvalidOperationException("Writing is not allowed after the writer was completed.");
         }

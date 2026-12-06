@@ -132,7 +132,7 @@ public sealed unsafe partial class Reactor
         if (res <= 0)
         {
             // The recv a move cancelled, which is the move's to go on with, unless the sweep closed the connection
-            // meanwhile: then it ends here. An aborted one goes on with the move, which keeps it where it is.
+            // meanwhile: then it ends here. One ended for its handler goes on with the move, which keeps it where it is.
             if (res == -ECANCELED && conn is { MoveState: TcpConnection.MoveCancelling, SweepClosed: false })
             {
                 RecvOver(conn);
@@ -161,9 +161,9 @@ public sealed unsafe partial class Reactor
             return;
         }
 
-        if (conn.HandlerReleased || conn.Aborted)
+        if (conn.IsClosed)
         {
-            // Nobody reads a connection its handler let go, or one aborted: what its peer sends until its FIN goes straight
+            // Nobody reads a connection that has ended for its handler: what its peer sends until its FIN goes straight
             // back. Queued, RecvQueueEntries of it would end the connection, and with it what is still being sent.
             if (hasBuf)
             {
@@ -239,7 +239,7 @@ public sealed unsafe partial class Reactor
         if (res <= 0)
         {
             // The recv a move cancelled, which is the move's to go on with, unless the sweep closed the connection
-            // meanwhile: then it ends here. An aborted one goes on with the move, which keeps it where it is.
+            // meanwhile: then it ends here. One ended for its handler goes on with the move, which keeps it where it is.
             if (res == -ECANCELED && conn is { MoveState: TcpConnection.MoveCancelling, SweepClosed: false })
             {
                 RecvOver(conn);
@@ -270,10 +270,10 @@ public sealed unsafe partial class Reactor
             conn.KernelDone![bid] = true;
         }
 
-        if (conn.HandlerReleased || conn.Aborted)
+        if (conn.IsClosed)
         {
-            // Nobody reads a connection its handler let go, or one aborted, as in shared mode: the slice is not queued, and
-            // its buffer goes back once the kernel is done with it, unless something queued before still holds it.
+            // Nobody reads a connection that has ended for its handler, as in shared mode: the slice is not queued, and its
+            // buffer goes back once the kernel is done with it, unless something queued before still holds it.
             if (conn.KernelDone![bid] && conn.RefCount![bid] <= 0)
             {
                 ReturnConnectionBuffer(conn, bid);
