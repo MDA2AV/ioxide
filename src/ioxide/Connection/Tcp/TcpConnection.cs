@@ -196,6 +196,10 @@ public sealed unsafe partial class TcpConnection
         // Before the decrement, while our ref keeps this life and its fd from being recycled; the FIN before what the end wakes.
         if (Volatile.Read(ref _refs) == 2)
         {
+            if (FlushOutstanding && !FlushSubmitted)
+            {
+                _reactor.DrainFlushQ();   // a flush asked for off the reactor and not awaited goes out ahead of the FIN, as for Abort()
+            }
             ShutdownWrite();
             MarkClosed();
         }
@@ -358,6 +362,8 @@ public sealed unsafe partial class TcpConnection
 
             if (record is not null && result > 0 && (_sent += result) < record.Length)
             {
+                conn.FlushSeenMs = conn._reactor.NowMs;   // progress restarts the read clock, as a flush's does
+                Volatile.Write(ref conn._writeShutdownMs, conn.FlushSeenMs);
                 try
                 {
                     Submit();   // the rest of the record: a short send

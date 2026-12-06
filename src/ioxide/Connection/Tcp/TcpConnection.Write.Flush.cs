@@ -91,6 +91,45 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     }
 
     /// <summary>
+    /// The teardown counterpart of <see cref="FlushAsync"/>: flush what is staged, but say nothing
+    /// and send nothing when a flush is already in flight.
+    /// </summary>
+    /// <remarks>
+    /// For the internal callers that flush on the application's behalf while tearing a connection
+    /// down, <see cref="ioxide.tls.TlsConnectionDualPipe.DisposeAsync"/> above all. They flush
+    /// unconditionally because a handler that wrote its response and never flushed has nothing else
+    /// to carry it out, and against a flush the application left in flight that unconditional call
+    /// threw out of a finally and faulted the connection handler (#234).
+    ///
+    /// Skipping loses nothing: while _flushInProgress is set every GetSpan/GetMemory/Advance/Write
+    /// is refused (TcpConnection.Write.cs), and so is ReadFileAsync (TcpConnection.FileRead.cs), so
+    /// nothing can have entered the slab since the in-flight flush armed, and that flush snapshotted
+    /// everything that was already there. A second flush would compute target == 0 and return anyway.
+    ///
+    /// Not the same as relaxing the guard above. A caller that means "send my bytes" must still
+    /// hear that they were not sent.
+    /// </remarks>
+    internal ValueTask FlushIfIdleAsync()
+    {
+        if (Volatile.Read(ref _closed) == 1)
+        {
+            if (!FlushSubmitted)
+            {
+                DropStaged();
+            }
+
+            return default;
+        }
+
+        if (Interlocked.Exchange(ref _flushInProgress, 1) == 1)
+        {
+            return default;
+        }
+
+        return FlushCore();
+    }
+
+    /// <summary>
     /// <see cref="FlushAsync"/> for an adapter that parks itself instead of an awaiter: true when the
     /// flush is already over (nothing staged, or the connection closed), false when it was handed to
     /// the reactor - and then whichever path disarms it calls <paramref name="listener"/>, once, on
@@ -134,7 +173,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         }
     }
 
-    // FlushAsync past its guards: the connection parks itself on the flush.
+    // FlushAsync and FlushIfIdleAsync past their guards: the connection parks itself on the flush.
     private ValueTask FlushCore()
         => ArmFlush(this, out int gen) ? new ValueTask(this, (short)gen) : default;
 
@@ -253,8 +292,8 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         listener?.OnFlushDone();
     }
 
-    // Reactor thread, which alone takes a flush out of 2: one the kernel has goes on, its guard held until the send is over
-    // so the FIN waits for it, and only its caller is let go now.
+    // Reactor thread, or one no reactor holds (AbandonArrival, its flush completed first): a flush the kernel has goes on,
+    // its guard held until the send is over so the FIN waits for it, and only its caller is let go now.
     internal void ReleaseFlush()
     {
         LetGoUnsentFlush();

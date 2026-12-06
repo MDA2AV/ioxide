@@ -213,13 +213,14 @@ public sealed unsafe partial class Reactor
     /// <summary>
     /// <see cref="TcpConnection.Abort()"/> on the reactor serving the connection: the FIN after the sends still out, as for
     /// a let-go connection, then the end for its handler. A TLS pipe's cancel passes its session, whose close_notify goes
-    /// ahead of the FIN; TCP's own drops one still queued. A connection already ended, in another life, or not this
-    /// reactor's, is left alone.
+    /// ahead of the FIN; TCP's own drops one still queued. A connection whose end is decided already, in another life, or
+    /// not this reactor's, is left alone.
     /// </summary>
     internal void TcpAbort(TcpConnection conn, int generation, ioxide.tls.TlsSession? tls = null)
     {
         int slot = conn.Slot;
-        if (conn.Generation != generation || (uint)slot >= (uint)_slots.Length || _slots[slot] != conn || conn.SweepClosed || conn.IsClosed)
+        if (conn.Generation != generation || (uint)slot >= (uint)_slots.Length || _slots[slot] != conn || conn.SweepClosed
+            || (conn.IsClosed && conn.WriteSideEnded))
         {
             return;
         }

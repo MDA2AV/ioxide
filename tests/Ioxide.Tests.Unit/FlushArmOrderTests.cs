@@ -125,9 +125,9 @@ internal static unsafe class FlushArmOrderTests
             });
         }
 
-        // Control, passes on both orders: the window is the guard's, so a flush asked for in it is refused, having touched
-        // nothing, and the one in it goes on whole.
-        runner.Test("arm order: a flush asked for while another is between its guard and its arm is refused, touching nothing", () =>
+        // Control, passes on both orders: the window is the guard's, so a flush asked for in it, by the connection's own
+        // teardown, is skipped and the one in it goes on whole; an application's is refused, having touched nothing.
+        runner.Test("arm order: a flush asked for while another is between its guard and its arm is skipped or refused, touching nothing", () =>
         {
             Reactor reactor = NeverRunning();
             var conn = new TcpConnection(reactor, -1, 64, 8, WriteOverflowStrategy.Segmented);
@@ -135,6 +135,7 @@ internal static unsafe class FlushArmOrderTests
             conn.Write(new byte[100]);
 
             Assert.True(!conn.TryFlushOrPark(listener), "the flush did not park");
+            Assert.True(listener.Skipped, "a teardown flush in the window waited, or sent");
             Assert.True(listener.Refused, "an application flush in the window was not refused as in progress");
             Assert.Equal(100, conn.WriteInFlight);
             Assert.True(conn.FlushVectored, "the flush in the window lost its segments");
@@ -191,14 +192,15 @@ internal static unsafe class FlushArmOrderTests
         public void OnFlushDone() => Done++;
     }
 
-    // Asks for another flush from inside the window, which is refused.
+    // Asks for two more flushes from inside the window: the teardown's, which skips, and an application's, refused.
     private sealed class ReenteringListener(TcpConnection conn) : IFlushListener
     {
         public int Done;
-        public bool Refused;
+        public bool Skipped, Refused;
 
         public void OnParking()
         {
+            Skipped = conn.FlushIfIdleAsync().IsCompleted;
             try
             {
                 _ = conn.FlushAsync();

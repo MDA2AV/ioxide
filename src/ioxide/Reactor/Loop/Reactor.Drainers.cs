@@ -211,7 +211,7 @@ public sealed unsafe partial class Reactor
         Wake();
 
     }
-    private void DrainFlushQ()
+    internal void DrainFlushQ()
     {
         while (_flushQ.TryDequeue(out ulong packed))
         {

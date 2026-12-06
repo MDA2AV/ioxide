@@ -63,6 +63,7 @@ internal static class TcpSweepTests
     {
         RegisterSendShapes(runner);
         RegisterManyOffThread(runner);
+        RegisterOffThreadFlushNotAwaited(runner);
         RegisterShutdownWrite(runner);
         RegisterLetGoInsideCompletion(runner);
         RegisterFlushEndedWithoutASend(runner);
@@ -202,6 +203,47 @@ internal static class TcpSweepTests
     }
 
     // The handler keeps the connection, so no let-go can be what shut it down.
+    // A flush asked for off the reactor and not awaited: the handler's release, posted, can reach the reactor before the
+    // flush queue is drained. Here it does, the reactor held in a post: the release drains the queue ahead of the FIN.
+    private static void RegisterOffThreadFlushNotAwaited(Runner runner)
+    {
+        runner.Test("tcp/exit: a flush asked for off the reactor and not awaited, the handler's release reaching the reactor ahead of the flush queue: the whole answer, then the FIN", () =>
+        {
+            byte[] body = Pattern(64 * 1024);
+            using var held = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            using var flushed = new ManualResetEventSlim(false);
+
+            int port = Start(Config(NoClocks), async conn =>
+            {
+                if (await FirstByte(conn) == 0)
+                {
+                    return;
+                }
+
+                Reactor reactor = conn.Reactor;
+                await Task.Run(() =>
+                {
+                    reactor.ScheduleOnReactor(_ =>
+                    {
+                        held.Set();
+                        release.Wait(5_000);
+                    }, null);
+                    held.Wait(5_000);
+                    conn.Write(body);
+                    _ = conn.FlushAsync();
+                    flushed.Set();
+                }).ConfigureAwait(false);   // and ends on the thread pool: the release is posted, behind the held post
+            });
+
+            using TcpClient client = Connect(port);
+            Assert.True(flushed.Wait(5_000), "the handler never flushed");
+            Thread.Sleep(300);   // the handler has returned
+            release.Set();
+            AssertWholeThenFin(client, body);
+        });
+    }
+
     private static void RegisterShutdownWrite(Runner runner)
     {
         runner.Test("tcp/half-close: with no clock set, ShutdownWrite behind a flush shuts the write side down after the last byte, and the read side stays open", () =>
