@@ -23,11 +23,28 @@ internal static class MoveWrappedHttp2Tests
         public PipeWriter Output => inner.Output;
     }
 
+    // A wrapper that passes ioxide's pipe's host through: the stack is served there, as over ioxide's own pipe.
+    private sealed class HostedAround(IRingHostedPipe inner) : IRingHostedPipe
+    {
+        public PipeReader Input => inner.Input;
+        public PipeWriter Output => inner.Output;
+        public IRingHost RingHost => inner.RingHost;
+    }
+
     public static void Register(Runner runner)
     {
-        foreach (bool wrapped in new[] { false, true })
+        // The last two are given a host of the wrong reactor's on purpose: a pipe that says its host is served there,
+        // whatever host it is given.
+        foreach ((string over, bool wrapped, bool hosted, bool givenAnother) in new[]
         {
-            runner.Test($"move h2 (http2, {(wrapped ? "over a pipe around ours" : "over ours")}): many requests while it is moved all the time are each answered", () =>
+            ("over ours", false, true, false),
+            ("over a pipe around ours", true, false, false),
+            ("over a pipe around ours that passes its host through", true, true, false),
+            ("over ours, given another reactor as its host", false, true, true),
+            ("over a pipe around ours that passes its host through, given another reactor as its host", true, true, true),
+        })
+        {
+            runner.Test($"move h2 (http2, {over}): many requests while it is moved all the time are each answered{(hosted ? ", each on the connection's reactor" : "")}", () =>
             {
                 static async ValueTask<string> Answer(string path)
                 {
@@ -41,12 +58,23 @@ internal static class MoveWrappedHttp2Tests
                     }
                     return path;
                 }
+                int elsewhere = 0;   // requests dispatched on a reactor other than the connection's
+                Reactor? another = null;   // the fleet's first reactor, once there is a fleet
                 using var fleet = new MoveFleet(4, async conn =>
                 {
-                    IDuplexPipe pipe = new TcpConnectionDualPipe(conn);
-                    if (wrapped) pipe = new Around(pipe);
-                    await new Http2Connection(pipe).RunAsync(async r => Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span))));
+                    var ours = new TcpConnectionDualPipe(conn);
+                    IDuplexPipe pipe = !wrapped ? ours : hosted ? new HostedAround(ours) : new Around(ours);
+                    Http2Connection h2 = givenAnother ? new Http2Connection(pipe, another!) : new Http2Connection(pipe);
+                    await h2.RunAsync(async r =>
+                    {
+                        if (Reactor.Current != conn.Reactor)
+                        {
+                            Interlocked.Increment(ref elsewhere);
+                        }
+                        return Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span)));
+                    });
                 });
+                another = fleet.A;
                 using HttpClient client = new(new SocketsHttpHandler())
                 {
                     DefaultRequestVersion = HttpVersion.Version20,
@@ -74,10 +102,14 @@ internal static class MoveWrappedHttp2Tests
                     }
                 })).ToArray();
                 bool over = Task.WaitAll(callers, 60_000);
-                Console.WriteLine($"   {done} answered, {failed} of 16 callers gave up ({first}), {shuffle.Made} moves");
+                Console.WriteLine($"   {done} answered, {failed} of 16 callers gave up ({first}), {shuffle.Made} moves, {elsewhere} dispatched off the connection's reactor");
                 Assert.True(over, "callers were still waiting after 60 s");
                 Assert.True(failed == 0, $"{failed} callers never got an answer");
                 Assert.Equal(16 * 120, done);
+                if (hosted)
+                {
+                    Assert.True(elsewhere == 0, $"{elsewhere} requests were dispatched on a reactor the connection had left");
+                }
                 Assert.True(shuffle.Made > 20, $"only {shuffle.Made} moves");
             });
         }

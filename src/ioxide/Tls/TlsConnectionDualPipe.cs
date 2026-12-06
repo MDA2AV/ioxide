@@ -34,7 +34,7 @@ namespace ioxide.tls;
 /// runs on the reactor. Under kTLS transmit the writer is the connection's own, whose flushes are sent from any thread,
 /// also while the connection moves (<see cref="TcpOptions.Rebalance"/>).
 /// </remarks>
-public sealed class TlsConnectionDualPipe : IDuplexPipe, IAsyncDisposable
+public sealed class TlsConnectionDualPipe : IRingHostedPipe, IAsyncDisposable
 {
     private readonly TcpConnection _conn;
     private readonly TlsSession _tls;
@@ -95,6 +95,9 @@ public sealed class TlsConnectionDualPipe : IDuplexPipe, IAsyncDisposable
 
     /// <summary>The connection this is a pipe over.</summary>
     public TcpConnection Connection => _conn;
+
+    /// <summary>The host that serves the pipe: the connection's <see cref="TcpConnection.RingHost"/>.</summary>
+    public IRingHost RingHost => _conn.RingHost;
 
     /// <summary>
     /// Whether the connection is still in the life this pipe was made for. Connections are pooled: once this is

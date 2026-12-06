@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
 using System.Runtime.CompilerServices;
-using ioxide.tls;
 
 namespace ioxide.http2;
 
@@ -25,15 +24,16 @@ namespace ioxide.http2;
 /// <c>TcpConnectionDualPipe</c> for h2c or a <c>TlsConnectionDualPipe</c> for h2 over TLS, and the
 /// protocol code is identical either way.
 ///
-/// Given the connection or one of those two pipes, it follows the connection to whichever reactor that
-/// is on (<c>TcpOptions.Rebalance</c>). Over a pipe of another kind it is served on the host it is
-/// given, and given the connection's <c>RingHost</c> follows it the same way; given none, it stays on
-/// the reactor <c>RunAsync</c> is called on, or called off every reactor on the first one a read of it
-/// completes on, and its connection has to be pinned (<c>TcpConnection.Pinned</c>).
+/// Given the connection, or a pipe that says its host (<see cref="IRingHostedPipe"/>: ioxide's two pipes, and a
+/// wrapper that passes theirs through), it follows the connection to whichever reactor that is on
+/// (<c>TcpOptions.Rebalance</c>). Over any other pipe it is served on the host it is given, and given the
+/// connection's <c>RingHost</c> follows it the same way; given none, it stays on the reactor <c>RunAsync</c> is
+/// called on, or called off every reactor on the first one a read of it completes on, and its connection has to be
+/// pinned (<c>TcpConnection.Pinned</c>).
 /// </summary>
 /// <remarks>
 /// Called on the reactor that serves it: <c>RunAsync</c> may be called anywhere once the stack knows its
-/// host - given the connection, one of ioxide's two pipes, or a host - and the response writers and body
+/// host - given the connection, a pipe that says its host, or a host - and the response writers and body
 /// readers it hands its handlers from any thread.
 /// </remarks>
 public sealed partial class Http2Connection : IDisposable
@@ -137,10 +137,8 @@ public sealed partial class Http2Connection : IDisposable
     // What a stream consumes before it is credited: a quarter of its window, but at most the 65,535 a peer counts until it applies our SETTINGS, so any window it counts holds a step.
     private readonly int _creditStep;
 
-    // The TCP connection underneath, which can change reactors while a read waits (TcpOptions.Rebalance). Null over any
-    // other pipe, which is served on _host.
-    private readonly TcpConnection? _tcp;
-
+    // Where the stack is served. A pipe that says its host (IRingHostedPipe: ioxide's own, or one around them that passes
+    // it through) is served there, and that host follows its connection from reactor to reactor (TcpOptions.Rebalance).
     // Over a pipe of another kind: the host the caller gave, else the reactor RunAsync was called on, else the first
     // reactor a read completes on (LearnHost), or none, as over a test pipe.
     private IRingHost? _host;
@@ -150,28 +148,24 @@ public sealed partial class Http2Connection : IDisposable
     private static int _hostLearnedReported;
 
     /// <summary>
-    /// Where this connection is served: the TCP connection's host, which follows it from reactor to reactor, or over any
+    /// Where this connection is served: the pipe's host, which follows its connection from reactor to reactor, or over any
     /// other pipe the host it was given, else the reactor the serving began on. <c>await new ReactorSwitch(Host)</c> gets
     /// back there from wherever.
     /// </summary>
-    internal IRingHost? Host => _tcp is { } tcp ? tcp.RingHost : _host;
+    internal IRingHost? Host => _host;
 
-    internal bool OffReactor => _tcp is { } tcp ? !tcp.Reactor.OnReactorThread : _host is { OnReactorThread: false };
+    internal bool OffReactor => _host is { OnReactorThread: false };
 
     /// <summary>
-    /// Serve over an already-chosen transport. The pipe is the caller's to dispose. Over a pipe of another kind than
-    /// ioxide's two, the stack is served on the reactor <c>RunAsync</c> is called on: one called elsewhere is given its
-    /// host (<see cref="Http2Connection(IDuplexPipe, IRingHost, Http2Options)"/>).
+    /// Serve over an already-chosen transport. The pipe is the caller's to dispose. A pipe that says its host
+    /// (<see cref="IRingHostedPipe"/>), as ioxide's two do, is served there. Over a pipe of another kind the stack is served
+    /// on the reactor <c>RunAsync</c> is called on: one called elsewhere is given its host
+    /// (<see cref="Http2Connection(IDuplexPipe, IRingHost, Http2Options)"/>).
     /// </summary>
     public Http2Connection(IDuplexPipe pipe, Http2Options? options = null)
     {
         _pipe = pipe;
-        _tcp = pipe switch
-        {
-            TcpConnectionDualPipe tcp => tcp.Connection,
-            TlsConnectionDualPipe tls => tls.Connection,
-            _ => null,
-        };
+        _host = (pipe as IRingHostedPipe)?.RingHost;
         _options = options ?? new Http2Options();
         _decoder = new HpackDecoder();
         _initialStreamWindow = Math.Max(_options.InitialWindowSize, DefaultWindow);
@@ -179,9 +173,9 @@ public sealed partial class Http2Connection : IDisposable
     }
 
     /// <summary>
-    /// Serve over a pipe of another kind than ioxide's two, on <paramref name="host"/>, wherever <c>RunAsync</c> is called
-    /// and the pipe completes: called elsewhere, the stack goes there once its SETTINGS are out, before its first read, and
-    /// what a handler calls from another thread is marshalled there. Given the connection's
+    /// Serve over a pipe that doesn't say its host (<see cref="IRingHostedPipe"/>), on <paramref name="host"/>, wherever
+    /// <c>RunAsync</c> is called and the pipe completes: called elsewhere, the stack goes there once its SETTINGS are out,
+    /// before its first read, and what a handler calls from another thread is marshalled there. Given the connection's
     /// <see cref="TcpConnection.RingHost"/>, it follows the connection from reactor to reactor as over ioxide's pipes;
     /// given a <see cref="Reactor"/>, it stays there, and the connection has to be pinned (<c>TcpConnection.Pinned</c>).
     /// The pipe is the caller's to dispose.
@@ -191,8 +185,9 @@ public sealed partial class Http2Connection : IDisposable
     /// pool, as after an await another thread completed, it takes the first reactor a read of it completes on, and what it
     /// read and dispatched before then ran off that reactor, unmarshalled: when the request is already in, the first read
     /// is often made and completed on the pool. It says so on stderr, once a process. An application whose pipe runs over
-    /// a <see cref="TcpConnection"/> gives the connection's host here, or calls <c>RunAsync</c> on its reactor. Given one
-    /// of ioxide's own pipes, the stack follows that pipe's connection whatever host it is given.
+    /// a <see cref="TcpConnection"/> gives the connection's host here, or calls <c>RunAsync</c> on its reactor, or passes
+    /// <see cref="IRingHostedPipe"/> through from ioxide's pipe. Given a pipe that says its host, as ioxide's own pipes do,
+    /// the stack follows that pipe's connection whatever host it is given.
     ///
     /// After a client's GOAWAY the stack ends its writing by completing the pipe's output once its own GOAWAY is out,
     /// unless the client has gone first. Over ioxide's own pipes that is a FIN after what was sent, over TLS behind a
@@ -202,7 +197,7 @@ public sealed partial class Http2Connection : IDisposable
         : this(pipe, options)
     {
         ArgumentNullException.ThrowIfNull(host);
-        _host = host;
+        _host ??= host;   // a pipe that says its host is served there whatever host it is given
     }
 
     /// <summary>Convenience for cleartext h2c: wraps the connection in its own duplex pipe.</summary>
@@ -316,7 +311,7 @@ public sealed partial class Http2Connection : IDisposable
             while (!IsBroken)
             {
                 ReadResult read = await _pipe.Input.ReadAsync();
-                if (_tcp is null && _host is null)
+                if (_host is null)
                 {
                     LearnHost();   // over a pipe of another kind, begun off every reactor and given no host
                 }
@@ -410,9 +405,10 @@ public sealed partial class Http2Connection : IDisposable
         if (Interlocked.Exchange(ref _hostLearnedReported, 1) == 0)
         {
             Console.Error.WriteLine(
-                "[ioxide.http2] RunAsync was begun off the reactor over a pipe that isn't ioxide's, with no host: the "
+                "[ioxide.http2] RunAsync was begun off the reactor over a pipe that says no host, with none given: the "
                 + "stack took the reactor a read of it completed on, and what came before ran off it, unmarshalled. Give "
-                + "it the connection's host: new Http2Connection(pipe, conn.RingHost).");
+                + "it the connection's host, new Http2Connection(pipe, conn.RingHost), or have the pipe pass ioxide's "
+                + "pipe's host through (IRingHostedPipe).");
         }
     }
 
