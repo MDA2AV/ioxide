@@ -14,7 +14,10 @@ namespace Ioxide.Tests;
 /// before it. The read side stays open, and writing after it is refused. Over TCP, BoringSSL, kTLS send and kTLS both
 /// ways: a small answer, and 8 MiB to a client that starts reading late and reads slowly, so the send buffer is full when
 /// the close_notify goes out. And the pattern of an application that completes the input, then the output, then disposes
-/// the TLS pipe: one close_notify, then the FIN.
+/// the TLS pipe: one close_notify, then the FIN. A completion from another thread; one while a flush is out, whose end
+/// waits for it; one when the socket has no room for more, where the kTLS alert waits on the ring for room; and a faulted
+/// one, which ends with the FIN alone. Over TLS, the ends of the other layers: TcpConnection.Abort(), a bare FIN, also
+/// after a completion that waits for a flush, and a TLS pipe's cancel, a close_notify after what was flushed, then the FIN.
 /// </summary>
 internal static class PipeCompleteTests
 {
@@ -65,6 +68,41 @@ internal static class PipeCompleteTests
                 Run(m, size: 5, appPattern: true);
             }, m.Skip, timeoutMs: 30_000);
 
+            runner.Test($"pipe complete ({m.Name}): completing the writer from another thread sends what was written, unflushed, then {end}", () =>
+            {
+                FromAnotherThread(m);
+            }, m.Skip, timeoutMs: 30_000);
+
+            runner.Test($"pipe complete ({m.Name}): completing the writer while a flush of 8 MiB is out ends the writing after it: whole, then {end}", () =>
+            {
+                WhileFlushing(m, fromAnotherThread: false);
+            }, m.Skip, timeoutMs: 60_000);
+
+            runner.Test($"pipe complete ({m.Name}): completing the writer from another thread while a flush of 8 MiB is out: whole, then {end}", () =>
+            {
+                WhileFlushing(m, fromAnotherThread: true);
+            }, m.Skip, timeoutMs: 60_000);
+
+            runner.Test($"pipe complete ({m.Name}): completing the writer while the socket has no room for more: the answer whole, then {end}", () =>
+            {
+                NoRoom(m);
+            }, m.Skip, timeoutMs: 30_000);
+
+            runner.Test($"pipe complete ({m.Name}): a faulted completion sends what was flushed, drops what wasn't, and ends with the FIN alone{(m.Tls ? ", no close_notify" : "")}", () =>
+            {
+                Faulted(m, whileFlushing: false);
+            }, m.Skip, timeoutMs: 30_000);
+
+            // Over TCP and where BoringSSL encrypts: under kTLS transmit, the pipe's dispose right after the flush sends
+            // TlsSession.Dispose's close_notify for this completion.
+            if (!m.KernelTx)
+            {
+                runner.Test($"pipe complete ({m.Name}): a faulted completion while a flush of 8 MiB is out: the flush goes on whole, then the FIN alone{(m.Tls ? ", no close_notify" : "")}", () =>
+                {
+                    Faulted(m, whileFlushing: true);
+                }, m.Skip, timeoutMs: 60_000);
+            }
+
             if (m.Tls)
             {
                 runner.Test($"pipe complete ({m.Name}): the writer of a connection already aborted, completed, sends no close_notify", () =>
@@ -86,6 +124,16 @@ internal static class PipeCompleteTests
                 {
                     DirectAbort(m);
                 }, m.Skip, timeoutMs: 30_000);
+
+                runner.Test($"pipe complete ({m.Name}): completing the writer while a flush of 8 MiB is out, then TcpConnection.Abort(): the flush goes on whole, then a bare FIN", () =>
+                {
+                    EndedWhileFlushing(m, cancel: false);
+                }, m.Skip, timeoutMs: 60_000);
+
+                runner.Test($"pipe cancel ({m.Name}): completing the writer while a flush of 8 MiB is out, then the pipe's cancel: the flush goes on whole, then one close_notify, then the FIN", () =>
+                {
+                    EndedWhileFlushing(m, cancel: true);
+                }, m.Skip, timeoutMs: 60_000);
             }
         }
     }
@@ -370,6 +418,330 @@ internal static class PipeCompleteTests
         Assert.True(!client.CloseNotify && client.BareEof, "a close_notify came after TcpConnection.Abort()");
         Assert.True(client.LastError != RawTlsStream.SslErrorSsl, "the client met a record it couldn't decrypt");
         Assert.True(client.FinFollows(3_000), "the end was a reset, not a FIN");
+    }
+
+    // Complete from a thread-pool thread, which posts the end to the reactor: the 5 bytes written and not flushed go out,
+    // then the end. The handler returns at once; its release and the pipe's dispose are posted behind the end.
+    private static void FromAnotherThread(Mode mode)
+    {
+        Ending ending = Serve(mode, async (pipe, _, _) =>
+        {
+            pipe.Output.Write("hello"u8);
+            await Task.Run(() => pipe.Output.Complete());
+        }, large: false);
+        Assert.Equal(5, ending.Total);
+        AssertEnd(mode, ending, closeNotify: mode.Tls);
+    }
+
+    // 8 MiB flushed to a client that reads late, so the flush is out when the writer is completed, on the reactor or from
+    // another thread; then the flush is awaited and the pipe disposed. The end waits for the flush: the answer whole, then
+    // the close_notify, which BoringSSL can only stage once the slab is free, then the FIN.
+    private static void WhileFlushing(Mode mode, bool fromAnotherThread)
+    {
+        Ending ending = Serve(mode, async (pipe, _, _) =>
+        {
+            WriteAnswer(pipe.Output, Large);
+            ValueTask<FlushResult> flush = pipe.Output.FlushAsync();
+            if (fromAnotherThread)
+            {
+                await Task.Run(() => pipe.Output.Complete());
+            }
+            else
+            {
+                pipe.Output.Complete();
+            }
+            await flush;
+        }, large: true);
+        Assert.Equal(Large, ending.Total);
+        AssertEnd(mode, ending, closeNotify: mode.Tls);
+    }
+
+    // What the kTLS alert's send is on the ring for: a socket with no room. The answer is flushed into a socket that
+    // takes it at once, as its send buffer holds it, and keeps most of it unsent, as the client reads nothing yet and its
+    // receive buffer is small; then the socket's send buffer is cut below what it holds, and the writer completed. The
+    // kernel takes no TLS record then, and the alert waits for room on the ring, where a send that doesn't wait would
+    // fail and leave a bare FIN. BoringSSL's close_notify, a few bytes sent by the connection's flush, and TCP's FIN go
+    // behind what the socket holds. The client reads once the writer is completed.
+    private static void NoRoom(Mode mode)
+    {
+        var turn = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Ending ending = Serve(mode, async (pipe, connection, drained) =>
+        {
+            if (TcpSockets.SendBuffer(connection.ClientFd) < 2 * Unsent)
+            {
+                turn.TrySetResult(false);
+                return;
+            }
+            WriteAnswer(pipe.Output, Unsent);
+            await pipe.Output.FlushAsync();
+            TcpSockets.SetSendBuffer(connection.ClientFd, 4096);
+            pipe.Output.Complete();
+            turn.TrySetResult(true);
+            await drained;   // the connection stays the handler's until the client has read to the end
+        }, large: false, turn.Task, receiveBuffer: 64 * 1024);
+
+        if (!turn.Task.Result)
+        {
+            throw new SkipException($"a loopback socket's send buffer holds less than {2 * Unsent} bytes here");
+        }
+        Assert.Equal(Unsent, ending.Total);
+        AssertEnd(mode, ending, closeNotify: mode.Tls);
+    }
+
+    // A faulted completion: what was flushed goes, whole, a flush still out included; what was written and not flushed is
+    // dropped; then the FIN alone, no close_notify, which would pass the answer off as whole. The pipe is disposed right
+    // after, or once the flush is awaited.
+    private static void Faulted(Mode mode, bool whileFlushing)
+    {
+        Ending ending = Serve(mode, async (pipe, _, _) =>
+        {
+            if (whileFlushing)
+            {
+                WriteAnswer(pipe.Output, Large);
+                ValueTask<FlushResult> flush = pipe.Output.FlushAsync();
+                pipe.Output.Complete(new InvalidOperationException("the response failed"));
+                await flush;
+            }
+            else
+            {
+                pipe.Output.Write("answer"u8);
+                await pipe.Output.FlushAsync();
+                pipe.Output.Write("junk"u8);
+                pipe.Output.Complete(new InvalidOperationException("the response failed"));
+            }
+        }, large: whileFlushing);
+        Assert.Equal(whileFlushing ? Large : 6, ending.Total);
+        AssertEnd(mode, ending, closeNotify: false);
+    }
+
+    // The writer completed while a flush of 8 MiB is out, so its end waits for the flush; then, before the flush is
+    // done, TCP's end, TcpConnection.Abort(), which leaves the TLS layer's close_notify out, the completion's included,
+    // or the TLS pipe's cancel, which ends TLS first: one close_notify, the completion's, after the flush.
+    private static void EndedWhileFlushing(Mode mode, bool cancel)
+    {
+        Ending ending = Serve(mode, async (pipe, connection, _) =>
+        {
+            WriteAnswer(pipe.Output, Large);
+            ValueTask<FlushResult> flush = pipe.Output.FlushAsync();
+            pipe.Output.Complete();
+            if (cancel)
+            {
+                pipe.Input.CancelPendingRead();
+            }
+            else
+            {
+                connection.Abort();
+            }
+            await flush;
+        }, large: true);
+        Assert.Equal(Large, ending.Total);
+        AssertEnd(mode, ending, closeNotify: cancel);
+    }
+
+    // What fills a socket that the client doesn't read from, and that the socket's send buffer holds twice over.
+    private const int Unsent = 512 * 1024;
+
+    // What the client saw: the bytes, then how the connection ended. Fin: over TLS, the FIN right after the close_notify,
+    // with nothing in between, or a FIN rather than a reset after a bare end; over TCP, a FIN rather than a reset.
+    private readonly record struct Ending(long Total, bool CloseNotify, bool BareEof, int SslError, bool Fin);
+
+    // Over TLS a close_notify then the FIN, or the FIN alone, and no record the client can't decrypt; over TCP the FIN.
+    private static void AssertEnd(Mode mode, Ending ending, bool closeNotify)
+    {
+        if (mode.Tls)
+        {
+            Assert.True(ending.CloseNotify == closeNotify, closeNotify
+                ? $"{ending.Total} bytes, then the end without a close_notify (SSL error {ending.SslError})"
+                : $"{ending.Total} bytes, then a close_notify");
+            Assert.True(ending.SslError != RawTlsStream.SslErrorSsl, $"the client met a record it couldn't decrypt after {ending.Total} bytes");
+        }
+        Assert.True(ending.Fin, mode.Tls && closeNotify ? "no FIN right after the close_notify" : "the end was not a FIN");
+    }
+
+    // One connection. The handler opens the pipe, reads the client's "go" and plays its part, which is handed a task that
+    // completes once the client has read to the end; what it throws fails the case. The client sends "go", waits for its
+    // turn if it has one, or else lets a large answer fill the server's send buffer first, then reads to the end, slowly
+    // for a large answer.
+    private static Ending Serve(Mode mode, Func<IDuplexPipe, TcpConnection, Task, Task> part, bool large, Task? turn = null,
+        int receiveBuffer = 0)
+    {
+        Action<Reactor>? onStart = null;
+        if (mode.Tls)
+        {
+            (string certPath, string keyPath) = TestCert.Ensure();
+            var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = mode.KernelTx, KernelRx = mode.KernelRx };
+            onStart = r => TlsService.Start(r, options);
+        }
+
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var outcome = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        (int port, _, _) = TestServer.StartConfigured(async connection =>
+        {
+            TlsConnectionDualPipe? tlsPipe = null;
+            try
+            {
+                IDuplexPipe pipe;
+                if (mode.Tls)
+                {
+                    TlsSession session;
+                    try
+                    {
+                        session = await connection.Reactor.GetService<TlsService>()!.AcceptAsync(connection);
+                    }
+                    catch (IOException)
+                    {
+                        return;   // the harness's readiness probe, which leaves without a handshake
+                    }
+                    tlsPipe = new TlsConnectionDualPipe(connection, session);
+                    pipe = tlsPipe;
+                    if (session.KernelTx != mode.KernelTx || session.KernelRx != mode.KernelRx)
+                    {
+                        throw new InvalidOperationException($"the session is kTLS send {session.KernelTx}, receive {session.KernelRx}, not what the case is for");
+                    }
+                }
+                else
+                {
+                    pipe = new TcpConnectionDualPipe(connection);
+                }
+
+                ReadResult go = await pipe.Input.ReadAsync();
+                if (go.Buffer.IsEmpty)
+                {
+                    return;   // the readiness probe, over TCP
+                }
+                pipe.Input.AdvanceTo(go.Buffer.End);
+                await part(pipe, connection, drained.Task);
+                outcome.TrySetResult(null);
+            }
+            catch (Exception e)
+            {
+                outcome.TrySetResult(e);
+            }
+            finally
+            {
+                if (tlsPipe is not null)
+                {
+                    await tlsPipe.DisposeAsync();
+                }
+            }
+        }, Config, onStart);
+
+        Ending ending;
+        using (var client = new Client(mode, port, receiveBuffer))
+        {
+            client.Write("go"u8);
+            if (turn is not null)
+            {
+                Task.WaitAny([turn, outcome.Task], 10_000);
+                Assert.True(turn.IsCompleted || outcome.Task.IsCompleted, "the handler never gave the client its turn");
+            }
+            else if (large)
+            {
+                Thread.Sleep(300);   // the server's send buffer fills meanwhile, and its flush stays out
+            }
+            ending = outcome.Task is { IsCompleted: true, Result: not null } ? default : client.Drain(slow: large);
+            drained.TrySetResult();
+            Assert.True(outcome.Task.Wait(10_000), "the handler never got through its part");
+        }
+        Assert.True(outcome.Task.Result is null, $"the handler failed: {outcome.Task.Result}");
+        return ending;
+    }
+
+    private static void WriteAnswer(PipeWriter output, int size)
+    {
+        byte[] chunk = new byte[64 * 1024];
+        for (int sent = 0; sent < size; sent += chunk.Length)
+        {
+            output.Write(chunk.AsSpan(0, Math.Min(chunk.Length, size - sent)));
+        }
+    }
+
+    // The client of the cases above, over TCP or TLS.
+    private sealed class Client : IDisposable
+    {
+        private readonly Socket _socket;
+        private readonly RawTlsStream? _tls;
+
+        public Client(Mode mode, int port, int receiveBuffer)
+        {
+            if (mode.Tls)
+            {
+                _tls = RawTlsStream.Connect(port, receiveBuffer: receiveBuffer);
+                _socket = _tls.Socket;
+                return;
+            }
+            _socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            if (receiveBuffer > 0)
+            {
+                _socket.ReceiveBufferSize = receiveBuffer;
+            }
+            _socket.Connect(IPAddress.Loopback, port);
+        }
+
+        public void Write(ReadOnlySpan<byte> bytes)
+        {
+            if (_tls is not null)
+            {
+                _tls.Write(bytes);
+            }
+            else
+            {
+                _socket.Send(bytes);
+            }
+        }
+
+        // Reads to the end, a slow reader if asked.
+        public Ending Drain(bool slow)
+        {
+            _socket.ReceiveTimeout = 20_000;
+            byte[] buffer = new byte[16 * 1024];
+            long total = 0;
+            for (int reads = 1; ; reads++)
+            {
+                int n;
+                if (_tls is not null)
+                {
+                    n = _tls.Read(buffer);
+                }
+                else
+                {
+                    try
+                    {
+                        n = _socket.Receive(buffer);
+                    }
+                    catch (SocketException)
+                    {
+                        return new Ending(total, false, false, 0, Fin: false);   // a reset, or nothing for 20 s
+                    }
+                }
+                if (n == 0)
+                {
+                    break;
+                }
+                total += n;
+                if (slow && reads % 4 == 0)
+                {
+                    Thread.Sleep(1);
+                }
+            }
+            if (_tls is null)
+            {
+                return new Ending(total, false, false, 0, Fin: true);   // the read above returned 0: the FIN
+            }
+            return new Ending(total, _tls.CloseNotify, _tls.BareEof, _tls.LastError, _tls.FinFollows(3_000));
+        }
+
+        public void Dispose()
+        {
+            if (_tls is not null)
+            {
+                _tls.Dispose();
+            }
+            else
+            {
+                _socket.Dispose();
+            }
+        }
     }
 
     private sealed class ServerSide
