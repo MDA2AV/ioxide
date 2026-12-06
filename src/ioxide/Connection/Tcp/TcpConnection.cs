@@ -63,8 +63,9 @@ public sealed unsafe partial class TcpConnection
     private int _closeNotifyPending;
     private int _closeNotifyInFlight;
 
-    // A close_notify is on its way in this life, from a TLS writer's Complete: TlsSession.Dispose sends none.
-    private int _closeNotifyQueued;
+    // This life's close_notify is settled: on its way, from a TLS writer's Complete; sent, by TlsSession.Dispose; or ruled
+    // out, by a faulted Complete under kTLS. Nothing else sends one.
+    private int _closeNotifySettled;
 
     // A TLS pipe's cancel (QueueCloseNotifyForAbort): its close_notify goes out although the abort that follows closes the
     // connection, and over BoringSSL it is this record, sent on the ring as it is.
@@ -312,19 +313,22 @@ public sealed unsafe partial class TcpConnection
             }
         }
 
-        if (kernelCloseNotify)
+        if (kernelCloseNotify && Interlocked.Exchange(ref _closeNotifySettled, 1) == 0)   // not sent by a dispose that came first
         {
             Volatile.Write(ref _closeNotifyPending, 1);
-            Volatile.Write(ref _closeNotifyQueued, 1);
         }
         ShutdownWrite();
     }
 
-    /// <summary>A close_notify is on its way in this life (the TLS writers' Complete): TlsSession.Dispose sends none.</summary>
-    internal bool CloseNotifyQueued => Volatile.Read(ref _closeNotifyQueued) == 1;
+    /// <summary>
+    /// This life's close_notify is settled: on its way (the TLS writers' Complete), sent (TlsSession.Dispose), or ruled out
+    /// (a faulted Complete under kTLS). TlsSession.Dispose sends none then, nor does a TLS cancel.
+    /// </summary>
+    internal bool CloseNotifySettled => Volatile.Read(ref _closeNotifySettled) == 1;
 
-    // BoringSSL's close_notify is in the slab, behind the answer (TlsEncryptingPipeWriter.Complete).
-    internal void MarkCloseNotifyQueued() => Volatile.Write(ref _closeNotifyQueued, 1);
+    // BoringSSL's close_notify is in the slab, behind the answer (TlsEncryptingPipeWriter.Complete); TlsSession.Dispose sent
+    // one; or a faulted Complete under kTLS ruled one out.
+    internal void MarkCloseNotifySettled() => Volatile.Write(ref _closeNotifySettled, 1);
 
     /// <summary>
     /// A TLS pipe's cancel, just before its TCP abort (TlsSession.CancelEnd): the close_notify goes out after what was
@@ -335,9 +339,9 @@ public sealed unsafe partial class TcpConnection
     internal void QueueCloseNotifyForAbort(byte[]? boringSslRecord)
     {
         Volatile.Write(ref _closeNotifyThroughAbort, 1);
-        if (Interlocked.Exchange(ref _closeNotifyQueued, 1) == 1)
+        if (Interlocked.Exchange(ref _closeNotifySettled, 1) == 1)
         {
-            return;   // a completion's is on its way already, and goes out all the same
+            return;   // a completion's is on its way already, and goes out all the same; or one was sent, or ruled out
         }
         _closeNotifyRecord = boringSslRecord;
         Volatile.Write(ref _closeNotifyPending, 1);
@@ -351,11 +355,14 @@ public sealed unsafe partial class TcpConnection
             return;   // its completion makes the shutdown
         }
 
-        // A TCP-level end leaves the TLS layer's out: once the connection is closed, only a TLS cancel's close_notify goes.
+        // A TCP-level end leaves the TLS layer's out: after TcpConnection.Abort(), only a TLS cancel's close_notify goes. The
+        // connection's other ends (the sweep, a recv's end, a stop) suppress the write shutdown, which WriteShutdownDone
+        // tells; marked closed otherwise, as by a pipe's dispose that ends a parked read, it still writes.
         if (Interlocked.Exchange(ref _closeNotifyPending, 0) == 1 && !WriteShutdownDone
-            && (Volatile.Read(ref _closed) == 0 || Volatile.Read(ref _closeNotifyThroughAbort) == 1))
+            && (!Aborted || Volatile.Read(ref _closeNotifyThroughAbort) == 1))
         {
             Volatile.Write(ref _closeNotifyInFlight, 1);
+            Volatile.Write(ref _writeShutdownMs, _reactor.NowMs);   // the read clock runs from here: the send can wait for room
             try
             {
                 var sent = new CloseNotifySent(this, Generation, _closeNotifyRecord);
@@ -412,8 +419,15 @@ public sealed unsafe partial class TcpConnection
 
             Volatile.Write(ref conn._closeNotifyInFlight, 0);
             conn.ShutdownWriteNow();
+            conn._reactor.CloseNotifyOver(conn);   // a teardown that waited for it goes on
         }
     }
+
+    /// <summary>
+    /// A close_notify's send is on the ring (EndWriteSide), queued or in flight: a teardown keeps the descriptor until it is
+    /// over (Reactor.CloseFromRecv), so the number can't be another socket's when the kernel takes it.
+    /// </summary>
+    internal bool CloseNotifyInFlight => Volatile.Read(ref _closeNotifyInFlight) == 1;
 
     // A flush that nobody waits for (EndWrites).
     private sealed class NoFlushListener : IFlushListener
@@ -443,7 +457,7 @@ public sealed unsafe partial class TcpConnection
     {
         if (HandlerReleased || Aborted)
         {
-            sinceMs = Volatile.Read(ref _writeShutdownMs);   // 0 until it is made
+            sinceMs = Volatile.Read(ref _writeShutdownMs);   // 0 until the end starts: the close_notify's send, or the FIN
             return sinceMs != 0;
         }
 
@@ -479,7 +493,7 @@ public sealed unsafe partial class TcpConnection
         Volatile.Write(ref _writeShutdown, 0);
         Volatile.Write(ref _closeNotifyPending, 0);
         Volatile.Write(ref _closeNotifyInFlight, 0);
-        Volatile.Write(ref _closeNotifyQueued, 0);
+        Volatile.Write(ref _closeNotifySettled, 0);
         Volatile.Write(ref _closeNotifyThroughAbort, 0);
         _closeNotifyRecord = null;
         SweepClosed = false;

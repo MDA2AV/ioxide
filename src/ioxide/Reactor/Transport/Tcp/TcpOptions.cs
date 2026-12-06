@@ -183,9 +183,9 @@ public sealed record TcpOptions
     /// connection is pinned: each read is completed on the connection's reactor and goes on on the stack's, and a peer that
     /// sends faster than that reactor reads fills the connection's recv queue (<see cref="RecvQueueEntries"/>), which
     /// resets it with all its streams. Such a stack also ends with the reactor it began on. Given the connection or one of
-    /// ioxide's two pipes, the stacks follow their connection. After a client's GOAWAY such a stack ends its writing by
-    /// completing the pipe's output: a wrapper that passes Complete through to ioxide's writer gets the graceful close, a
-    /// FIN after what was sent, over TLS behind a close_notify.</item>
+    /// ioxide's two pipes, the stacks follow their connection. After a client's GOAWAY such a stack completes the pipe's
+    /// output once its own GOAWAY is out, unless the client has gone first; over ioxide's pipes that is a FIN after what
+    /// was sent, over TLS behind a close_notify, and a wrapper passes Complete through to ioxide's writer for it.</item>
     /// </list>
     /// A TLS handshake, and a connection served by Kestrel, stay where they are.
     ///

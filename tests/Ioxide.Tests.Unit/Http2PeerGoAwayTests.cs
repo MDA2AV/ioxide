@@ -392,6 +392,31 @@ internal static class Http2PeerGoAwayTests
             idle.Close(idleRun);
         });
 
+        runner.Test("h2 GOAWAY: two answers finished in one turn after the client's GOAWAY, the second queued behind the first's flush, both go out, then the GOAWAY, and only then is the output completed", () =>
+        {
+            var gates = new Dictionary<int, TaskCompletionSource<Http2Response>> { [1] = new(), [3] = new() };
+            using var client = new StrictClient();
+            Task run = client.Connection.RunAsync(request => new ValueTask<Http2Response>(gates[request.StreamId].Task));
+
+            client.Feed([.. Open(), .. Get(1), .. Get(3), .. Http2Wire.GoAwayFrame(0, Http2Wire.NoError)]);
+            List<Frame> frames = client.Drain();
+
+            // The first answer's flush is in flight, held, when the second is written: the second, and the GOAWAY of the
+            // close it decides, wait in the queue behind it. Completed now, the output would refuse them.
+            gates[1].SetResult(Http2Response.Text("one"));
+            gates[3].SetResult(Http2Response.Text("three"));
+            Assert.True(client.PendingFlushes == 1, $"{client.PendingFlushes} flushes in flight, not the first answer's alone");
+            Assert.True(!client.OutputCompleted, "the output was completed with an answer and the GOAWAY still queued behind a flush");
+
+            frames.AddRange(client.Drain());
+            Assert.Equal("one", Encoding.ASCII.GetString(Frame.Body(frames, 1)));
+            Assert.Equal("three", Encoding.ASCII.GetString(Frame.Body(frames, 3)));
+            Assert.True(frames[^1].Type == Http2Wire.GoAway, $"the GOAWAY did not come last: [{Http2Wire.Shape(frames, 3)}] then [{Errors(frames)}]");
+            Assert.Equal("GOAWAY 3 0x0", Errors(frames));
+            Assert.True(client.OutputCompleted, "the connection did not end its writing once both answers and its GOAWAY were out");
+            client.Close(run);
+        });
+
         runner.Test("h2 GOAWAY: a client that resets the last of its streams after its GOAWAY has the connection closed then, though the handler still runs", () =>
         {
             using var client = new StrictClient();

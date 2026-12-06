@@ -81,11 +81,16 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
 
     /// <summary>
     /// Encrypts and sends what was written. <paramref name="cancellationToken"/> is ignored: to end a wait, abort the
-    /// connection (<see cref="CancelPendingFlush"/> or <see cref="TcpConnection.Abort()"/>).
+    /// connection (<see cref="CancelPendingFlush"/> or <see cref="TcpConnection.Abort()"/>). After <see cref="Complete"/>
+    /// it sends nothing and returns completed, as the kTLS half does: a <see cref="Pipe"/>'s writer doesn't throw there
+    /// either.
     /// </summary>
     public override ValueTask<FlushResult> FlushAsync(CancellationToken cancellationToken = default)
     {
-        ThrowIfCompleted();
+        if (_completed)
+        {
+            return new ValueTask<FlushResult>(new FlushResult(isCanceled: false, isCompleted: true));
+        }
 
         // SSL_write must not overlap the reactor's SSL_read on this session (#249), so a flush from
         // another thread encrypts and sends on the reactor, the way a plaintext flush sends from it.
@@ -286,7 +291,7 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
 
         if (closeNotify)
         {
-            _conn.MarkCloseNotifyQueued();
+            _conn.MarkCloseNotifySettled();
         }
         _conn.EndWrites(sendStaged: exception is null, kernelCloseNotify: false);
     }

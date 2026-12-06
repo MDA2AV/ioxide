@@ -13,7 +13,8 @@ namespace Ioxide.Tests;
 /// There the pipe's writer is the connection's own (<see cref="TcpConnectionPipeWriter"/>), so a flush from another thread
 /// is armed where it is asked for, and one asked for while the connection is between two reactors is sent by the one it
 /// comes to (Reactor.Adopt), as TlsConnectionDualPipe's remarks say. The kernel keeps the TLS state, so the records have to
-/// come out whole and in order whichever ring sends them.
+/// come out whole and in order whichever ring sends them. And what only kTLS has: a close_notify sent on the ring, outside
+/// any flush, which a move waits for.
 /// </summary>
 internal static class TlsMoveKtlsTests
 {
@@ -34,6 +35,7 @@ internal static class TlsMoveKtlsTests
             {
                 RegisterInTransit(runner, mode, options, skip);
                 RegisterFromAStoppedReactor(runner, mode, options, skip);
+                RegisterCloseNotifyOut(runner, mode, options, skip);
             }
         }
     }
@@ -349,6 +351,83 @@ internal static class TlsMoveKtlsTests
             Assert.True(flushing.Wait(5_000), "the flush never completed");
             Assert.Equal("1 False", flushed.Task.Result);
             Assert.Equal("1again", Exchange(client, "again"));
+        }, skip);
+    }
+
+    private static void RegisterCloseNotifyOut(Runner runner, string mode, Func<TlsOptions> options, bool skip)
+    {
+        // The writer's completion sends the close_notify, the kernel's alert, into a socket with no room for it, so the
+        // alert's send stays out on the ring until the client reads, and its completion makes the FIN there. A move begun
+        // meanwhile, of a connection whose handler waits in a read, waits for it. (BoringSSL's close_notify is a flush of
+        // the connection's, which a move waits for anyway, and a send that small goes into the socket's last segment
+        // whatever its send buffer.)
+        runner.Test($"tls move ({mode}): a connection whose close_notify waits on the ring for room in the socket moves once it is out, and its handler reads on there", () =>
+        {
+            const int Unsent = 512 * 1024;
+            var services = new TlsService[2];
+            var completed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var read = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var fleet = new MoveFleet(2, async conn =>
+            {
+                TlsSession session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
+                await using var pipe = new TlsConnectionDualPipe(conn, session);
+                ReadResult go = await pipe.Input.ReadAsync();
+                pipe.Input.AdvanceTo(go.Buffer.End);
+                if (TcpSockets.SendBuffer(conn.ClientFd) < 2 * Unsent)
+                {
+                    completed.TrySetResult(false);
+                    return;
+                }
+
+                // Into the socket at once, which keeps most of it unsent, as the client reads nothing yet; then the
+                // socket's send buffer is cut below what it holds, so nothing more has room.
+                byte[] chunk = new byte[64 * 1024];
+                for (int sent = 0; sent < Unsent; sent += chunk.Length)
+                {
+                    pipe.Output.Write(chunk);
+                }
+                await pipe.Output.FlushAsync();
+                TcpSockets.SetSendBuffer(conn.ClientFd, 4096);
+                pipe.Output.Complete();
+                completed.TrySetResult(true);
+
+                ReadResult bye = await pipe.Input.ReadAsync();
+                read.TrySetResult($"{Reactor.Current!.ShardIndex}{Encoding.ASCII.GetString(bye.Buffer.ToArray())}");
+                pipe.Input.AdvanceTo(bye.Buffer.End);
+            }, null, (i, reactor) => services[i] = TlsService.Start(reactor, options()));
+
+            using RawTlsStream client = RawTlsStream.Connect(fleet.Port, receiveBuffer: 64 * 1024);
+            TcpConnection conn = fleet.TakeAccepted();
+            client.Write("go"u8);
+            Assert.True(completed.Task.Wait(5_000), "the handler never completed its writer");
+            if (!completed.Task.Result)
+            {
+                throw new SkipException($"a loopback socket's send buffer holds less than {2 * Unsent} bytes here");
+            }
+            Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn) && Moves.HoldsNothingOf(conn), 5_000), "the handler never got to wait in a read");
+
+            Reactor home = conn.Reactor;
+            Reactor other = fleet.Reactors[1 - home.ShardIndex];
+            Assert.True(Moves.Begin(conn, other, patient: true), "the move was refused");
+            Thread.Sleep(200);
+            Assert.True(ReferenceEquals(conn.Reactor, home) && Moves.StateOf(conn) == Moves.Waiting,
+                $"the connection moved with its close_notify still out: {Moves.Describe(conn)}");
+
+            // The client reads: the answer, the close_notify, the FIN. Then the move goes on.
+            byte[] buffer = new byte[16 * 1024];
+            long total = 0;
+            for (int n; (n = client.Read(buffer)) > 0;)
+            {
+                total += n;
+            }
+            Assert.Equal(Unsent, total);
+            Assert.True(client.CloseNotify, $"the end without a close_notify (SSL error {client.LastError})");
+            Assert.True(client.FinFollows(3_000), "no FIN right after the close_notify");
+            Assert.True(SpinWait.SpinUntil(() => Moves.IsOn(conn, other), 5_000), $"the connection never moved: {Moves.Describe(conn)}");
+
+            client.Write("bye"u8);
+            Assert.True(read.Task.Wait(5_000), "what the client sent after the end never reached the handler");
+            Assert.Equal($"{other.ShardIndex}bye", read.Task.Result);
         }, skip);
     }
 
