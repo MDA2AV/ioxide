@@ -194,9 +194,9 @@ public sealed partial class Http2Connection : IDisposable
     /// a <see cref="TcpConnection"/> gives the connection's host here, or calls <c>RunAsync</c> on its reactor. Given one
     /// of ioxide's own pipes, the stack follows that pipe's connection whatever host it is given.
     ///
-    /// After a client's GOAWAY the stack ends its writing by completing the pipe's output, over any pipe: a pipe wrapped
-    /// around one of ioxide's that passes Complete through to ioxide's writer gets the graceful close, a FIN after what
-    /// was sent, over TLS behind a close_notify.
+    /// After a client's GOAWAY the stack ends its writing by completing the pipe's output once its own GOAWAY is out,
+    /// unless the client has gone first. Over ioxide's own pipes that is a FIN after what was sent, over TLS behind a
+    /// close_notify; a wrapper passes Complete through to ioxide's writer for it.
     /// </remarks>
     public Http2Connection(IDuplexPipe pipe, IRingHost host, Http2Options? options = null)
         : this(pipe, options)

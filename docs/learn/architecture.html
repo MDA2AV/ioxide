@@ -212,8 +212,9 @@
     a stack stays on the reactor it began on, so that connection is pinned: after a move every read
     would be completed on the connection's reactor and go on on the stack's, and a peer sending faster than
     that reactor reads fills the connection's recv queue, which resets it. After a client's GOAWAY such a
-    stack ends its writing by completing the pipe's output: a wrapper that passes Complete through to
-    ioxide's writer gets the graceful close, a FIN after what was sent, over TLS behind a close_notify.</p>
+    stack completes the pipe's output once its own GOAWAY is out, unless the client has gone first; over
+    ioxide's pipes that is a FIN after what was sent, over TLS behind a close_notify, and a wrapper passes
+    Complete through to ioxide's writer for it.</p>
 
     <h2>Wiring and services</h2>
     <p>Three seams connect an application: <code>TcpHandle</code> (the per-connection loop, given the
