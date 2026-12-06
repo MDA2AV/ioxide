@@ -82,7 +82,7 @@ public sealed unsafe partial class Reactor : IRingHost
     ///
     /// The returned task is the handler's hold on the connection. When it ends, returned or thrown, the reactor lets go
     /// of the connection for it: a FIN to a peer still connected, and the connection recycled once the peer closes. So
-    /// it must not end while anything still uses the connection, its pipes or its streams: await that first. What the
+    /// it must not end while anything still uses the connection or its pipes: await that first. What the
     /// handler posted to the connection's reactor before it ended runs before the release. A thrown exception is logged.
     /// A handler that called the now obsolete <see cref="TcpConnection.DecRef"/> early holds its connection, and its FIN,
     /// until it returns.
