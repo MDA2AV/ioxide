@@ -161,11 +161,16 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
         }
     };
 
-    // A connection already closed or aborted gets nothing from here: the transport's own ending is the end.
+    // A connection already closed or aborted gets nothing from here: the transport's own ending is the end. A faulted end
+    // under kTLS rules the close_notify out, so the session's dispose doesn't send one behind a flush still out.
     private void End(Exception? exception)
     {
         if (IsValid() && !_conn.IsClosed)
         {
+            if (_tls is not null && exception is not null)
+            {
+                _conn.MarkCloseNotifySettled();
+            }
             _conn.EndWrites(sendStaged: exception is null, kernelCloseNotify: _tls is not null && exception is null);
         }
     }

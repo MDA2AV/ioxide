@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
@@ -48,7 +49,7 @@ internal static class PipeCompleteTests
             Mode m = mode;
             string end = m.Tls ? "a close_notify, then the FIN" : "the FIN";
 
-            runner.Test($"pipe complete ({m.Name}): completing the writer sends what was written, unflushed, then {end}; the read side stays open, and writing after it is refused", () =>
+            runner.Test($"pipe complete ({m.Name}): completing the writer sends what was written, unflushed, then {end}; the read side stays open, writing after it is refused, and a flush after it returns completed", () =>
             {
                 Run(m, size: 5, appPattern: false);
             }, m.Skip, timeoutMs: 30_000);
@@ -93,15 +94,20 @@ internal static class PipeCompleteTests
                 Faulted(m, whileFlushing: false);
             }, m.Skip, timeoutMs: 30_000);
 
-            // Over TCP and where BoringSSL encrypts: under kTLS transmit, the pipe's dispose right after the flush sends
-            // TlsSession.Dispose's close_notify for this completion.
-            if (!m.KernelTx)
+            runner.Test($"pipe complete ({m.Name}): a faulted completion while a flush of 8 MiB is out, then the pipe disposed once the flush is done: the flush goes on whole, then the FIN alone{(m.Tls ? ", no close_notify" : "")}", () =>
             {
-                runner.Test($"pipe complete ({m.Name}): a faulted completion while a flush of 8 MiB is out: the flush goes on whole, then the FIN alone{(m.Tls ? ", no close_notify" : "")}", () =>
-                {
-                    Faulted(m, whileFlushing: true);
-                }, m.Skip, timeoutMs: 60_000);
-            }
+                Faulted(m, whileFlushing: true);
+            }, m.Skip, timeoutMs: 60_000);
+
+            runner.Test($"pipe cancel ({m.Name}): the pipe's cancel after the client closed, with a flush of 8 MiB the kernel holds, lets go of that flush at once", () =>
+            {
+                CancelClosed(m);
+            }, m.Skip, timeoutMs: 30_000);
+
+            runner.Test($"pipe cancel ({m.Name}): TcpConnection.Abort() with SendTimeoutMs 0 and a flush of 8 MiB to a client that reads nothing yet releases the handler at once; the connection stays, and the client gets it whole, then {(m.Tls ? "a bare FIN" : "the FIN")}", () =>
+            {
+                ReleasedByAbort(m);
+            }, m.Skip, timeoutMs: 60_000);
 
             if (m.Tls)
             {
@@ -134,6 +140,41 @@ internal static class PipeCompleteTests
                 {
                     EndedWhileFlushing(m, cancel: true);
                 }, m.Skip, timeoutMs: 60_000);
+
+                runner.Test($"pipe cancel ({m.Name}): TcpConnection.Abort(), then the pipe disposed at once on the reactor's thread, ahead of the abort: what was flushed, then a close_notify, then the FIN", () =>
+                {
+                    AbortThenDispose(m);
+                }, m.Skip, timeoutMs: 30_000);
+
+                runner.Test($"pipe complete ({m.Name}): a read parked, completing the writer while a flush of 8 MiB is out, then the pipe disposed: whole, then a close_notify, then the FIN", () =>
+                {
+                    ParkedRead(m, unflushedOnly: false);
+                }, m.Skip, timeoutMs: 60_000);
+
+                runner.Test($"pipe complete ({m.Name}): a read parked, 64 KiB written and not flushed, completing the writer, then the pipe disposed at once: the 64 KiB, then a close_notify, then the FIN", () =>
+                {
+                    ParkedRead(m, unflushedOnly: true);
+                }, m.Skip, timeoutMs: 30_000);
+
+                runner.Test($"pipe complete ({m.Name}): completing the writer from another thread, overtaken by the pipe's dispose on the reactor's thread: one close_notify, then the FIN", () =>
+                {
+                    OvertakenByDispose(m);
+                }, m.Skip, timeoutMs: 30_000);
+            }
+
+            // Where the close_notify is an alert sent on the ring, outside any flush: BoringSSL's is a few bytes the connection's
+            // own flush sends, which a socket takes into its last segment whatever its send buffer.
+            if (m.KernelTx)
+            {
+                runner.Test($"pipe complete ({m.Name}): completing the writer with the socket out of room and a client that reads nothing, then returning: the close_notify's wait for room is on the read clock, and the connection goes once ReadTimeoutMs is up", () =>
+                {
+                    ClockedEnd(m);
+                }, m.Skip, timeoutMs: 30_000);
+
+                runner.Test($"pipe complete ({m.Name}): a connection whose close_notify waits on the ring for room keeps its descriptor though the client closes first, until the alert is out: the answer whole, then the close_notify, then the FIN", () =>
+                {
+                    DescriptorHeld(m);
+                }, m.Skip, timeoutMs: 30_000);
             }
         }
     }
@@ -227,6 +268,8 @@ internal static class PipeCompleteTests
             if (!appPattern)
             {
                 Assert.True(server.Refused.Task.Wait(5_000) && server.Refused.Task.Result, "writing after Complete was not refused");
+                Assert.True(server.FlushAfter.Task.Wait(5_000), "the flush after Complete never returned");
+                Assert.Equal("completed", server.FlushAfter.Task.Result);
                 Assert.True(server.Bye.Task.Wait(5_000) && server.Bye.Task.Result, "what the client sent after the end never reached the handler");
             }
         }
@@ -482,7 +525,7 @@ internal static class PipeCompleteTests
 
         if (!turn.Task.Result)
         {
-            throw new SkipException($"a loopback socket's send buffer holds less than {2 * Unsent} bytes here");
+            throw new SkipException(NoRoomHere);
         }
         Assert.Equal(Unsent, ending.Total);
         AssertEnd(mode, ending, closeNotify: mode.Tls);
@@ -538,8 +581,188 @@ internal static class PipeCompleteTests
         AssertEnd(mode, ending, closeNotify: cancel);
     }
 
+    // The close_notify's send has a clock too. The answer fills a socket the client reads nothing from, as in NoRoom, the
+    // writer is completed, and the handler returns. The alert then waits on the ring for room; ReadTimeoutMs, 1 s here,
+    // runs from its send, as it runs from a FIN, so the connection goes.
+    private static void ClockedEnd(Mode mode)
+    {
+        var returned = new TaskCompletionSource<Reactor?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Serve(mode, async (pipe, connection, _) =>
+        {
+            if (TcpSockets.SendBuffer(connection.ClientFd) < 2 * Unsent)
+            {
+                returned.TrySetResult(null);
+                return;
+            }
+            WriteAnswer(pipe.Output, Unsent);
+            await pipe.Output.FlushAsync();
+            TcpSockets.SetSendBuffer(connection.ClientFd, 4096);
+            pipe.Output.Complete();
+            returned.TrySetResult(connection.Reactor);
+        }, large: false, receiveBuffer: 64 * 1024, config: Config with { Tcp = Config.Tcp! with { ReadTimeoutMs = 1_000, SendTimeoutMs = 0 } },
+        clientSide: _ =>
+        {
+            Assert.True(returned.Task.Wait(10_000), "the handler never completed its writer");
+            if (returned.Task.Result is { } reactor)
+            {
+                Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(reactor) == 0, 5_000),
+                    "the connection was still held 5 s after its handler returned, its close_notify waiting for room");
+            }
+            return default;
+        });
+        if (returned.Task.Result is null)
+        {
+            throw new SkipException(NoRoomHere);
+        }
+    }
+
+    // The client sends "go", then its FIN, and reads nothing. The handler's flush of 8 MiB waits on it; the client's FIN
+    // marks the connection closed with that send still in the kernel; then the writer's cancel. On a closed connection TLS
+    // has no end left to send, and the cancel's TCP abort lets go of the flush at once.
+    private static void CancelClosed(Mode mode)
+    {
+        Serve(mode, async (pipe, connection, _) =>
+        {
+            WriteAnswer(pipe.Output, Large);
+            Task<FlushResult> flush = pipe.Output.FlushAsync().AsTask();
+            var clock = Stopwatch.StartNew();
+            while (!connection.IsClosed && clock.ElapsedMilliseconds < 5_000)
+            {
+                await Task.Delay(5);
+            }
+            Assert.True(connection.IsClosed && !flush.IsCompleted, $"the setup: closed {connection.IsClosed}, the flush over {flush.IsCompleted}");
+            clock.Restart();
+            pipe.Output.CancelPendingFlush();
+            Assert.True(await Task.WhenAny(flush, Task.Delay(5_000)) == flush, $"the flush still waited {clock.ElapsedMilliseconds} ms after the cancel");
+        }, large: false, clientSide: client =>
+        {
+            Thread.Sleep(300);   // past the server's handshake and handoff, which a FIN right after the Finished can cut short
+            client.HalfClose();
+            return default;
+        });
+    }
+
+    // TcpConnection.Abort() with SendTimeoutMs 0, a flush of 8 MiB out to a client that reads nothing yet: the abort lets
+    // go of the flush at once, so the handler goes on and returns, and the send goes on in the kernel. The connection stays
+    // until the client reads, which gets it all, then the FIN alone.
+    private static void ReleasedByAbort(Mode mode)
+    {
+        var released = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Ending ending = Serve(mode, async (pipe, connection, _) =>
+        {
+            WriteAnswer(pipe.Output, Large);
+            ValueTask<FlushResult> flush = pipe.Output.FlushAsync();
+            var clock = Stopwatch.StartNew();
+            connection.Abort();
+            await flush;
+            released.TrySetResult(clock.ElapsedMilliseconds);
+        }, large: true, released.Task, config: Config with { Tcp = Config.Tcp! with { SendTimeoutMs = 0 } });
+        Assert.True(released.Task.Result < 1_000, $"the flush let the handler go {released.Task.Result} ms after the abort");
+        Assert.Equal(Large, ending.Total);
+        AssertEnd(mode, ending, closeNotify: false);
+    }
+
+    // TcpConnection.Abort() is posted, and the reactor makes it on its next pass. The pipe disposed at once, on the
+    // reactor's thread (Serve), comes first: its writer's completion sends the close_notify, and the client gets what was
+    // flushed, the close_notify, then the FIN, which the abort leaves as it is.
+    private static void AbortThenDispose(Mode mode)
+    {
+        Ending ending = Serve(mode, async (pipe, connection, _) =>
+        {
+            pipe.Output.Write("hello"u8);
+            await pipe.Output.FlushAsync();
+            connection.Abort();
+        }, large: false);
+        Assert.Equal(5, ending.Total);
+        AssertEnd(mode, ending, closeNotify: true);
+    }
+
+    // A read parked on the pipe, as a handler's read loop leaves one; the writer completed, with a flush of 8 MiB out or
+    // with 64 KiB not flushed, so its end waits for a flush; then the pipe disposed, which marks the connection closed to
+    // end that read. That is no TCP abort: the close_notify the completion queued still goes, then the FIN.
+    private static void ParkedRead(Mode mode, bool unflushedOnly)
+    {
+        Ending ending = Serve(mode, async (pipe, _, _) =>
+        {
+            Task<ReadResult> parked = pipe.Input.ReadAsync().AsTask();   // the pipe's dispose ends it
+            if (unflushedOnly)
+            {
+                WriteAnswer(pipe.Output, 64 * 1024);
+                pipe.Output.Complete();
+            }
+            else
+            {
+                WriteAnswer(pipe.Output, Large);
+                ValueTask<FlushResult> flush = pipe.Output.FlushAsync();
+                pipe.Output.Complete();
+                await flush;
+            }
+            Assert.True(!parked.IsCompleted, "the read was over before the pipe's dispose");
+        }, large: !unflushedOnly);
+        Assert.Equal(unflushedOnly ? 64 * 1024 : Large, ending.Total);
+        AssertEnd(mode, ending, closeNotify: true);
+    }
+
+    // Complete from another thread posts the end to the reactor. A pipe disposed on the reactor's thread before that runs,
+    // as by a handler disposing while another thread completes, finds the writer completed and nothing staged, and the
+    // session's dispose sends the close_notify; the end posted then sends none. One close_notify, then the FIN.
+    private static void OvertakenByDispose(Mode mode)
+    {
+        Ending ending = Serve(mode, async (pipe, _, _) =>
+        {
+            pipe.Output.Write("hello"u8);
+            await pipe.Output.FlushAsync();
+            Task.Run(() => pipe.Output.Complete()).Wait();   // posted behind this pass, whose dispose (Serve) comes first
+        }, large: false);
+        Assert.Equal(5, ending.Total);
+        AssertEnd(mode, ending, closeNotify: true);
+    }
+
+    // The alert's send on the ring keeps the connection's descriptor. The answer fills a socket the client reads nothing
+    // from, as in NoRoom, the writer is completed, and the handler returns; then the client's FIN ends the recv, whose
+    // teardown would recycle the connection and close its descriptor. It waits for the alert: the connection is in the
+    // same life 300 ms on, and goes once the client has read it all, the alert out.
+    private static void DescriptorHeld(Mode mode)
+    {
+        var returned = new TaskCompletionSource<TlsConnectionDualPipe?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Ending ending = Serve(mode, async (pipe, connection, _) =>
+        {
+            if (TcpSockets.SendBuffer(connection.ClientFd) < 2 * Unsent)
+            {
+                returned.TrySetResult(null);
+                return;
+            }
+            WriteAnswer(pipe.Output, Unsent);
+            await pipe.Output.FlushAsync();
+            TcpSockets.SetSendBuffer(connection.ClientFd, 4096);
+            pipe.Output.Complete();
+            returned.TrySetResult((TlsConnectionDualPipe)pipe);
+        }, large: false, receiveBuffer: 64 * 1024, clientSide: client =>
+        {
+            Assert.True(returned.Task.Wait(10_000), "the handler never completed its writer");
+            if (returned.Task.Result is not { } pipe)
+            {
+                return default;
+            }
+            client.HalfClose();
+            Thread.Sleep(300);
+            Assert.True(pipe.IsValid(), "the connection was recycled, its descriptor closed, with its close_notify still on the ring");
+            Ending ending = client.Drain(slow: false);
+            Assert.True(SpinWait.SpinUntil(() => !pipe.IsValid(), 5_000), "the connection was never let go once its close_notify was out");
+            return ending;
+        });
+        if (returned.Task.Result is null)
+        {
+            throw new SkipException(NoRoomHere);
+        }
+        Assert.Equal(Unsent, ending.Total);
+        AssertEnd(mode, ending, closeNotify: true);
+    }
+
     // What fills a socket that the client doesn't read from, and that the socket's send buffer holds twice over.
     private const int Unsent = 512 * 1024;
+
+    private static readonly string NoRoomHere = $"a loopback socket's send buffer holds less than {2 * Unsent} bytes here";
 
     // What the client saw: the bytes, then how the connection ended. Fin: over TLS, the FIN right after the close_notify,
     // with nothing in between, or a FIN rather than a reset after a bare end; over TCP, a FIN rather than a reset.
@@ -559,11 +782,11 @@ internal static class PipeCompleteTests
     }
 
     // One connection. The handler opens the pipe, reads the client's "go" and plays its part, which is handed a task that
-    // completes once the client has read to the end; what it throws fails the case. The client sends "go", waits for its
-    // turn if it has one, or else lets a large answer fill the server's send buffer first, then reads to the end, slowly
-    // for a large answer.
+    // completes once the client is done; what it throws fails the case. The client sends "go", then plays its own part if
+    // it has one; otherwise it waits for its turn if it has one, or else lets a large answer fill the server's send buffer
+    // first, and reads to the end, slowly for a large answer.
     private static Ending Serve(Mode mode, Func<IDuplexPipe, TcpConnection, Task, Task> part, bool large, Task? turn = null,
-        int receiveBuffer = 0)
+        int receiveBuffer = 0, ServerConfig? config = null, Func<Client, Ending>? clientSide = null)
     {
         Action<Reactor>? onStart = null;
         if (mode.Tls)
@@ -624,12 +847,20 @@ internal static class PipeCompleteTests
                     await tlsPipe.DisposeAsync();
                 }
             }
-        }, Config, onStart);
+        }, config ?? Config, onStart);
 
         Ending ending;
         using (var client = new Client(mode, port, receiveBuffer))
         {
             client.Write("go"u8);
+            if (clientSide is not null)
+            {
+                ending = clientSide(client);
+                drained.TrySetResult();
+                Assert.True(outcome.Task.Wait(10_000), "the handler never got through its part");
+                Assert.True(outcome.Task.Result is null, $"the handler failed: {outcome.Task.Result}");
+                return ending;
+            }
             if (turn is not null)
             {
                 Task.WaitAny([turn, outcome.Task], 10_000);
@@ -691,6 +922,9 @@ internal static class PipeCompleteTests
         }
 
         // Reads to the end, a slow reader if asked.
+        // The client's FIN: it sends no more, and reads on.
+        public void HalfClose() => _socket.Shutdown(SocketShutdown.Send);
+
         public Ending Drain(bool slow)
         {
             _socket.ReceiveTimeout = 20_000;
@@ -749,6 +983,7 @@ internal static class PipeCompleteTests
         public readonly TaskCompletionSource<(bool Tx, bool Rx)> Session = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<bool> Refused = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<bool> Bye = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource<string> FlushAfter = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     // Reads the client's "go", writes the answer, the last 64 KiB of a large one unflushed, then ends the writing.
@@ -831,6 +1066,18 @@ internal static class PipeCompleteTests
                 catch (InvalidOperationException)
                 {
                     server.Refused.TrySetResult(true);
+                }
+
+                // A flush after it sends nothing and doesn't throw, under BoringSSL as under kTLS: a Pipe's writer doesn't
+                // throw there either. Completed, where a Pipe's reports its reader.
+                try
+                {
+                    FlushResult after = await pipe.Output.FlushAsync();
+                    server.FlushAfter.TrySetResult(after.IsCompleted ? "completed" : "not completed");
+                }
+                catch (Exception e)
+                {
+                    server.FlushAfter.TrySetResult($"threw {e.GetType().Name}: {e.Message}");
                 }
 
                 var received = new StringBuilder();
