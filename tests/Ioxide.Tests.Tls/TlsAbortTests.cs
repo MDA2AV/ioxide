@@ -38,6 +38,9 @@ internal static class TlsAbortTests
                 () => CleanClose(kernelTx), skip: kernelTx && !ktls);
         }
 
+        runner.Test("tls close (BoringSSL): a connection closed without an abort, a write flushed after it, then the pipe disposed: nothing is encrypted after the close, and the close_notify decrypts",
+            ClosedThenWritten);
+
         runner.Test("tls abort: a TLS pipe kept past its connection's life aborts nothing: its cancels leave the object's next life serving", () =>
         {
             (string certPath, string keyPath) = TestCert.Ensure();
@@ -77,7 +80,7 @@ internal static class TlsAbortTests
     private static void AbortMidFlush(bool kernelTx)
     {
         var disposed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        TlsConnectionDualPipe pipe = Serve(kernelTx, async (pipe, connection) =>
+        TlsConnectionDualPipe pipe = Serve(kernelTx, out Task<bool> kernelTxRan, async (pipe, connection) =>
         {
             pipe.Output.Write(new byte[Body]);
             await pipe.Output.FlushAsync();   // let go by the abort, the send still out
@@ -91,27 +94,57 @@ internal static class TlsAbortTests
                 await Task.Delay(1);
                 await new ReactorSwitch(connection.RingHost);
             }
-            disposed.TrySetResult($"released with the send out {outAtRelease}, send over at dispose {!Moves.FlushOutstandingOf(connection)}");
+            disposed.TrySetResult($"released with the send out {outAtRelease}, send over at dispose {!Moves.FlushOutstandingOf(connection)}, "
+                + $"FIN still to come at dispose {!Moves.WriteShutdownDoneOf(connection)}");
         }, out Client client);
 
         using (client)
         {
             (long got, string end, bool closeNotify) = client.ReadToEnd(atBytes: 1024 * 1024, then: () =>
             {
-                Assert.True(Moves.FlushOutstandingOf(pipe.Connection), "the flush was over before the abort, so this proves nothing");
+                if (!Moves.FlushOutstandingOf(pipe.Connection))
+                {
+                    throw new SkipException("the socket took the whole body before the client read 1 MiB, so no flush was out at the abort");
+                }
                 pipe.Connection.Abort();
             });
 
+            Assert.True(kernelTxRan.Wait(5_000) && kernelTxRan.Result == kernelTx, $"the session ran {(kernelTxRan.Result ? "kTLS TX" : "BoringSSL")}, not what the test asked for");
             Assert.True(disposed.Task.Wait(5_000), "the handler never disposed its pipe");
-            Assert.Equal($"{Body} bytes, then the end, no close_notify [released with the send out True, send over at dispose True]",
+            Assert.Equal($"{Body} bytes, then the end, no close_notify [released with the send out True, send over at dispose True, FIN still to come at dispose True]",
                 $"{got} bytes, then {end}, {(closeNotify ? "a close_notify" : "no close_notify")} [{disposed.Task.Result}]");
+        }
+    }
+
+    // A connection closed for its handler without an abort (MarkClosed, as a reader's dispose with a read parked does): what
+    // is written and flushed after the close is dropped before it is encrypted, so the session's sequence is whole, and the
+    // close_notify the dispose still sends decrypts. (The re-review of #735.)
+    private static void ClosedThenWritten()
+    {
+        var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Serve(kernelTx: false, out Task<bool> _, async (pipe, connection) =>
+        {
+            pipe.Output.Write(new byte[64 * 1024]);
+            await pipe.Output.FlushAsync();
+            connection.MarkClosed();
+            pipe.Output.Write(new byte[1024]);
+            FlushResult late = await pipe.Output.FlushAsync();
+            report.TrySetResult($"late flush completed {late.IsCompleted}");
+        }, out Client client);
+
+        using (client)
+        {
+            (long got, string end, bool closeNotify) = client.ReadToEnd();
+            Assert.True(report.Task.Wait(5_000), "the handler never got past its late flush");
+            Assert.Equal("65536 bytes, then the end, a close_notify [late flush completed True]",
+                $"{got} bytes, then {end}, {(closeNotify ? "a close_notify" : "no close_notify")} [{report.Task.Result}]");
         }
     }
 
     // 64 KiB flushed and read, then the pipe disposed, with nothing aborted: the client gets its close_notify.
     private static void CleanClose(bool kernelTx)
     {
-        Serve(kernelTx, async (pipe, _) =>
+        Serve(kernelTx, out Task<bool> _, async (pipe, _) =>
         {
             pipe.Output.Write(new byte[64 * 1024]);
             await pipe.Output.FlushAsync();
@@ -126,11 +159,13 @@ internal static class TlsAbortTests
 
     // A TLS server whose handler, once the client has said "go", runs answer and then disposes its pipe. Returns the pipe of
     // the client's connection, and the client.
-    private static TlsConnectionDualPipe Serve(bool kernelTx, Func<TlsConnectionDualPipe, TcpConnection, Task> answer, out Client client)
+    private static TlsConnectionDualPipe Serve(bool kernelTx, out Task<bool> kernelTxRan, Func<TlsConnectionDualPipe, TcpConnection, Task> answer, out Client client)
     {
         (string certPath, string keyPath) = TestCert.Ensure();
         var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = kernelTx };
         var serving = new TaskCompletionSource<TlsConnectionDualPipe>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ran = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        kernelTxRan = ran.Task;
         var config = new ServerConfig
         {
             RecvBufferSize = 4096,
@@ -145,6 +180,7 @@ internal static class TlsAbortTests
             try
             {
                 session = await connection.Reactor.GetService<TlsService>()!.AcceptAsync(connection);
+                ran.TrySetResult(session.KernelTx);
                 pipe = new TlsConnectionDualPipe(connection, session);
                 ReadResult asked = await pipe.Input.ReadAsync();
                 pipe.Input.AdvanceTo(asked.Buffer.End);
@@ -228,7 +264,7 @@ internal static class TlsAbortTests
                     Thread.Sleep(2);
                 }
             }
-            catch (Exception e)
+            catch (Exception e) when (e is not SkipException)
             {
                 end = $"{e.GetType().Name}: {e.Message} ({e.InnerException?.Message})";
             }
