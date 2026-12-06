@@ -33,11 +33,15 @@ internal static class MoveWrappedHttp2Tests
 
     public static void Register(Runner runner)
     {
-        foreach ((string over, bool wrapped, bool hosted) in new[]
+        // The last two are given a host of the wrong reactor's on purpose: a pipe that says its host is served there,
+        // whatever host it is given.
+        foreach ((string over, bool wrapped, bool hosted, bool givenAnother) in new[]
         {
-            ("over ours", false, true),
-            ("over a pipe around ours", true, false),
-            ("over a pipe around ours that passes its host through", true, true),
+            ("over ours", false, true, false),
+            ("over a pipe around ours", true, false, false),
+            ("over a pipe around ours that passes its host through", true, true, false),
+            ("over ours, given another reactor as its host", false, true, true),
+            ("over a pipe around ours that passes its host through, given another reactor as its host", true, true, true),
         })
         {
             runner.Test($"move h2 (http2, {over}): many requests while it is moved all the time are each answered{(hosted ? ", each on the connection's reactor" : "")}", () =>
@@ -55,11 +59,13 @@ internal static class MoveWrappedHttp2Tests
                     return path;
                 }
                 int elsewhere = 0;   // requests dispatched on a reactor other than the connection's
+                Reactor? another = null;   // the fleet's first reactor, once there is a fleet
                 using var fleet = new MoveFleet(4, async conn =>
                 {
                     var ours = new TcpConnectionDualPipe(conn);
                     IDuplexPipe pipe = !wrapped ? ours : hosted ? new HostedAround(ours) : new Around(ours);
-                    await new Http2Connection(pipe).RunAsync(async r =>
+                    Http2Connection h2 = givenAnother ? new Http2Connection(pipe, another!) : new Http2Connection(pipe);
+                    await h2.RunAsync(async r =>
                     {
                         if (Reactor.Current != conn.Reactor)
                         {
@@ -68,6 +74,7 @@ internal static class MoveWrappedHttp2Tests
                         return Http2Response.Text(await Answer(Encoding.ASCII.GetString(r.Path.Span)));
                     });
                 });
+                another = fleet.A;
                 using HttpClient client = new(new SocketsHttpHandler())
                 {
                     DefaultRequestVersion = HttpVersion.Version20,
