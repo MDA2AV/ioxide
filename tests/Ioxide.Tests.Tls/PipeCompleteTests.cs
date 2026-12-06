@@ -166,6 +166,11 @@ internal static class PipeCompleteTests
                     OvertakenParkedUnflushed(m);
                 }, m.Skip, timeoutMs: 30_000);
 
+                runner.Test($"pipe complete ({m.Name}): a read parked, 4 bytes not flushed, the writer completed with a fault from another thread and overtaken by the pipe's dispose: what was flushed, then the FIN alone, no close_notify", () =>
+                {
+                    OvertakenFaulted(m);
+                }, m.Skip, timeoutMs: 30_000);
+
                 runner.Test($"pipe complete ({m.Name}): 2 MiB not flushed, completed, the handler returned: a client reading 16 KiB every 25 ms with ReadTimeoutMs 1 s gets it all, then a close_notify", () =>
                 {
                     TailOnReadClock(m);
@@ -205,6 +210,23 @@ internal static class PipeCompleteTests
             $"a close_notify after {ending.Total} of the 5 bytes written: a truncated answer certified whole");
         Assert.Equal(5, ending.Total);
         AssertEnd(mode, ending, closeNotify: true);
+    }
+
+    // As OvertakenParkedUnflushed, the completion faulted: the dispose runs the posted end with its fault, so the bytes not
+    // flushed are dropped and no close_notify dresses the answer up as whole.
+    private static void OvertakenFaulted(Mode mode)
+    {
+        Ending ending = Serve(mode, async (pipe, _, _) =>
+        {
+            Task<ReadResult> parked = pipe.Input.ReadAsync().AsTask();   // the pipe's dispose ends it
+            pipe.Output.Write("answer"u8);
+            await pipe.Output.FlushAsync();
+            pipe.Output.Write("junk"u8);   // not flushed: the faulted completion drops it
+            Task.Run(() => pipe.Output.Complete(new InvalidOperationException("the response failed"))).Wait();   // overtaken, as above
+            Assert.True(!parked.IsCompleted, "the read was over before the pipe's dispose");
+        }, large: false);
+        Assert.Equal(6, ending.Total);
+        AssertEnd(mode, ending, closeNotify: false);
     }
 
     // What the writer still held at Complete goes with the close_notify, a send of its own: its progress restarts the read

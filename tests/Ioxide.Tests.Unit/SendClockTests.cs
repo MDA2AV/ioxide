@@ -39,7 +39,6 @@ internal static unsafe class SendClockTests
             InProgressOf(conn) = 1;
             Assert.Throws<InvalidOperationException>(() => _ = conn.FlushAsync(), "already in progress");
             Assert.Throws<InvalidOperationException>(() => _ = conn.TryFlushOrPark(new Listener()), "already in progress");
-            Assert.True(conn.FlushIfIdleAsync().IsCompleted, "a teardown flush waited behind another");
             Assert.Equal(123L, conn.FlushArmedMs);
             conn.Dispose();
         });

@@ -116,23 +116,13 @@ public sealed class TlsConnectionDualPipe : IRingHostedPipe, IAsyncDisposable
             // The reactor has stopped, so nothing races the disposal: it goes on here.
         }
 
-        // Write side first, while the connection still sends: Complete() ends the writing, sending any
-        // advanced-but-unflushed plaintext, then the close_notify and the FIN, unless the writer was
-        // completed already. The read side's disposal marks the connection closed when a read was left
-        // parked on a quiet peer (nothing else would release it), and after that a flush is a no-op - so
-        // this order is load-bearing.
-        //
-        // FlushIfIdleAsync rather than FlushAsync, because this flush is the connection's, not the
-        // application's. A handler that left a flush in flight - wrote, stopped waiting on a peer
-        // that was not draining, and tore down - met the one-flush-at-a-time guard here and had
-        // the InvalidOperationException come out of its teardown as a faulted connection handler
-        // (#234). There is nothing to carry out in that state anyway: the in-flight send owns the
-        // whole slab, and the write guards have refused everything since it armed. It also sends what a
-        // completion posted from another thread, which this dispose overtook, left staged.
+        // Write side first: Complete() ends the writing, sending any advanced-but-unflushed plaintext, then the
+        // close_notify and the FIN; if a Complete from another thread posted that end and this got here first, it runs it
+        // now. The read side's disposal ends the connection for its handler when a read was left parked on a quiet peer
+        // (nothing else would release it), and after that what is written is dropped - so this order is load-bearing.
         try
         {
             _writer.Complete();
-            await _conn.FlushIfIdleAsync();
         }
         finally
         {
