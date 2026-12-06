@@ -58,31 +58,16 @@ public sealed unsafe partial class TcpConnection
     private long _writeShutdownMs;
     private int _writeShutdown;   // 0, 1 made (or suppressed), 2 deferred behind a flush - the tick makes it
 
-    // Under kTLS transmit, a close_notify goes out ahead of the FIN (EndWrites): pending until the flush is idle, then in
-    // flight on the ring until its completion makes the write shutdown.
-    private int _closeNotifyPending;
+    // The TLS session's close_notify (QueueCloseNotify), to go out ahead of the FIN once the flush is idle; then in flight on
+    // the ring until its completion makes the write shutdown.
+    private CloseNotifySent? _closeNotify;
     private int _closeNotifyInFlight;
-
-    // This life's close_notify is settled: on its way, from a TLS writer's Complete; sent, by TlsSession.Dispose; or ruled
-    // out, by a faulted Complete under kTLS. Nothing else sends one.
-    private int _closeNotifySettled;
-
-    // A TLS pipe's cancel (QueueCloseNotifyForAbort): its close_notify goes out although the abort that follows closes the
-    // connection, and over BoringSSL it is this record, sent on the ring as it is.
-    private int _closeNotifyThroughAbort;
-    private byte[]? _closeNotifyRecord;
 
     /// <summary>
     /// Set once the sweep has shut this connection down, so the next tick skips it instead of
     /// re-issuing shutdown() every 250 ms until the teardown completions land.
     /// </summary>
     internal bool SweepClosed;
-
-    /// <summary>
-    /// <see cref="Abort()"/> took it, on the reactor thread: closed for its handler, finishing as a let-go connection does.
-    /// What its peer sends from then on is dropped, and its read clock runs from the FIN.
-    /// </summary>
-    internal bool Aborted;
 
     /// <summary>
     /// Whether this connection sends with SEND_ZC (zero-copy). Bound at accept from
@@ -142,13 +127,19 @@ public sealed unsafe partial class TcpConnection
         _manager = new UnmanagedMemoryManager(WriteBuffer, writeSlabSize);
     }
 
-    // Wake awaiters with closed=1. Reactor-thread or teardown paths only.
+    /// <summary>
+    /// The end of the connection for its handler, the same for every ending: a read waiting on it ends with the connection
+    /// closed, and so does a flush, at once, whether the kernel has its bytes or not; later reads and flushes end at once,
+    /// and what is written from then on is dropped. What the peer sends from then on is dropped too. The socket is
+    /// finished by whoever ended it: a FIN after what the kernel has (<see cref="Abort()"/>, the handler's return), or a
+    /// teardown (the peer's close, a timeout, the stop). Reactor thread only.
+    /// </summary>
     public void MarkClosed()
     {
         Volatile.Write(ref _closed, 1);
 
         DeliverRead();   // after the store: the read it wakes, or the next one, sees closed = true
-        ReleaseParkedFlush();
+        ReleaseFlush();
     }
 
     /// <summary>
@@ -204,10 +195,12 @@ public sealed unsafe partial class TcpConnection
     /// </summary>
     internal void ReleaseHandlerRef()
     {
-        // Before the decrement, while our ref keeps this life and its fd from being recycled.
+        // Before the decrement, while our ref keeps this life and its fd from being recycled. The FIN is decided before the
+        // end wakes what the handler left parked.
         if (Volatile.Read(ref _refs) == 2)
         {
             ShutdownWrite();
+            MarkClosed();
         }
 
         ReleaseRef();
@@ -215,9 +208,8 @@ public sealed unsafe partial class TcpConnection
 
     internal void ReleaseReactorRef() => ReleaseRef();
 
-    // The reactor tore the connection down, so the handler's release shuts nothing down. Called before
-    // MarkClosed: the handler it wakes may end inline and be released there, while the reactor's ref is
-    // still held.
+    // The reactor tore the connection down, so the handler's release shuts nothing down, nor is a close_notify sent. Called
+    // before MarkClosed: the handler it wakes may end inline and be released there, while the reactor's ref is still held.
     internal void SuppressWriteShutdown() => Volatile.Write(ref _writeShutdown, 1);
 
     private void ReleaseRef()
@@ -243,6 +235,9 @@ public sealed unsafe partial class TcpConnection
     }
 
     internal bool WriteShutdownDone => Volatile.Read(ref _writeShutdown) == 1;   // or suppressed
+
+    // The FIN is made, deferred behind a flush, or suppressed by a teardown: nothing more may go ahead of it.
+    internal bool WriteSideEnded => Volatile.Read(ref _writeShutdown) != 0;
 
     /// <summary>
     /// Half-close, <c>shutdown(SHUT_WR)</c>: the peer gets a FIN once what has been flushed is out, and
@@ -282,66 +277,42 @@ public sealed unsafe partial class TcpConnection
     }
 
     /// <summary>
-    /// The end of the writing, a pipe writer's Complete: what is staged goes out, or is dropped for a faulted end, and the
-    /// FIN follows it, behind any flush still in flight (<see cref="ShutdownWrite"/>). With
-    /// <paramref name="kernelCloseNotify"/>, for a connection under kTLS transmit, a close_notify goes ahead of the FIN:
-    /// once the flush is idle the alert is sent on the ring, a SENDMSG whose cmsg gives its record type, never blocking
-    /// the reactor, and the FIN follows its completion. Reactor thread only.
+    /// What a pipe writer's Complete does with what is staged: sends it, behind any flush still in flight, or drops it, for
+    /// a faulted end. Then the writer ends the writing: <see cref="ShutdownWrite"/>, or over TLS the session's end, which
+    /// puts a close_notify ahead of the FIN. Reactor thread only.
     /// </summary>
-    internal void EndWrites(bool sendStaged, bool kernelCloseNotify)
+    internal void SendOrDropStaged(bool send)
     {
-        if (!FlushOutstanding)
+        if (FlushOutstanding)
         {
-            if (!sendStaged)
-            {
-                DropStaged();
-            }
-            else
-            {
-                try
-                {
-                    TryFlushOrPark(NoFlushListener.Instance);
-                }
-                catch (InvalidOperationException)
-                {
-                    // A flush asked for on another thread got in first: it carries what is staged.
-                }
-            }
+            return;   // nothing can have been staged since that flush armed: writes are refused while it is out
         }
 
-        if (kernelCloseNotify && Interlocked.Exchange(ref _closeNotifySettled, 1) == 0)   // not sent by a dispose that came first
+        if (!send)
         {
-            Volatile.Write(ref _closeNotifyPending, 1);
+            DropStaged();
+            return;
         }
-        ShutdownWrite();
+
+        try
+        {
+            TryFlushOrPark(NoFlushListener.Instance);
+        }
+        catch (InvalidOperationException)
+        {
+            // A flush asked for on another thread got in first: it carries what is staged.
+        }
     }
 
     /// <summary>
-    /// This life's close_notify is settled: on its way (the TLS writers' Complete), sent (TlsSession.Dispose), or ruled out
-    /// (a faulted Complete under kTLS). TlsSession.Dispose sends none then, nor does a TLS cancel.
+    /// The TLS session's close_notify (TlsSession.EndWrites), while the write side is open: it goes out ahead of the FIN,
+    /// after what the kernel has. Under kTLS transmit the alert (<paramref name="record"/> null), over BoringSSL the records
+    /// it made. <see cref="Abort()"/> drops one still queued. Reactor thread only.
     /// </summary>
-    internal bool CloseNotifySettled => Volatile.Read(ref _closeNotifySettled) == 1;
+    internal void QueueCloseNotify(byte[]? record) => _closeNotify = new CloseNotifySent(this, Generation, record);
 
-    // BoringSSL's close_notify is in the slab, behind the answer (TlsEncryptingPipeWriter.Complete); TlsSession.Dispose sent
-    // one; or a faulted Complete under kTLS ruled one out.
-    internal void MarkCloseNotifySettled() => Volatile.Write(ref _closeNotifySettled, 1);
-
-    /// <summary>
-    /// A TLS pipe's cancel, just before its TCP abort (TlsSession.CancelEnd): the close_notify goes out after what was
-    /// flushed, the send the abort lets go on included, although the abort closes the connection, and the FIN follows it.
-    /// Under kTLS transmit it is the alert; over BoringSSL, <paramref name="boringSslRecord"/>, pinned, which the session
-    /// made. Reactor thread only.
-    /// </summary>
-    internal void QueueCloseNotifyForAbort(byte[]? boringSslRecord)
-    {
-        Volatile.Write(ref _closeNotifyThroughAbort, 1);
-        if (Interlocked.Exchange(ref _closeNotifySettled, 1) == 1)
-        {
-            return;   // a completion's is on its way already, and goes out all the same; or one was sent, or ruled out
-        }
-        _closeNotifyRecord = boringSslRecord;
-        Volatile.Write(ref _closeNotifyPending, 1);
-    }
+    // Abort() ends TCP alone, with a bare FIN: a close_notify not yet on the ring stays unsent. Reactor thread.
+    internal void DropCloseNotify() => _closeNotify = null;
 
     // The write side ends: a close_notify waiting for its turn goes out first, and the FIN follows its completion.
     private void EndWriteSide()
@@ -351,18 +322,14 @@ public sealed unsafe partial class TcpConnection
             return;   // its completion makes the shutdown
         }
 
-        // A TCP-level end leaves the TLS layer's out: after TcpConnection.Abort(), only a TLS cancel's close_notify goes. The
-        // connection's other ends (the sweep, a recv's end, a stop) suppress the write shutdown, which WriteShutdownDone
-        // tells; marked closed otherwise, as by a pipe's dispose that ends a parked read, it still writes.
-        if (Interlocked.Exchange(ref _closeNotifyPending, 0) == 1 && !WriteShutdownDone
-            && (!Aborted || Volatile.Read(ref _closeNotifyThroughAbort) == 1))
+        if (_closeNotify is { } closeNotify && !WriteShutdownDone)   // a teardown since suppressed both
         {
+            _closeNotify = null;
             Volatile.Write(ref _closeNotifyInFlight, 1);
             Volatile.Write(ref _writeShutdownMs, _reactor.NowMs);   // the read clock runs from here: the send can wait for room
             try
             {
-                var sent = new CloseNotifySent(this, Generation, _closeNotifyRecord);
-                sent.Submit();
+                closeNotify.Submit();
                 return;
             }
             catch (ObjectDisposedException)
@@ -425,7 +392,7 @@ public sealed unsafe partial class TcpConnection
     /// </summary>
     internal bool CloseNotifyInFlight => Volatile.Read(ref _closeNotifyInFlight) == 1;
 
-    // A flush that nobody waits for (EndWrites).
+    // A flush that nobody waits for (SendOrDropStaged).
     private sealed class NoFlushListener : IFlushListener
     {
         public static readonly NoFlushListener Instance = new();
@@ -451,7 +418,7 @@ public sealed unsafe partial class TcpConnection
     // sweep skips it during a flush.
     internal bool WaitingOnPeer(out long sinceMs)
     {
-        if (HandlerReleased || Aborted)
+        if (IsClosed)
         {
             sinceMs = Volatile.Read(ref _writeShutdownMs);   // 0 until the end starts: the close_notify's send, or the FIN
             return sinceMs != 0;
@@ -487,14 +454,10 @@ public sealed unsafe partial class TcpConnection
         Volatile.Write(ref _readTimeoutDisabled, 0);
         Volatile.Write(ref _writeShutdownMs, 0);
         Volatile.Write(ref _writeShutdown, 0);
-        Volatile.Write(ref _closeNotifyPending, 0);
+        _closeNotify = null;
         Volatile.Write(ref _closeNotifyInFlight, 0);
-        Volatile.Write(ref _closeNotifySettled, 0);
-        Volatile.Write(ref _closeNotifyThroughAbort, 0);
-        _closeNotifyRecord = null;
         SweepClosed = false;
-        Aborted = false;
-        _discard = null;   // the scratch an aborted send's writes went to: not kept for the next life
+        _discard = null;   // the scratch the writes after the end went to: not kept for the next life
         CloseAfterSend = false;
 
         WriteHead = 0;

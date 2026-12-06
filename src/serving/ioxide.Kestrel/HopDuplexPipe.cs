@@ -294,17 +294,24 @@ internal sealed class HopDuplexPipe : IDuplexPipe, IAsyncDisposable
         }
         else
         {
-            // TLS: unwind the recv side FIRST so the recv pump stops touching the session, then dispose it
-            // - that sends close_notify (a raw teardown send in either backend, which must precede the FIN
-            // while the write side is still open) and frees the SSL - then FIN.
+            // TLS: unwind the recv side FIRST so the recv pump stops touching the session; then, on the reactor, end the
+            // writing as TLS asks - a close_notify, then the FIN - and free the session.
             _reactor.ScheduleOnReactor(static c => ((TcpConnection)c!).MarkClosed(), _conn);
             _inbound.Writer.CancelPendingFlush();
             try
             {
                 await _recvPump.ConfigureAwait(false);
             } catch { }
+            try
+            {
+                await new ReactorSwitch(_reactor);
+                _tls.ShutdownWrite();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The reactor has stopped, and closed the socket: nothing more goes out.
+            }
             _tls.Dispose();
-            _reactor.ScheduleOnReactor(static c => ((TcpConnection)c!).ShutdownWrite(), _conn);
         }
     }
 }

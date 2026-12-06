@@ -107,7 +107,8 @@ internal static class TcpSweepTests
                     StallSends(conn);
                     conn.Write(body);
                     ValueTask flush = conn.FlushAsync();
-                    letGo.TrySetResult(() => !flush.IsCompleted);   // and ends, on the reactor thread, with the flush still the kernel's
+                    _ = flush;   // let go by the handler's end, its send still the kernel's
+                    letGo.TrySetResult(() => Moves.FlushOutstandingOf(conn));   // and ends, on the reactor thread
                 });
 
                 using TcpClient client = Connect(port);

@@ -40,7 +40,10 @@ internal static class MoveEndTests
     private static void RegisterBatch(Runner runner)
     {
         // Its recv's cancel and its send's failure come back in one batch. A recv armed at the first would only be submitted
-        // after the second has closed the descriptor, whose number may be another socket's by then.
+        // after the second has closed the descriptor, whose number may be another socket's by then. The connection is shut as
+        // the sweep shuts it, but left to end for its handler with the send's failure, in that batch: the sweep's own
+        // MarkClosed would let the handler go before it, and the release, with the socket opened behind it, would come too
+        // early to take the number.
         runner.Test("move end: a connection that ends as its recv is cancelled leaves no recv for whatever takes its descriptor's number", () =>
         {
             const int Rounds = 8, Big = 8 * 1024 * 1024;
@@ -84,7 +87,8 @@ internal static class MoveEndTests
                     Moves.OnItsReactor(conn, reactor =>
                     {
                         Assert.True(Moves.StartMove(reactor, conn, fleet.B), "the move was refused");
-                        TcpSweepClose(reactor, conn);   // as a send timeout does
+                        SweepClosedOf(conn) = true;   // as a send timeout does, short of its MarkClosed
+                        Native.shutdown(conn.ClientFd, Native.SHUT_RDWR);
                     });
                     Assert.True(opened.Task.Wait(5_000), "the connection never ended");
                     (int was, int fd, int peer) = opened.Task.Result;
@@ -134,8 +138,8 @@ internal static class MoveEndTests
     [DllImport("libc")]
     private static extern unsafe long recv(int fd, void* buffer, nuint length, int flags);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TcpSweepClose")]
-    private static extern void TcpSweepClose(Reactor reactor, TcpConnection conn);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "SweepClosed")]
+    private static extern ref bool SweepClosedOf(TcpConnection conn);
 
     // Incremental mode: a connection's ring is registered in its new reactor's io_uring, which can be refused.
     private static void RegisterNoRoom(Runner runner)

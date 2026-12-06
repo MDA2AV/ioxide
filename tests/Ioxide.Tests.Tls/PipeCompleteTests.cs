@@ -99,7 +99,7 @@ internal static class PipeCompleteTests
                 Faulted(m, whileFlushing: true);
             }, m.Skip, timeoutMs: 60_000);
 
-            runner.Test($"pipe cancel ({m.Name}): the pipe's cancel after the client closed, with a flush of 8 MiB the kernel holds, lets go of that flush at once", () =>
+            runner.Test($"pipe cancel ({m.Name}): the client's close, with a flush of 8 MiB the kernel holds, lets go of that flush at once, and the pipe's cancel after it ends nothing more", () =>
             {
                 CancelClosed(m);
             }, m.Skip, timeoutMs: 30_000);
@@ -617,8 +617,8 @@ internal static class PipeCompleteTests
     }
 
     // The client sends "go", then its FIN, and reads nothing. The handler's flush of 8 MiB waits on it; the client's FIN
-    // marks the connection closed with that send still in the kernel; then the writer's cancel. On a closed connection TLS
-    // has no end left to send, and the cancel's TCP abort lets go of the flush at once.
+    // ends the connection for the handler with that send still in the kernel, which lets go of the flush at once. The
+    // writer's cancel after it has nothing left to end.
     private static void CancelClosed(Mode mode)
     {
         Serve(mode, async (pipe, connection, _) =>
@@ -630,10 +630,10 @@ internal static class PipeCompleteTests
             {
                 await Task.Delay(5);
             }
-            Assert.True(connection.IsClosed && !flush.IsCompleted, $"the setup: closed {connection.IsClosed}, the flush over {flush.IsCompleted}");
+            Assert.True(connection.IsClosed, "the client's FIN never ended the connection");
             clock.Restart();
+            Assert.True(await Task.WhenAny(flush, Task.Delay(1_000)) == flush, $"the flush still waited {clock.ElapsedMilliseconds} ms after the client's close");
             pipe.Output.CancelPendingFlush();
-            Assert.True(await Task.WhenAny(flush, Task.Delay(5_000)) == flush, $"the flush still waited {clock.ElapsedMilliseconds} ms after the cancel");
         }, large: false, clientSide: client =>
         {
             Thread.Sleep(300);   // past the server's handshake and handoff, which a FIN right after the Finished can cut short
