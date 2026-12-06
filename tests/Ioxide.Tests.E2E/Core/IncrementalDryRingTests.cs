@@ -8,9 +8,10 @@ using ioxide.utils;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// A connection whose own ring is dry once its handler has gone, whichever came first. Nothing will read what fills
-/// the ring, so no buffer comes back, and with its recv parked on -ENOBUFS there is no completion for the sweep's
-/// shutdown to end, and no recv to see the peer's FIN.
+/// A connection whose own ring is dry when its handler lets go: filled by its client while the handler read none of it,
+/// or held by the handler itself. Nothing will read what is in the ring, so no buffer comes back unless the reactor
+/// gives it back, and with its recv parked on -ENOBUFS there is no completion for the sweep's shutdown to end, and no
+/// recv to see the peer's FIN. What arrives after the let-go is dropped.
 /// </summary>
 internal static class IncrementalDryRingTests
 {
@@ -22,13 +23,13 @@ internal static class IncrementalDryRingTests
     {
         bool unsupported = !TestServer.KernelAtLeast(6, 12);
 
-        runner.Test("incremental: a connection whose ring ran dry after its handler let go is closed by the read timeout", () =>
+        runner.Test("incremental: a connection whose client filled its ring before the handler let go, unread, is closed by the read timeout", () =>
         {
             Assert.True(ClosedAfterItsClientLeft(sent: 64 * 1024, slots: 2, bufferBytes: 1024),
                 "its descriptor is still open, many read timeouts after the client left");
         }, skip: unsupported);
 
-        runner.Test("incremental: a connection whose ring ran dry after its handler let go is closed when its client leaves, with no read timeout", () =>
+        runner.Test("incremental: a connection whose client filled its ring before the handler let go, unread, is closed when its client leaves, with no read timeout", () =>
         {
             Assert.True(ClosedAfterItsClientLeft(sent: 64 * 1024, slots: 2, bufferBytes: 1024, readTimeoutMs: 0),
                 "its descriptor is still open, long after the client left");
@@ -65,15 +66,18 @@ internal static class IncrementalDryRingTests
         }, skip: unsupported);
     }
 
+    // The handler reads nothing more until its client has sent, then lets go: what the ring took is still queued.
     private static bool ClosedAfterItsClientLeft(int sent, int slots, int bufferBytes, int readTimeoutMs = 300)
     {
         var descriptor = new TaskCompletionSource<(int Fd, string? Link)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var letGo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         int port = TestServer.StartConfigured(async conn =>
         {
             if (await IsThisTestsConnection(conn))
             {
                 descriptor.TrySetResult((conn.ClientFd, LinkOf(conn.ClientFd)));
+                await letGo.Task;
             }
         }, new ServerConfig
         {
@@ -84,11 +88,14 @@ internal static class IncrementalDryRingTests
         using (Socket client = Connect(port))
         {
             client.Send("hi"u8);
-            Assert.Equal(0, client.Receive(new byte[16]));   // the FIN of the handler's release
+            Assert.True(descriptor.Task.Wait(SweepGraceMs), "the handler never saw the connection");
             client.Send(new byte[sent]);
+            Thread.Sleep(100);   // in the ring, and what it can't take in the socket, before the let-go
+
+            letGo.TrySetResult();
+            Assert.Equal(0, client.Receive(new byte[16]));   // the FIN of the handler's release
         }
 
-        Assert.True(descriptor.Task.Wait(SweepGraceMs), "the handler never saw the connection");
         (int fd, string? link) = descriptor.Task.Result;
         Assert.True(link is not null, "the descriptor was gone before the test looked");
 

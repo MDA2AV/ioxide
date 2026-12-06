@@ -81,8 +81,9 @@ public sealed record TcpOptions
     public int RecvQueueEntries { get; init; } = 64;
 
     /// <summary>
-    /// Close a connection whose read has waited this long for the peer. 0 disables. To end one sooner, call
-    /// <see cref="TcpConnection.Abort()"/>, which ends it as this does.
+    /// Close a connection whose read has waited this long for the peer. 0 disables. To end one for its handler sooner,
+    /// call <see cref="TcpConnection.Abort()"/>: its socket is finished gracefully, and this bounds that too, once the FIN
+    /// is out. The FIN waits for the sends still out, which <see cref="SendTimeoutMs"/> bounds.
     ///
     /// What it defends: a peer that connects and goes quiet holds an fd, a pooled
     /// <see cref="TcpConnection"/> with its native write slab, and a recv queue - and in
@@ -98,14 +99,15 @@ public sealed record TcpOptions
     /// holds it - <see cref="SendTimeoutMs"/> governs that. A protocol that keeps a read parked
     /// while its handlers work, like HTTP/2's frame loop, is bounded as before: a response slower
     /// than this, to a peer that sends nothing meanwhile, is cut. It also bounds how long a peer
-    /// has to close after its handler returns.
+    /// has to close after its handler returns or <see cref="TcpConnection.Abort()"/>, counted from the
+    /// FIN: a peer still reading the end of the answer then, and sending meanwhile, is reset.
     /// </remarks>
     public int ReadTimeoutMs { get; init; } = 60_000;
 
     /// <summary>
     /// Close a connection whose flush has been in flight for this long, or whose peer has left sent data
-    /// unacknowledged, or its window shut, for this long. 0 disables both. To end one sooner, call
-    /// <see cref="TcpConnection.Abort()"/>, which ends it as this does.
+    /// unacknowledged, or its window shut, for this long. 0 disables both. To end one for its handler sooner,
+    /// call <see cref="TcpConnection.Abort()"/>: its send goes on to the peer, and this bounds it.
     ///
     /// What it defends: a peer that stops reading. Its window shuts, the socket send buffer fills,
     /// and the SEND never completes - so <c>FlushAsync</c> parks forever, holding the connection,
@@ -175,12 +177,16 @@ public sealed record TcpOptions
     /// broadcast to its websocket or a timer of the reactor it was accepted on asks for one, is sent by the reactor serving
     /// the connection by then: one asked for while the connection is between two reactors, by the reactor it comes to.</item>
     /// <item>An HTTP/2 stack over a pipe of another kind than ioxide's, such as one the application wraps around ours,
-    /// can't see the connection. <c>ioxide.http2</c> given the connection's host (<c>new Http2Connection(pipe, conn.RingHost)</c>)
-    /// follows it all the same. Given none, a stack stays on the reactor it began on, the busy one a move leaves, so its
-    /// connection is pinned: each read is completed on the connection's reactor and goes on on the stack's, and a peer that
-    /// sends faster than that reactor reads fills the connection's recv queue (<see cref="RecvQueueEntries"/>), which
-    /// resets it with all its streams. Such a stack also ends with the reactor it began on. Given the connection or one of
-    /// ioxide's two pipes, the stacks follow their connection.</item>
+    /// can't see the connection. <c>ioxide.http2</c> follows it all the same when the wrapper passes ioxide's pipe's host
+    /// through (<see cref="IRingHostedPipe"/>), or when it is given the connection's host
+    /// (<c>new Http2Connection(pipe, conn.RingHost)</c>). Given none, a stack stays on the reactor it began on, the busy
+    /// one a move leaves, so its connection is pinned: each read is completed on the connection's reactor and goes on on
+    /// the stack's, and a peer that sends faster than that reactor reads fills the connection's recv queue
+    /// (<see cref="RecvQueueEntries"/>), which resets it with all its streams. Such a stack also ends with the reactor it
+    /// began on. Given the connection or one of ioxide's two pipes, the stacks follow their connection. After a client's
+    /// GOAWAY such a stack completes the pipe's output once its own GOAWAY is out, unless the client has gone first; over
+    /// ioxide's pipes that is a FIN after what was sent, over TLS behind a close_notify, and a wrapper passes Complete
+    /// through to ioxide's writer for it.</item>
     /// </list>
     /// A TLS handshake, and a connection served by Kestrel, stay where they are.
     ///

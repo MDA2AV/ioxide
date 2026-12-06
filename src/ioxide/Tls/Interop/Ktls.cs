@@ -217,6 +217,38 @@ internal static unsafe class Ktls
     }
 
     /// <summary>
+    /// The close_notify of <see cref="SendCloseNotify"/> as a msghdr for a SENDMSG on the ring: the iovec over the
+    /// {warning, close_notify} alert and the cmsg that makes its record an alert. One for the process, never freed. The
+    /// kernel only reads it, so every connection's send can point at it at once.
+    /// </summary>
+    internal static readonly nint CloseNotifyMsg = BuildCloseNotifyMsg();
+
+    private static nint BuildCloseNotifyMsg()
+    {
+        // msghdr (56) | iovec (16) | cmsg (CMSG_SPACE(1) = 24) | the alert (2), in one zeroed block.
+        byte* block = (byte*)NativeMemory.AllocZeroed(56 + 16 + 24 + 8);
+        var msg = (Native.msghdr*)block;
+        var iov = (Native.iovec*)(block + 56);
+        byte* control = block + 72;
+        byte* alert = block + 96;
+
+        alert[0] = 1;   // level: warning
+        alert[1] = 0;   // description: close_notify
+        *(nuint*)(control + 0) = 17;                    // cmsg_len: CMSG_LEN(1)
+        *(int*)(control + 8) = SOL_TLS;                 // cmsg_level
+        *(int*)(control + 12) = TLS_SET_RECORD_TYPE;    // cmsg_type
+        control[16] = TLS_RECORD_TYPE_ALERT;            // CMSG_DATA[0]: this record is an alert
+
+        iov->iov_base = alert;
+        iov->iov_len = 2;
+        msg->msg_iov = iov;
+        msg->msg_iovlen = 1;
+        msg->msg_control = control;
+        msg->msg_controllen = 24;
+        return (nint)block;
+    }
+
+    /// <summary>
     /// Best-effort TLS 1.3 close_notify over kTLS: a {warning, close_notify} alert sent as a control
     /// message (SOL_TLS / TLS_SET_RECORD_TYPE = alert). Non-fatal - on a clean server-side close it
     /// lets the peer distinguish a real end-of-stream from a truncation; the peer may already be gone.

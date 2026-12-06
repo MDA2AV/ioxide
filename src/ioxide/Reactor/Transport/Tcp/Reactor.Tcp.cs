@@ -131,8 +131,9 @@ public sealed unsafe partial class Reactor
 
         if (res <= 0)
         {
-            // The recv a move cancelled, which is the move's to go on with.
-            if (res == -ECANCELED && conn is { MoveState: TcpConnection.MoveCancelling })
+            // The recv a move cancelled, which is the move's to go on with, unless the sweep closed the connection
+            // meanwhile: then it ends here. An aborted one goes on with the move, which keeps it where it is.
+            if (res == -ECANCELED && conn is { MoveState: TcpConnection.MoveCancelling, SweepClosed: false })
             {
                 RecvOver(conn);
                 return;
@@ -160,12 +161,23 @@ public sealed unsafe partial class Reactor
             return;
         }
 
-
-        byte* ptr = hasBuf ? _bufSlab + (nuint)bid * (nuint)_recvBufferSize : null;
-        if (!conn.Complete(res, bid, hasBuf, ptr))
+        if (conn.HandlerReleased || conn.Aborted)
         {
-            CloseFromRecvOverflow(conn, gen);
-            return;
+            // Nobody reads a connection its handler let go, or one aborted: what its peer sends until its FIN goes straight
+            // back. Queued, RecvQueueEntries of it would end the connection, and with it what is still being sent.
+            if (hasBuf)
+            {
+                ReturnBufferDirect(bid);
+            }
+        }
+        else
+        {
+            byte* ptr = hasBuf ? _bufSlab + (nuint)bid * (nuint)_recvBufferSize : null;
+            if (!conn.Complete(res, bid, hasBuf, ptr))
+            {
+                CloseFromRecvOverflow(conn, gen);
+                return;
+            }
         }
 
         if ((flags & IORING_CQE_F_MORE) == 0)
@@ -174,9 +186,15 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    // A multishot recv ended on its own, short of an error: armed again, unless its connection waits for just that.
+    // A multishot recv ended on its own, short of an error: armed again, unless its connection waits for just that, or is
+    // over. A connection the sweep closed is torn down here: the cancel the sweep sent found nothing left.
     private void OnRecvEnded(TcpConnection conn, ushort gen, ushort bgid)
     {
+        if (conn.SweepClosed)
+        {
+            CloseFromRecv(conn);
+            return;
+        }
         if (conn.MoveState == TcpConnection.MoveCancelling)
         {
             RecvOver(conn);
@@ -185,9 +203,10 @@ public sealed unsafe partial class Reactor
         SubmitRecvMultishot(conn, gen, bgid);
     }
 
+    // A connection the sweep closed parks too: CloseCondemnedStarved ends it there.
     private void OnStarvedRecv(TcpConnection? conn, ushort gen)
     {
-        if (conn is { MoveState: TcpConnection.MoveCancelling })
+        if (conn is { MoveState: TcpConnection.MoveCancelling, SweepClosed: false })
         {
             RecvOver(conn);
         }
@@ -219,8 +238,9 @@ public sealed unsafe partial class Reactor
 
         if (res <= 0)
         {
-            // The recv a move cancelled, which is the move's to go on with.
-            if (res == -ECANCELED && conn is { MoveState: TcpConnection.MoveCancelling })
+            // The recv a move cancelled, which is the move's to go on with, unless the sweep closed the connection
+            // meanwhile: then it ends here. An aborted one goes on with the move, which keeps it where it is.
+            if (res == -ECANCELED && conn is { MoveState: TcpConnection.MoveCancelling, SweepClosed: false })
             {
                 RecvOver(conn);
                 return;
@@ -250,8 +270,17 @@ public sealed unsafe partial class Reactor
             conn.KernelDone![bid] = true;
         }
 
+        if (conn.HandlerReleased || conn.Aborted)
+        {
+            // Nobody reads a connection its handler let go, or one aborted, as in shared mode: the slice is not queued, and
+            // its buffer goes back once the kernel is done with it, unless something queued before still holds it.
+            if (conn.KernelDone![bid] && conn.RefCount![bid] <= 0)
+            {
+                ReturnConnectionBuffer(conn, bid);
+            }
+        }
         // Grown into the last item, the slice is handed back with it: the buffer's count stays.
-        if (!conn.TryExtendRecv(res, bid, ptr))
+        else if (!conn.TryExtendRecv(res, bid, ptr))
         {
             conn.RefCount![bid]++;
             if (!conn.Complete(res, bid, hasBuffer: true, ptr))
@@ -347,13 +376,15 @@ public sealed unsafe partial class Reactor
     }
 
     // Recv-side teardown, shared by both modes. With a send in the kernel the reactor keeps its ref
-    // and the table slot, so the slab cannot be recycled under it; FinishSend lets go (#221).
+    // and the table slot, so the slab cannot be recycled under it; FinishSend lets go (#221). So too
+    // with a close_notify's send on the ring, queued or in flight, so its descriptor stays the
+    // connection's until the kernel has it; its completion lets go (CloseNotifyOver).
     private void CloseFromRecv(TcpConnection conn)
     {
         EndMove(conn);
         conn.SuppressWriteShutdown();
 
-        if (conn.FlushSubmitted)
+        if (conn.FlushSubmitted || conn.CloseNotifyInFlight)
         {
             conn.CloseAfterSend = true;
             conn.MarkClosed();
@@ -363,6 +394,16 @@ public sealed unsafe partial class Reactor
         Untrack(conn);
         conn.MarkClosed();
         conn.ReleaseReactorRef();
+    }
+
+    // A close_notify's send is over (TcpConnection.CloseNotifySent): a teardown that waited for it lets go, unless a send of
+    // the connection's own is still in the kernel, whose FinishSend then does.
+    internal void CloseNotifyOver(TcpConnection conn)
+    {
+        if (conn.CloseAfterSend && !conn.FlushSubmitted)
+        {
+            LetGoAfterSend(conn);
+        }
     }
 
     // Recv-queue overflow - tear down rather than zombify. The multishot recv is still armed
@@ -423,7 +464,8 @@ public sealed unsafe partial class Reactor
     // is what tears it down. So what it holds goes back.
     private void ReturnReleasedBuffers(TcpConnection conn)
     {
-        // Not claimed the way recycle claims it: a read left parked can still take more, for recycle to ask back.
+        // Not claimed the way recycle claims it, so recycle asks again. It finds nothing: since the let-go, nothing is
+        // delivered, so a read left parked takes nothing more.
         conn.BufferHolder?.ReleaseHeldBuffers();
         conn.DrainRecv();
     }

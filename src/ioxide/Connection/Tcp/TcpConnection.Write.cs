@@ -35,10 +35,27 @@ public sealed unsafe partial class TcpConnection : IBufferWriter<byte>
 
 #region IBufferWriter<byte>
 
+    // Where writes go while an aborted connection's last send is still out (WritesDropped): nowhere that is sent.
+    private byte[]? _discard;
+
+    private Memory<byte> Discard(int sizeHint)
+    {
+        int need = Math.Max(sizeHint, 4096);
+        if (_discard is null || _discard.Length < need)
+        {
+            _discard = new byte[need];
+        }
+        return _discard;
+    }
+
     public Memory<byte> GetMemory(int sizeHint = 0)
     {
         if (Volatile.Read(ref _flushInProgress) != 0)
         {
+            if (WritesDropped)
+            {
+                return Discard(sizeHint);
+            }
             throw new InvalidOperationException("Cannot write while flush is in progress.");
         }
 
@@ -64,6 +81,10 @@ public sealed unsafe partial class TcpConnection : IBufferWriter<byte>
     {
         if (Volatile.Read(ref _flushInProgress) != 0)
         {
+            if (WritesDropped)
+            {
+                return Discard(sizeHint).Span;
+            }
             throw new InvalidOperationException("Cannot write while flush is in progress.");
         }
 
@@ -74,6 +95,10 @@ public sealed unsafe partial class TcpConnection : IBufferWriter<byte>
     {
         if (Volatile.Read(ref _flushInProgress) != 0)
         {
+            if (WritesDropped)
+            {
+                return;
+            }
             throw new InvalidOperationException("Cannot write while flush is in progress.");
         }
 
@@ -104,6 +129,10 @@ public sealed unsafe partial class TcpConnection : IBufferWriter<byte>
     {
         if (Volatile.Read(ref _flushInProgress) != 0)
         {
+            if (WritesDropped)
+            {
+                return;
+            }
             throw new InvalidOperationException("Cannot write while flush is in progress.");
         }
 

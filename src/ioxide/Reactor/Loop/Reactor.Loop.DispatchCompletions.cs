@@ -83,18 +83,24 @@ public sealed unsafe partial class Reactor
 
         conn.CompleteFlush();
 
-        if (conn.CloseAfterSend)
+        if (conn.CloseAfterSend && !conn.CloseNotifyInFlight)   // or the close_notify's completion lets go (CloseNotifyOver)
         {
-            EndMove(conn);
-            if (_recvStarved.Count > 0)
-            {
-                // A recv parked has no completion to end it, and left in the line its name could be answered by a later
-                // connection in the slot whose 16-bit tag is the same, whose recv would then be armed twice.
-                _recvStarved.Remove(NameOf(conn));
-            }
-            Untrack(conn);
-            conn.ReleaseReactorRef();
+            LetGoAfterSend(conn);
         }
+    }
+
+    // The teardown a send in the kernel held back (CloseFromRecv): out of the table, and the reactor's ref released.
+    private void LetGoAfterSend(TcpConnection conn)
+    {
+        EndMove(conn);
+        if (_recvStarved.Count > 0)
+        {
+            // A recv parked has no completion to end it, and left in the line its name could be answered by a later
+            // connection in the slot whose 16-bit tag is the same, whose recv would then be armed twice.
+            _recvStarved.Remove(NameOf(conn));
+        }
+        Untrack(conn);
+        conn.ReleaseReactorRef();
     }
 
 #endregion
