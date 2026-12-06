@@ -33,12 +33,50 @@ internal static class AbortedFlushDrainTests
                 FlushArmedOf(conn) = 1;
                 Assert.True(FlushQOf(reactor).TryEnqueue(((ulong)(ushort)conn.TagGen << 32) | (uint)conn.Slot), "the queue took nothing");
 
-                DrainFlushQ(reactor);   // this reactor has no ring: a send submitted would throw
+                try
+                {
+                    DrainFlushQ(reactor);   // this reactor has no ring: a send submitted would throw
+                }
+                catch (NullReferenceException)
+                {
+                    throw new Exception("the drain submitted it");
+                }
 
                 Assert.Equal(1, listener.Done);
                 Assert.Equal(0, FlushArmedOf(conn));
                 Assert.True(!conn.FlushOutstanding, "the flush still holds its in-progress guard");
                 Assert.Equal(0, conn.WriteTail);   // its bytes dropped
+            }
+            finally
+            {
+                conn.Dispose();
+            }
+        });
+
+        // An entry that reaches the drain after the abort for a flush the kernel already has: claimed by another look, an
+        // arrival's or an earlier entry's. Left alone: its send goes on, its guard held and its bytes kept.
+        runner.Test("abort: an entry the queue's drain finds after the abort, for a flush the kernel already has, leaves that send alone: its guard held, its bytes kept", () =>
+        {
+            var reactor = new Reactor(0, new ServerConfig { ReactorCount = 1, Tcp = new TcpOptions(), Udp = null });
+            var conn = new TcpConnection(reactor, -1, 64 * 1024, 8);
+            Track(reactor, conn);
+            conn.InitRefs();
+            try
+            {
+                conn.Write(new byte[1000]);
+                FlushInProgressOf(conn) = 1;
+                var listener = new Listener();
+                FlushListenerOf(conn) = listener;
+                FlushArmedOf(conn) = 2;   // with the kernel
+                conn.WriteInFlight = 1000;
+                conn.Aborted = true;
+                conn.MarkClosed();
+
+                Assert.True(FlushQOf(reactor).TryEnqueue(((ulong)(ushort)conn.TagGen << 32) | (uint)conn.Slot), "the queue took nothing");
+                DrainFlushQ(reactor);
+
+                Assert.Equal("armed 2, guard held True, signalled 0, staged 1000, in flight 1000",
+                    $"armed {FlushArmedOf(conn)}, guard held {conn.FlushOutstanding}, signalled {listener.Done}, staged {conn.WriteTail}, in flight {conn.WriteInFlight}");
             }
             finally
             {
