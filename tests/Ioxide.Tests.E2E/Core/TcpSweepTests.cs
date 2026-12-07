@@ -65,6 +65,7 @@ internal static class TcpSweepTests
         RegisterSendShapes(runner);
         RegisterManyOffThread(runner);
         RegisterOffThreadFlushNotAwaited(runner);
+        RegisterReturnLetsGoOfFlush(runner);
         RegisterShutdownWrite(runner);
         RegisterLetGoInsideCompletion(runner);
         RegisterFlushEndedWithoutASend(runner);
@@ -243,6 +244,37 @@ internal static class TcpSweepTests
             Assert.True(flushed.Wait(5_000), "the handler never flushed");
             Assert.True(SpinWait.SpinUntil(() => PostsQueued(reactor!) > 0, 5_000), "the handler's release was never posted");
             release.Set();
+            AssertWholeThenFin(client, body);
+        });
+    }
+
+    // The handler's return ends the connection for whatever still waits on it: a flush the kernel holds, awaited by another
+    // task, ends there, not when its send is over, and the send goes on.
+    private static void RegisterReturnLetsGoOfFlush(Runner runner)
+    {
+        runner.Test("tcp/exit: with no clock set, a handler that returns while another task awaits a flush the kernel holds lets that flush go at once: the client still gets every byte, then the FIN", () =>
+        {
+            byte[] body = Pattern(StallingBody);
+            var returned = new TaskCompletionSource<(Task Flush, Func<bool> StillOut)>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            int port = Start(Config(NoClocks), async conn =>
+            {
+                if (await FirstByte(conn) == 0)
+                {
+                    return;
+                }
+
+                StallSends(conn);
+                conn.Write(body);
+                Task flush = conn.FlushAsync().AsTask();   // awaited by the test, not by the handler, which returns
+                returned.TrySetResult((flush, () => Moves.FlushOutstandingOf(conn)));
+            });
+
+            using TcpClient client = Connect(port);
+            Assert.True(returned.Task.Wait(5_000), "the handler never returned");
+            (Task flush, Func<bool> stillOut) = returned.Task.Result;
+            Assert.True(flush.Wait(2_000), "the flush the kernel held still waited 2 s after its handler returned");
+            Assert.True(stillOut(), "the send was over before the client read a byte, so this proved nothing");
             AssertWholeThenFin(client, body);
         });
     }

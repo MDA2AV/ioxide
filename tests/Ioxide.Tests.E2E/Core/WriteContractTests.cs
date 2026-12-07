@@ -341,6 +341,89 @@ internal static class WriteContractTests
             AssertReceived([.. head, .. content], received);
         });
 
+        foreach (WriteOverflowStrategy strategy in new[] { WriteOverflowStrategy.Grow, WriteOverflowStrategy.Segmented })
+        {
+            // The end can't cut a read the kernel is filling: it lands in the buffer it was given, the commit and the flush after the
+            // end drop it, and the recycle that follows leaves the pooled connection whole.
+            runner.Test($"tcp writer: a file read in flight when the peer resets lands after the end, its commit and flush are dropped, and the connection serves the next client ({strategy})", () =>
+            {
+                using var source = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.Out, HandleInheritability.None);
+                int fd = (int)source.ClientSafePipeHandle.DangerousGetHandle();   // a read of it waits for what is written
+                TcpConnection? reading = null;
+                var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                int port = TestServer.StartConfigured(async conn =>
+                {
+                    RecvSnapshot snapshot = await conn.ReadAsync();
+                    byte first = 0;
+                    while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+                    {
+                        if (item.HasBuffer)
+                        {
+                            first = first == 0 ? item.AsSpan()[0] : first;
+                            conn.ReturnBuffer(in item);
+                        }
+                    }
+
+                    if (first == (byte)'f')
+                    {
+                        try
+                        {
+                            conn.Write(Pattern(Slab, 21));   // the slab is full: the read grows it, or spills into a segment
+                            ValueTask<int> read = conn.ReadFileAsync(fd, 4096, 0);
+                            Volatile.Write(ref reading, conn);
+                            int n = await read;
+                            bool closed = conn.IsClosed;
+                            conn.AdvanceWrite(n);
+                            await conn.FlushAsync();
+                            outcome.TrySetResult($"read {n}, closed then {closed}");
+                        }
+                        catch (Exception e)
+                        {
+                            outcome.TrySetResult($"threw {e.GetType().Name}: {e.Message}");
+                        }
+                    }
+                    else if (first == (byte)'p')
+                    {
+                        conn.Write("pong"u8);
+                        await conn.FlushAsync();
+                        while (!snapshot.IsClosed)
+                        {
+                            snapshot = await conn.ReadAsync();
+                            Discard(conn, snapshot);
+                        }
+                    }
+                }, Config(strategy)).Port;
+
+                using (var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+                {
+                    client.Connect(IPAddress.Loopback, port);
+                    client.Send("file"u8);
+                    Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref reading) is not null, 10_000), "the file read never started");
+                    client.LingerState = new LingerOption(true, 0);   // a reset
+                }
+                Assert.True(SpinWait.SpinUntil(() => reading!.IsClosed, 10_000), "the server never saw the reset");
+
+                source.Write(Pattern(100, 22));
+                source.Flush();
+                Assert.True(outcome.Task.Wait(10_000), "the file read never completed");
+                Assert.Equal("read 100, closed then True", outcome.Task.Result);
+
+                using var next = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveTimeout = 10_000 };
+                next.Connect(IPAddress.Loopback, port);
+                next.Send("ping"u8);
+                byte[] reply = new byte[16];
+                int got = 0;
+                while (got < 4)
+                {
+                    int n = next.Receive(reply, got, reply.Length - got, SocketFlags.None);
+                    Assert.True(n > 0, $"the next client got {got} bytes, then the end");
+                    got += n;
+                }
+                Assert.Equal("pong", System.Text.Encoding.ASCII.GetString(reply, 0, got));
+            });
+        }
+
         runner.Test("tcp writer: a file read once the peer has gone returns -EPIPE, where the end of the file returns 0", () =>
         {
             const int EPIPE = 32;

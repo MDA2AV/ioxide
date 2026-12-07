@@ -39,6 +39,11 @@ internal static class GracefulAbortTests
 
         runner.Test("abort: what a handler writes and flushes after the abort let its flush go, the aborted send still out, is dropped: no throw, and the client gets exactly what was flushed, then the FIN",
             WritesAfterAbortMidFlush);
+
+        // A handler on another thread is handed the scratch while the aborted send is out, and that send ends before its
+        // Advance: the count is the scratch's, past what the slab holds under Segmented, and is dropped as well.
+        runner.Test("abort: a span handed out while the aborted send was out, advanced from another thread once that send is over, is dropped: no throw, and the client gets exactly what was flushed, then the FIN",
+            SpanAdvancedAfterSendEnded);
     }
 
     // 8 MiB flushed to a client that reads 64 KiB every 5 ms: the abort comes once it has read 1 MiB, with most of the body
@@ -356,6 +361,104 @@ internal static class GracefulAbortTests
         Assert.True(SpinWait.SpinUntil(() => GenerationOf(conn) != life, 5_000), "the connection was never recycled after its client left");
         // Clear() moves the generation on first and resets the scratch a few stores later: wait for the reset itself.
         Assert.True(SpinWait.SpinUntil(() => DiscardOf(conn) is null, 5_000), "the scratch outlived its connection into the pool");
+    }
+
+    // As WritesAfterAbortMidFlush, under Segmented, whose slab stays at 16 KiB: once the abort has let its flush go, the
+    // handler, on the thread pool, asks for 64 KiB while the send is still out, and advances them only once it is over.
+    private static void SpanAdvancedAfterSendEnded()
+    {
+        const int Ask = 64 * 1024;
+        byte[] body = Pattern(Body);
+        var flushing = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handedOut = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var after = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sendOver = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        int port = TestServer.StartConfigured(async conn =>
+        {
+            if (!await AnyByte(conn))
+            {
+                return;
+            }
+
+            conn.Write(body);
+            ValueTask flush = conn.FlushAsync();
+            flushing.TrySetResult(conn);
+            await flush;   // let go by the abort, the send still out
+            after.TrySetResult(await Task.Run(() =>
+            {
+                Span<byte> span = conn.GetSpan(Ask);
+                span.Slice(0, Ask).Fill(0xEE);
+                handedOut.TrySetResult(Moves.FlushOutstandingOf(conn));
+                sendOver.Task.Wait(10_000);   // the client reads the rest meanwhile, and the send ends
+                try
+                {
+                    conn.Advance(Ask);
+                    return "advanced";
+                }
+                catch (Exception e)
+                {
+                    return $"threw {e.GetType().Name}: {e.Message}";
+                }
+            }));
+        }, new ServerConfig
+        {
+            RecvBufferSize = 4096,
+            RecvSlots = 256,
+            Tcp = new TcpOptions
+            {
+                WriteSlabSize = 16 * 1024, WriteOverflow = WriteOverflowStrategy.Segmented, PoolMax = 64, RecvQueueEntries = 64,
+                ReadTimeoutMs = 0, SendTimeoutMs = 0,
+            },
+        }).Port;
+
+        using Socket client = Connect(port);
+        client.Send("go"u8);
+        Assert.True(flushing.Task.Wait(5_000), "the handler never flushed");
+        TcpConnection conn = flushing.Task.Result;
+
+        var got = new MemoryStream(Body);
+        var buffer = new byte[64 * 1024];
+        string end = "the FIN";
+        try
+        {
+            while (got.Length < 1024 * 1024)
+            {
+                int n = client.Receive(buffer);
+                Assert.True(n > 0, $"the end after {got.Length} bytes, before the abort");
+                got.Write(buffer, 0, n);
+            }
+            conn.Abort();
+            Assert.True(handedOut.Task.Wait(5_000), "the handler never asked for its span");
+            if (!handedOut.Task.Result)
+            {
+                throw new SkipException("the send was over before the handler asked for its span, so it was handed the slab");
+            }
+
+            try
+            {
+                for (int n; (n = client.Receive(buffer)) > 0;)
+                {
+                    got.Write(buffer, 0, n);
+                    Assert.True(got.Length <= Body, $"{got.Length} bytes, past the {Body} sent");
+                }
+            }
+            catch (SocketException e)
+            {
+                end = $"{e.SocketErrorCode}";
+            }
+
+            Assert.True(SpinWait.SpinUntil(() => !Moves.FlushOutstandingOf(conn), 5_000), "the send was still out after the client's last byte");
+        }
+        finally
+        {
+            sendOver.TrySetResult();   // the handler advances now, also when the case ends early
+        }
+
+        Assert.True(after.Task.Wait(5_000), "the handler never got past its Advance");
+        Assert.Equal("advanced", after.Task.Result);
+        Assert.True(got.Length == Body && end == "the FIN", $"the client got {got.Length} of {Body} bytes, then {end}");
+        Assert.True(got.GetBuffer().AsSpan(0, Body).SequenceEqual(body), "every byte arrived before the FIN, but not intact");
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_discard")]

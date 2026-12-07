@@ -13,8 +13,8 @@ namespace Ioxide.Tests;
 /// There the pipe's writer is the connection's own (<see cref="TcpConnectionPipeWriter"/>), so a flush from another thread
 /// is armed where it is asked for, and one asked for while the connection is between two reactors is sent by the one it
 /// comes to (Reactor.Adopt), as TlsConnectionDualPipe's remarks say. The kernel keeps the TLS state, so the records have to
-/// come out whole and in order whichever ring sends them. And what only kTLS has: a close_notify sent on the ring, outside
-/// any flush, which a move waits for.
+/// come out whole and in order whichever ring sends them. And what only kTLS's close_notify does: wait on the ring for room
+/// in the socket, which a move waits for.
 /// </summary>
 internal static class TlsMoveKtlsTests
 {
@@ -358,9 +358,8 @@ internal static class TlsMoveKtlsTests
     {
         // The writer's completion sends the close_notify, the kernel's alert, into a socket with no room for it, so the
         // alert's send stays out on the ring until the client reads, and its completion makes the FIN there. A move begun
-        // meanwhile, of a connection whose handler waits in a read, waits for it. (BoringSSL's close_notify is a flush of
-        // the connection's, which a move waits for anyway, and a send that small goes into the socket's last segment
-        // whatever its send buffer.)
+        // meanwhile, of a connection whose handler waits in a read, waits for it. (BoringSSL's close_notify, a send on the
+        // ring too, is a record that small that it goes into the socket's last segment whatever its send buffer.)
         runner.Test($"tls move ({mode}): a connection whose close_notify waits on the ring for room in the socket moves once it is out, and its handler reads on there", () =>
         {
             const int Unsent = 512 * 1024;

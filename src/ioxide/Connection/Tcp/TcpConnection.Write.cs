@@ -117,6 +117,10 @@ public sealed unsafe partial class TcpConnection : IBufferWriter<byte>
         {
             if ((uint)count > (uint)(_writeSlabSize - WriteTail))
             {
+                if (WritesDropped)
+                {
+                    return;   // the scratch's, handed out while a flush was out, which has ended since
+                }
                 throw new ArgumentOutOfRangeException(nameof(count), count, $"Only {_writeSlabSize - WriteTail} bytes were handed out.");
             }
             WriteTail += count;

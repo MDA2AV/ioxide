@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using ioxide;
 using ioxide.tls;
@@ -74,9 +75,14 @@ internal static class PipeCompleteTests
                 FromAnotherThread(m);
             }, m.Skip, timeoutMs: 30_000);
 
-            runner.Test($"pipe complete ({m.Name}): completed from another thread, the writer refuses writing at once, and a faulted Complete after it changes nothing: what was written, unflushed, then {end}", () =>
+            runner.Test($"pipe complete ({m.Name}): completed from another thread, the writer refuses writing at once, a flush after it returns completed, and a faulted Complete after it changes nothing: what was written, unflushed, then {end}", () =>
             {
-                CompletedOnceFromAnotherThread(m);
+                CompletedOnceFromAnotherThread(m, written: true);
+            }, m.Skip, timeoutMs: 30_000);
+
+            runner.Test($"pipe complete ({m.Name}): completed from another thread with nothing written, the writer refuses writing at once, a flush after it returns completed, and a faulted Complete after it changes nothing: then {end}", () =>
+            {
+                CompletedOnceFromAnotherThread(m, written: false);
             }, m.Skip, timeoutMs: 30_000);
 
             runner.Test($"pipe complete ({m.Name}): completing the writer while a flush of 8 MiB is out ends the writing after it: whole, then {end}", () =>
@@ -259,13 +265,19 @@ internal static class PipeCompleteTests
     }
 
     // Complete from another thread completes the writer there and then, though its end waits for the reactor, which is in
-    // this pass: a write after it is refused, and a second Complete, faulted, is a Complete after the first, which wins.
-    private static void CompletedOnceFromAnotherThread(Mode mode)
+    // this pass: a write after it is refused, a flush after it returns completed at once, and a second Complete, faulted, is
+    // a Complete after the first, which wins. With nothing written, no flush of the completion's is out to refuse the write
+    // for the writer.
+    private static void CompletedOnceFromAnotherThread(Mode mode, bool written)
     {
         Ending ending = Serve(mode, async (pipe, _, _) =>
         {
-            pipe.Output.Write("hello"u8);   // not flushed: the completion carries it out
+            if (written)
+            {
+                pipe.Output.Write("hello"u8);   // not flushed: the completion carries it out
+            }
             bool refused = false;
+            string flushed = "";
             Task.Run(() =>
             {
                 pipe.Output.Complete();
@@ -277,12 +289,22 @@ internal static class PipeCompleteTests
                 {
                     refused = true;
                 }
+                try
+                {
+                    ValueTask<FlushResult> flush = pipe.Output.FlushAsync();
+                    flushed = !flush.IsCompletedSuccessfully ? "it waits" : flush.Result.IsCompleted ? "completed" : "not completed";
+                }
+                catch (Exception e)
+                {
+                    flushed = $"it threw {e.GetType().Name}: {e.Message}";
+                }
                 pipe.Output.Complete(new InvalidOperationException("after the answer was complete"));
             }).Wait();
             Assert.True(refused, "a write after Complete, on the thread that completed it, was not refused");
+            Assert.True(flushed == "completed", $"a flush after Complete, on the thread that completed it, didn't return completed at once: {flushed}");
             await Task.CompletedTask;
         }, large: false);
-        Assert.Equal(5, ending.Total);
+        Assert.Equal(written ? 5 : 0, ending.Total);
         AssertEnd(mode, ending, closeNotify: mode.Tls);
     }
 
@@ -391,7 +413,7 @@ internal static class PipeCompleteTests
 
             if (!appPattern)
             {
-                Assert.True(server.Refused.Task.Wait(5_000) && server.Refused.Task.Result, "writing after Complete was not refused");
+                Assert.True(server.Refused.Task.Wait(5_000) && server.Refused.Task.Result, "writing after Complete was not refused by the writer");
                 Assert.True(server.FlushAfter.Task.Wait(5_000), "the flush after Complete never returned");
                 Assert.Equal("completed", server.FlushAfter.Task.Result);
                 Assert.True(server.Bye.Task.Wait(5_000) && server.Bye.Task.Result, "what the client sent after the end never reached the handler");
@@ -868,7 +890,8 @@ internal static class PipeCompleteTests
                 return default;
             }
             client.HalfClose();
-            Thread.Sleep(300);
+            // Once the reactor has the client's FIN, its teardown has recycled the connection or waits for the alert.
+            Assert.True(SpinWait.SpinUntil(() => !pipe.IsValid() || CloseAfterSendOf(pipe.Connection), 5_000), "the client's FIN never reached the connection");
             Assert.True(pipe.IsValid(), "the connection was recycled, its descriptor closed, with its close_notify still on the ring");
             Ending ending = client.Drain(slow: false);
             Assert.True(SpinWait.SpinUntil(() => !pipe.IsValid(), 5_000), "the connection was never let go once its close_notify was out");
@@ -881,6 +904,9 @@ internal static class PipeCompleteTests
         Assert.Equal(Unsent, ending.Total);
         AssertEnd(mode, ending, closeNotify: true);
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "CloseAfterSend")]
+    private static extern ref bool CloseAfterSendOf(TcpConnection conn);
 
     // What fills a socket that the client doesn't read from, and that the socket's send buffer holds twice over.
     private const int Unsent = 512 * 1024;
@@ -1217,9 +1243,10 @@ internal static class PipeCompleteTests
                     pipe.Output.GetSpan();
                     server.Refused.TrySetResult(false);
                 }
-                catch (InvalidOperationException)
+                catch (InvalidOperationException e)
                 {
-                    server.Refused.TrySetResult(true);
+                    // The writer's own refusal: the connection refuses as well while the completion's flush is out.
+                    server.Refused.TrySetResult(!e.Message.Contains("flush is in progress", StringComparison.Ordinal));
                 }
 
                 // A flush after it sends nothing and doesn't throw, under BoringSSL as under kTLS: a Pipe's writer doesn't

@@ -1559,8 +1559,9 @@ public sealed class TlsService
                 }
             }
 
-            // RX is opt-in and per connection, and goes to the kernel only at the boundary found above.
-            if (handedRecords >= 0 && session.ClientSecret is not null)
+            // RX is opt-in and per connection, and goes to the kernel only at the boundary found above. Not once the peer's
+            // close_notify is in: nothing more comes, and BoringSSL's reader ends its input there.
+            if (handedRecords >= 0 && session.ClientSecret is not null && !session.Closed)
             {
                 Ktls.EnableRx(conn.ClientFd, session.ClientSecret, (ulong)handedRecords);
                 session.ClientSecret = null;   // EnableRx zeroed it

@@ -262,8 +262,6 @@ internal sealed class HopDuplexPipe : IDuplexPipe, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        Volatile.Write(ref _disposing, 1);
-
         // Quiesce the send side BEFORE closing. Wake the send pump if it's parked on the output reader and
         // await it, so any in-flight SEND completes normally and the full response is flushed. Draining here
         // - rather than concurrently with MarkClosed - is what makes the response reliably reach the client
@@ -312,5 +310,7 @@ internal sealed class HopDuplexPipe : IDuplexPipe, IAsyncDisposable
             }
             _tls.Dispose();
         }
+
+        Volatile.Write(ref _disposing, 1);   // last: an abort while this runs still cuts the connection, over TLS with no close_notify
     }
 }

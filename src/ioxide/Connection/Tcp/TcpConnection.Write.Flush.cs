@@ -285,18 +285,10 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         WriteInFlight = 0;
         ZcNotifPending = 0;
 
-        // Only the call that actually disarms the flush signals: a second SetResult throws on the
-        // reactor thread and crashes the process. Disarmed before the in-progress guard is released
-        // (DeliverFlush releases it), so a flush that takes the guard finds the state idle and arms,
-        // where it used to find it still armed and be refused with "FlushAsync already armed".
-        if (Interlocked.Exchange(ref _flushArmed, 0) != 0)
-        {
-            DeliverFlush();
-        }
-        else
-        {
-            Volatile.Write(ref _flushInProgress, 0);
-        }
+        // Every caller ends a send the kernel had (state 2). Disarmed before DeliverFlush lets go of the guard, so a flush
+        // that takes it finds the state idle rather than "FlushAsync already armed".
+        Volatile.Write(ref _flushArmed, 0);
+        DeliverFlush();
     }
 
 #region IValueTaskSource

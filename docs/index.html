@@ -1644,8 +1644,9 @@ int    bodyBytes = 100 * 1024;                  // well past the small-payload r
 
 
 // IORING_OP_SEND_ZC instead of plain SEND. FlushAsync then completes on the F_NOTIF (the kernel
-// released the buffer), so the slab is never recycled while the kernel still owns it. It only
-// pays off once the body is large enough that pinning beats copying.
+// released the buffer), or as soon as the connection ends; either way the slab is never recycled
+// while the kernel still owns it. It only pays off once the body is large enough that pinning
+// beats copying.
 bool zeroCopy = false;
 
 // Drop the slab below bodyBytes (try 16 * 1024) to force the overflow path every request.
@@ -1713,7 +1714,8 @@ for (int i = 0; i &lt; threads.Length; i++)
             }
 
             // With ZC on, this await is the buffer-release notification, not just the
-            // submit - which is exactly why the next Write may safely reuse the slab.
+            // submit - which is exactly why the next Write may safely reuse the slab. Once the
+            // connection has ended it returns at once, and what is written after it goes nowhere.
             conn.Write(response);
             await conn.FlushAsync();
 

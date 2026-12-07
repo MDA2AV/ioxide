@@ -151,6 +151,68 @@ internal static class SlotTests
             }
         });
 
+        // A multishot recv the kernel ends on its own, with data, when the completion queue is full, is armed again in the
+        // batch that brings its last completion. The rest of that batch can recycle the connection, a send to a client that
+        // reset failing, and close its descriptor; another thread can have the number before the next enter. The batch is
+        // made here by hand, and the number taken at once.
+        runner.Test("slots: a recv armed again in a batch that then closes its connection's descriptor takes nothing from the socket given the number", () =>
+        {
+            var answered = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+            (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async conn =>
+            {
+                if (await EchoOnce(conn) != 0)
+                {
+                    answered.TrySetResult(conn);   // and lets go: its recv stays armed for the client's FIN
+                }
+            }, Shared(new TcpOptions { ReadTimeoutMs = 0, SendTimeoutMs = 0 }));
+
+            using Socket client = Connect(port);
+            Assert.Equal("hello", Exchange(client, "hello"));
+            Assert.True(answered.Task.Wait(5_000), "the handler never answered");
+            TcpConnection conn = answered.Task.Result;
+            Assert.True(SpinWait.SpinUntil(() => OnItsReactor(reactor, () => HandlerReleasedOf(conn)), 5_000), "the handler never let go");
+
+            // Another connection's socket, with its first bytes waiting.
+            using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            listener.Listen();
+            using Socket peer = Connect(((IPEndPoint)listener.LocalEndPoint!).Port);
+            using Socket other = listener.Accept();
+            peer.Send("first"u8);
+            Assert.True(SpinWait.SpinUntil(() => other.Available == 5, 5_000), "the other connection's bytes never arrived");
+
+            var entered = new Done();
+            int fd = -1, taken = -1;
+            bool closed = false;
+            Moves.On(reactor, () =>
+            {
+                (fd, int slot, ushort gen) = (conn.ClientFd, SlotOf(conn), (ushort)TagGenOf(conn));
+                RecvEnded(reactor, conn, gen, 1);             // the recv's last completion, without F_MORE
+                SendCompleted(reactor, slot, gen, -104, 0);   // and, later in the batch, a send failing with ECONNRESET
+                closed = fcntl(fd, F_GETFD, 0) == -1;
+                taken = fcntl((int)other.Handle, F_DUPFD_CLOEXEC, fd);
+                reactor.SubmitTimeout(1, entered);            // completes past the next enter
+            });
+            try
+            {
+                Assert.True(closed, "the failed send left the connection's descriptor open, so this proved nothing");
+                if (taken != fd)
+                {
+                    throw new SkipException($"another thread took descriptor {fd} first");
+                }
+                Assert.True(entered.Event.Wait(5_000), "the reactor never came round");
+                Assert.True(other.Available == 5,
+                    $"the socket given descriptor {fd} had {other.Available} of its 5 bytes left: the recv armed again before the descriptor was closed took them");
+            }
+            finally
+            {
+                if (taken >= 0)
+                {
+                    close(taken);
+                }
+            }
+        });
+
         // Whatever carries a slot carries all of it: the tags, and the queues of flushes and of buffers handed back, so
         // the handler does both off the reactor. The ring of a connection of its own is run through several times over.
         foreach ((string name, ServerConfig config, bool skip) in new[]
@@ -404,6 +466,37 @@ internal static class SlotTests
 
     [DllImport("libc", SetLastError = true)]
     private static extern int ioctl(int fd, ulong request, out int value);
+
+    private const int F_GETFD = 1, F_DUPFD_CLOEXEC = 1030;
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int fcntl(int fd, int command, int argument);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int close(int fd);
+
+    private static T OnItsReactor<T>(Reactor reactor, Func<T> body)
+    {
+        T result = default!;
+        Moves.On(reactor, () => result = body());
+        return result;
+    }
+
+    private sealed class Done : IRingCompletion
+    {
+        public readonly ManualResetEventSlim Event = new();
+
+        public void Complete(int result) => Event.Set();
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OnRecvEnded")]
+    private static extern void RecvEnded(Reactor reactor, TcpConnection conn, ushort gen, ushort bgid);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OnSendCompletion")]
+    private static extern void SendCompleted(Reactor reactor, int slot, ushort gen, int res, uint cqeFlags);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_HandlerReleased")]
+    private static extern bool HandlerReleasedOf(TcpConnection conn);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_slots")]
     private static extern ref TcpConnection?[] SlotsOf(Reactor reactor);

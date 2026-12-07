@@ -98,26 +98,29 @@ internal static class TlsPipeTests
         });
 
         // Against a peer that stays quiet nothing else lets go of a read parked on the connection.
-        runner.Test("tls pipe: disposing the pipe ends a read parked on a quiet peer and closes the connection", () =>
+        foreach ((bool kernelRx, string mode) in new[] { (false, ""), (true, " (kTLS both ways)") })
         {
-            (string certPath, string keyPath) = TestCert.Ensure();
-            var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath };
+            runner.Test($"tls pipe{mode}: disposing the pipe ends a read parked on a quiet peer and closes the connection", () =>
+            {
+                (string certPath, string keyPath) = TestCert.Ensure();
+                var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = kernelRx, KernelRx = kernelRx };
 
-            var report = new TaskCompletionSource<(bool Parked, bool Ended, bool Closed)>(TaskCreationOptions.RunContinuationsAsynchronously);
-            int port = TestServer.Start(DisposeUnderParkedReadHandler(report), r => TlsService.Start(r, options));
+                var report = new TaskCompletionSource<(bool Parked, bool Ended, bool Closed)>(TaskCreationOptions.RunContinuationsAsynchronously);
+                int port = TestServer.Start(DisposeUnderParkedReadHandler(report, kernelRx), r => TlsService.Start(r, options));
 
-            using var client = new TcpClient();
-            client.Connect("127.0.0.1", port);
-            using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
-            ssl.AuthenticateAsClient(new SslClientAuthenticationOptions { TargetHost = "localhost" });
-            ssl.Write("hello"u8);   // then nothing, until the handler has reported
+                using var client = new TcpClient();
+                client.Connect("127.0.0.1", port);
+                using var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false, (_, _, _, _) => true);
+                ssl.AuthenticateAsClient(new SslClientAuthenticationOptions { TargetHost = "localhost" });
+                ssl.Write("hello"u8);   // then nothing, until the handler has reported
 
-            Assert.True(report.Task.Wait(TimeSpan.FromSeconds(10)), "the handler never reported");
-            (bool parked, bool ended, bool closed) = report.Task.Result;
-            Assert.True(parked, "the second read did not park, so there was nothing to release");
-            Assert.True(ended, "the parked read did not end with the end of the stream");
-            Assert.True(closed, "disposing left the connection open, with the read still parked on it");
-        });
+                Assert.True(report.Task.Wait(TimeSpan.FromSeconds(10)), "the handler never reported");
+                (bool parked, bool ended, bool closed) = report.Task.Result;
+                Assert.True(parked, "the second read did not park, so there was nothing to release");
+                Assert.True(ended, "the parked read did not end with the end of the stream");
+                Assert.True(closed, "disposing left the connection open, with the read still parked on it");
+            }, skip: kernelRx && !ktls);
+        }
 
         runner.Test("tls pipe: nothing is decrypted until the handler reads", () =>
         {
@@ -729,7 +732,7 @@ internal static class TlsPipeTests
 
     // Takes one message, then disposes the pipe with a read parked for the next, which the peer never sends.
     private static Func<TcpConnection, Task> DisposeUnderParkedReadHandler(
-        TaskCompletionSource<(bool Parked, bool Ended, bool Closed)> report)
+        TaskCompletionSource<(bool Parked, bool Ended, bool Closed)> report, bool kernelRx)
         => async connection =>
         {
             Reactor reactor = connection.Reactor;
@@ -740,6 +743,10 @@ internal static class TlsPipeTests
             try
             {
                 session = await reactor.GetService<TlsService>()!.AcceptAsync(connection);
+                if (session.KernelRx != kernelRx)
+                {
+                    report.TrySetException(new InvalidOperationException($"the session is kTLS receive {session.KernelRx}, not what the case is for"));
+                }
                 pipe = new TlsConnectionDualPipe(connection, session);
 
                 ReadResult first = await pipe.Input.ReadAsync();

@@ -24,8 +24,8 @@ namespace Ioxide.Tests;
 /// or one with ReadTimeoutMs 0, gets it all. The answers that go out with the GOAWAY arrive whole: two finished
 /// together, 1 MiB and a small one, to a client that reads late, and 8 MiB to a client reading in silence or crediting
 /// what it reads, every 16 KiB or every 512 KiB, and every 16 KiB after a close inside the read pass. Each runs over TCP,
-/// TLS, and kTLS both ways where the kernel has its tls module. Over TLS a close_notify comes between the GOAWAY and the
-/// FIN, also behind 8 MiB.
+/// TLS, and kTLS send and both ways where the kernel has its tls module. Over TLS a close_notify comes between the GOAWAY
+/// and the FIN, also behind 8 MiB, and after the server's own GOAWAY for a connection error.
 /// </summary>
 internal static class Http2PeerGoAwayWireTests
 {
@@ -44,18 +44,19 @@ internal static class Http2PeerGoAwayWireTests
     public static void Register(Runner runner)
     {
         bool ktls = Sidecars.KtlsAvailable();
-        (string Over, bool Tls, bool Kernel, bool Skip)[] transports =
+        (string Over, bool Tls, bool KernelTx, bool KernelRx, bool Skip)[] transports =
         [
-            ("TCP", false, false, false),
-            ("TLS", true, false, false),
-            ("kTLS both ways", true, true, !ktls),
+            ("TCP", false, false, false, false),
+            ("TLS", true, false, false, false),
+            ("kTLS send", true, true, false, !ktls),
+            ("kTLS both ways", true, true, true, !ktls),
         ];
-        foreach ((string over, bool tls, bool kernel, bool skip) in transports)
+        foreach ((string over, bool tls, bool kernelTx, bool kernelRx, bool skip) in transports)
         {
 
             runner.Test($"h2 GOAWAY over {over}: a request in flight at the client's GOAWAY(NO_ERROR) is answered whole, the server's GOAWAY(1, NO_ERROR) follows, and the connection ends at the client's close", () =>
             {
-                GoAwayServer server = GoAwayServer.Start(tls, kernel, answerAfterMs: 300);
+                GoAwayServer server = GoAwayServer.Start(tls, kernelTx, kernelRx, answerAfterMs: 300);
                 using WireClient client = WireClient.Connect(server.Port, tls);
                 client.Send([.. Preface, .. Frame(SettingsType, 0, 0, []), .. Frame(HeadersType, EndHeaders | EndStream, 1, GetBlock), .. GoAwayFrame(0, 0)]);
 
@@ -72,7 +73,7 @@ internal static class Http2PeerGoAwayWireTests
 
             runner.Test($"h2 GOAWAY over {over}: a GOAWAY(NO_ERROR) that finds nothing in flight gets the server's GOAWAY, and the server ends the connection at once", () =>
             {
-                GoAwayServer server = GoAwayServer.Start(tls, kernel, answerAfterMs: 0);
+                GoAwayServer server = GoAwayServer.Start(tls, kernelTx, kernelRx, answerAfterMs: 0);
                 using WireClient client = WireClient.Connect(server.Port, tls);
                 client.Send([.. Preface, .. Frame(SettingsType, 0, 0, []), .. Frame(HeadersType, EndHeaders | EndStream, 1, GetBlock)]);
                 Assert.Equal("answered", client.ReadUntilEnd(1, 5_000));
@@ -86,7 +87,7 @@ internal static class Http2PeerGoAwayWireTests
 
             runner.Test($"h2 GOAWAY over {over}: once its last answer is out the server ends the connection itself, the client staying connected", () =>
             {
-                GoAwayServer server = GoAwayServer.Start(tls, kernel, answerAfterMs: 300);
+                GoAwayServer server = GoAwayServer.Start(tls, kernelTx, kernelRx, answerAfterMs: 300);
                 using WireClient client = WireClient.Connect(server.Port, tls);
                 client.Send([.. Preface, .. Frame(SettingsType, 0, 0, []), .. Frame(HeadersType, EndHeaders | EndStream, 1, GetBlock), .. GoAwayFrame(0, 0)]);
 
@@ -107,7 +108,7 @@ internal static class Http2PeerGoAwayWireTests
                 // pass. The client's windows are open, and it reads nothing until 500 ms after that, so the first
                 // answer's flush still waits when the connection closes, with the second answer and the GOAWAY queued
                 // behind it.
-                GoAwayServer server = GoAwayServer.Start(tls, kernel, answerAfterMs: 300, firstBodyBytes: FirstBody);
+                GoAwayServer server = GoAwayServer.Start(tls, kernelTx, kernelRx, answerAfterMs: 300, firstBodyBytes: FirstBody);
                 using WireClient client = WireClient.Connect(server.Port, tls);
                 byte[] settings = new byte[6];
                 BinaryPrimitives.WriteUInt16BigEndian(settings, 0x4);   // SETTINGS_INITIAL_WINDOW_SIZE
@@ -133,7 +134,7 @@ internal static class Http2PeerGoAwayWireTests
                 {
                     // The client's windows are open as far as they go, so the whole answer and the GOAWAY are written at
                     // once, outside a read pass, and their flush waits for the client to read.
-                    GoAwayServer server = GoAwayServer.Start(tls, kernel, answerAfterMs: 300, bodyBytes: LargeBody);
+                    GoAwayServer server = GoAwayServer.Start(tls, kernelTx, kernelRx, answerAfterMs: 300, bodyBytes: LargeBody);
                     using WireClient client = WireClient.Connect(server.Port, tls);
                     byte[] settings = new byte[6];
                     BinaryPrimitives.WriteUInt16BigEndian(settings, 0x4);   // SETTINGS_INITIAL_WINDOW_SIZE
@@ -152,7 +153,7 @@ internal static class Http2PeerGoAwayWireTests
             {
                 // The handler answers at once, so the answer and the close come inside the read pass that reads the request
                 // and the GOAWAY: the read loop has to read on after that close too, or the credit fills the receive queue.
-                GoAwayServer server = GoAwayServer.Start(tls, kernel, answerAfterMs: 0, bodyBytes: LargeBody);
+                GoAwayServer server = GoAwayServer.Start(tls, kernelTx, kernelRx, answerAfterMs: 0, bodyBytes: LargeBody);
                 using WireClient client = WireClient.Connect(server.Port, tls);
                 byte[] settings = new byte[6];
                 BinaryPrimitives.WriteUInt16BigEndian(settings, 0x4);   // SETTINGS_INITIAL_WINDOW_SIZE
@@ -166,11 +167,30 @@ internal static class Http2PeerGoAwayWireTests
                 Assert.True(received.EndedSoonAfterGoAway, $"the server did not end the connection after its GOAWAY: {received}");
             }, skip);
 
+            // The server's own GOAWAY ends the connection as its answer to the client's does: over TLS the pipe's dispose makes the close_notify.
+            runner.Test($"h2 GOAWAY over {over}: a connection error ends with the server's GOAWAY(1, PROTOCOL_ERROR), then {(tls ? "its close_notify, then " : "")}the FIN", () =>
+            {
+                GoAwayServer server = GoAwayServer.Start(tls, kernelTx, kernelRx, answerAfterMs: 0);
+                using WireClient client = WireClient.Connect(server.Port, tls, rawTls: tls);
+                client.Send([.. Preface, .. Frame(SettingsType, 0, 0, []), .. Frame(HeadersType, EndHeaders | EndStream, 1, GetBlock)]);
+                Assert.Equal("answered", client.ReadUntilEnd(1, 5_000));
+
+                client.Send(Frame(DataType, 0, 0, new byte[4]));   // DATA on stream 0: a connection error (RFC 9113 6.1)
+                Received received = client.ReadToEnd(10_000);
+                Assert.True(received.GoAway == "GOAWAY 1 0x1" && received.EndedSoonAfterGoAway, $"no GOAWAY(PROTOCOL_ERROR), or no clean end after it: {received}");
+                if (tls)
+                {
+                    Assert.True(client.Raw!.CloseNotify, $"the connection ended without a close_notify: {received}");
+                    Assert.True(client.Raw.FinFollows(3_000), "no FIN after the close_notify");
+                }
+                Assert.True(server.Ended.Task.Wait(3_000), "the handler did not end after the connection error");
+            }, skip);
+
             if (tls)
             {
                 runner.Test($"h2 GOAWAY over {over}: the server's GOAWAY is followed by its close_notify, then the FIN", () =>
                 {
-                    GoAwayServer server = GoAwayServer.Start(tls, kernel, answerAfterMs: 300);
+                    GoAwayServer server = GoAwayServer.Start(tls, kernelTx, kernelRx, answerAfterMs: 300);
                     using WireClient client = WireClient.Connect(server.Port, tls, rawTls: true);
                     client.Send([.. Preface, .. Frame(SettingsType, 0, 0, []), .. Frame(HeadersType, EndHeaders | EndStream, 1, GetBlock), .. GoAwayFrame(0, 0)]);
 
@@ -183,7 +203,7 @@ internal static class Http2PeerGoAwayWireTests
                 runner.Test($"h2 GOAWAY over {over}: after an 8 MiB answer to a client that reads late, the close_notify comes whole, after the whole answer and the GOAWAY, then the FIN", () =>
                 {
                     // The client reads nothing for 800 ms, so the server's send buffer is full when the close_notify goes out.
-                    GoAwayServer server = GoAwayServer.Start(tls, kernel, answerAfterMs: 300, bodyBytes: LargeBody);
+                    GoAwayServer server = GoAwayServer.Start(tls, kernelTx, kernelRx, answerAfterMs: 300, bodyBytes: LargeBody);
                     using WireClient client = WireClient.Connect(server.Port, tls, rawTls: true);
                     byte[] settings = new byte[6];
                     BinaryPrimitives.WriteUInt16BigEndian(settings, 0x4);   // SETTINGS_INITIAL_WINDOW_SIZE
@@ -207,7 +227,7 @@ internal static class Http2PeerGoAwayWireTests
                     // ReadTimeoutMs bounds how long a client has to close after the server's FIN, whatever it sends: the stack
                     // ends at the client's next frame, and the reactor drops what follows and closes the connection then.
                     const int ReadTimeoutMs = 2_000;
-                    GoAwayServer server = GoAwayServer.Start(tls, kernel, answerAfterMs: inPass ? 0 : 300, readTimeoutMs: ReadTimeoutMs);
+                    GoAwayServer server = GoAwayServer.Start(tls, kernelTx, kernelRx, answerAfterMs: inPass ? 0 : 300, readTimeoutMs: ReadTimeoutMs);
                     using WireClient client = WireClient.Connect(server.Port, tls);
                     client.Send([.. Preface, .. Frame(SettingsType, 0, 0, []), .. Frame(HeadersType, EndHeaders | EndStream, 1, GetBlock), .. GoAwayFrame(0, 0)]);
                     Received received = client.ReadToEnd(10_000);
@@ -310,7 +330,7 @@ internal static class Http2PeerGoAwayWireTests
 
         public Stopwatch Clock { get; } = Stopwatch.StartNew();
 
-        public static GoAwayServer Start(bool tls, bool kernelTls, int answerAfterMs, int bodyBytes = 0, int firstBodyBytes = 0,
+        public static GoAwayServer Start(bool tls, bool kernelTx, bool kernelRx, int answerAfterMs, int bodyBytes = 0, int firstBodyBytes = 0,
             int readTimeoutMs = 10_000)
         {
             var server = new GoAwayServer();
@@ -378,7 +398,7 @@ internal static class Http2PeerGoAwayWireTests
                 (string certificate, string key) = TestCert.Ensure();
                 service = TlsService.Start(reactor, new TlsOptions
                 {
-                    CertificatePath = certificate, KeyPath = key, Alpn = ["h2"], KernelTx = kernelTls, KernelRx = kernelTls,
+                    CertificatePath = certificate, KeyPath = key, Alpn = ["h2"], KernelTx = kernelTx, KernelRx = kernelRx,
                 });
             } : null);
 

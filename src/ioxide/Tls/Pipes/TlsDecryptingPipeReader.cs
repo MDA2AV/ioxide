@@ -56,6 +56,10 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
             _plain.Writer.Write(initial);
             Publish();
         }
+        if (_session.Closed)
+        {
+            End(null);   // the peer's close_notify came in that flight too: nothing more will
+        }
     }
 
     /// <summary>

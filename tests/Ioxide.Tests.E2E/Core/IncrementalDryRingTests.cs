@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using ioxide;
 using ioxide.timer;
@@ -69,14 +70,14 @@ internal static class IncrementalDryRingTests
     // The handler reads nothing more until its client has sent, then lets go: what the ring took is still queued.
     private static bool ClosedAfterItsClientLeft(int sent, int slots, int bufferBytes, int readTimeoutMs = 300)
     {
-        var descriptor = new TaskCompletionSource<(int Fd, string? Link)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var descriptor = new TaskCompletionSource<(int Fd, string? Link, TcpConnection Conn)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var letGo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         int port = TestServer.StartConfigured(async conn =>
         {
             if (await IsThisTestsConnection(conn))
             {
-                descriptor.TrySetResult((conn.ClientFd, LinkOf(conn.ClientFd)));
+                descriptor.TrySetResult((conn.ClientFd, LinkOf(conn.ClientFd), conn));
                 await letGo.Task;
             }
         }, new ServerConfig
@@ -90,13 +91,18 @@ internal static class IncrementalDryRingTests
             client.Send("hi"u8);
             Assert.True(descriptor.Task.Wait(SweepGraceMs), "the handler never saw the connection");
             client.Send(new byte[sent]);
-            Thread.Sleep(100);   // in the ring, and what it can't take in the socket, before the let-go
+
+            // In the ring before the let-go, and past it a recv parked on -ENOBUFS: a let-go first would drop it all.
+            TcpConnection conn = descriptor.Task.Result.Conn;
+            bool dry = sent > slots * bufferBytes;
+            Assert.True(SpinWait.SpinUntil(() => !Moves.HoldsNothingOf(conn) && (!dry || RecvParked(conn)), SweepGraceMs),
+                dry ? "the ring never ran dry before the let-go" : "nothing reached the ring before the let-go");
 
             letGo.TrySetResult();
             Assert.Equal(0, client.Receive(new byte[16]));   // the FIN of the handler's release
         }
 
-        (int fd, string? link) = descriptor.Task.Result;
+        (int fd, string? link, _) = descriptor.Task.Result;
         Assert.True(link is not null, "the descriptor was gone before the test looked");
 
         // By its link and not its number: the number may be some other socket's by then.
@@ -240,6 +246,18 @@ internal static class IncrementalDryRingTests
     }
 
     private static string? LinkOf(int fd) => new FileInfo($"/proc/self/fd/{fd}").LinkTarget;
+
+    // Its recv is parked on -ENOBUFS, in its reactor's line of those waiting for a buffer.
+    private static bool RecvParked(TcpConnection conn)
+    {
+        Reactor reactor = conn.Reactor;
+        bool parked = false;
+        Moves.On(reactor, () => parked = StarvedLineOf(reactor).Exists(e => (int)(uint)e == Moves.SlotOf(conn)));
+        return parked;
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_recvStarved")]
+    private static extern ref List<ulong> StarvedLineOf(Reactor reactor);
 
     private static bool Eventually(Func<bool> condition)
     {

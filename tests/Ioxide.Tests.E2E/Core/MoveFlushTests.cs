@@ -226,6 +226,38 @@ internal static class MoveFlushTests
                 MoveFleet.AwaitLive(fleet.B, 0);
             }, skip);
 
+            // As the release above, with Abort(): it decides the FIN on B, ahead of the end held on A, behind the flush that
+            // Complete asked for from the test thread and that followed the connection there.
+            runner.Test($"move flush: a pipe's writer completed from another thread in transit, then aborted on the reactor it came to, ahead of the end held where it was: the bytes, then the end ({mode})", () =>
+            {
+                var pipes = new ConcurrentDictionary<TcpConnection, TcpConnectionDualPipe>();
+                using var fleet = new MoveFleet(2, async conn =>
+                {
+                    var pipe = pipes[conn] = new TcpConnectionDualPipe(conn);
+                    await pipe.Input.ReadAsync();   // the abort ends it
+                }, config());
+                (Socket client, TcpConnection conn) = fleet.Connect();
+                Moves.Held a;
+                using (InTransit(conn, fleet.B))
+                {
+                    a = Moves.Hold(fleet.A);   // the end of a Complete from this thread goes where it sees the connection, A
+                    TcpConnectionDualPipe pipe = pipes[conn];
+                    pipe.Output.Write("push"u8);
+                    pipe.Output.Complete();
+                }
+                using (a)
+                {
+                    Assert.True(SpinWait.SpinUntil(() => Moves.IsOn(conn, fleet.B), 5_000), Moves.Describe(conn));
+                    conn.Abort();   // posted to B, where the connection is now
+                    Assert.True(SpinWait.SpinUntil(() => conn.IsClosed, 5_000), "the abort never ended the connection");
+                }
+                Assert.Equal("push", MoveFleet.Receive(client, 4));
+                Assert.Equal(0, client.Receive(new byte[4]));
+                client.Dispose();
+                MoveFleet.AwaitLive(fleet.A, 0);
+                MoveFleet.AwaitLive(fleet.B, 0);
+            }, skip);
+
             runner.Test($"move flush: the target stops with one asked for in transit: whoever waits for it is told ({mode})", () =>
             {
                 using var fleet = new MoveFleet(2, ReadOnly, config());

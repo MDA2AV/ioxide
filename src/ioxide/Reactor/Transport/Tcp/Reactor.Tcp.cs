@@ -201,6 +201,11 @@ public sealed unsafe partial class Reactor
             return;
         }
         SubmitRecvMultishot(conn, gen, bgid);
+
+        // Now, not at the next enter: the rest of the batch may close this descriptor and another socket take its number.
+        while (_ring.SubmitAndWait(0) > 0)
+        {
+        }
     }
 
     // A connection the sweep closed parks too: CloseCondemnedStarved ends it there.
