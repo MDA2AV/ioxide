@@ -4,8 +4,7 @@ using System.Runtime.CompilerServices;
 namespace ioxide;
 
 // Reactor-thread scheduling: the _remoteOps/WakeFdWrite machinery generalized to carry arbitrary
-// callbacks, so a Kestrel transport built on BCL pipes can route their reader/writer continuations
-// onto the reactor thread.
+// callbacks, so work from other threads, a pipe's continuations among it, runs on the reactor thread.
 public sealed unsafe partial class Reactor
 {
     private readonly struct PostItem

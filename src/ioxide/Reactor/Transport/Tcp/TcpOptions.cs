@@ -188,7 +188,7 @@ public sealed record TcpOptions
     /// ioxide's pipes that is a FIN after what was sent, over TLS behind a close_notify, and a wrapper passes Complete
     /// through to ioxide's writer for it.</item>
     /// </list>
-    /// A TLS handshake, and a connection served by Kestrel, stay where they are.
+    /// A TLS handshake stays where it is.
     ///
     /// Incremental mode has one thing more: a connection only moves to a reactor with a group id left
     /// (<see cref="IncrementalOptions.MaxConnections"/>).

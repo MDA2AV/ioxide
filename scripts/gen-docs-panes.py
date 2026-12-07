@@ -79,13 +79,6 @@ PANES = {
          "curl -k --cert client.pem --key client.key https://127.0.0.1:8443/"],
         "The same mutual TLS with the kernel encrypting outbound records. Verifying the peer and "
         "choosing who does the crypto are independent choices."),
-    "aspnet": (
-        "AspNet", "ASP.NET Core on the ioxide transport", "ioxide + ioxide.Kestrel",
-        ["dotnet run                      # TRANSPORT=ioxide is the default",
-         "TRANSPORT=sockets dotnet run    # the stock Kestrel transport, for comparison"],
-        "Not an ioxide server: an ordinary ASP.NET Core app with ioxide underneath Kestrel as its "
-        "transport. <code>UseIoxide</code> is the whole integration, and <code>TRANSPORT=</code> "
-        "switches back to stock sockets so the same app can be measured both ways."),
     "tls": (
         "Tls/Ktls", "kTLS &middot; raw ring", "ioxide",
         ["sudo modprobe tls        # kTLS needs the Linux 'tls' module",
@@ -304,8 +297,8 @@ PANES = {
     "pipe": (
         "Tcp/Pipe", "TCP &middot; pipes", "ioxide",
         ["curl http://127.0.0.1:8080/"],
-        "The <code>IDuplexPipe</code> seam over a plain TCP connection - what "
-        "<code>ioxide.Kestrel</code> and the HTTP/2 layers sit on. Compare "
+        "The <code>IDuplexPipe</code> seam over a plain TCP connection - what the HTTP/2 layers "
+        "sit on. Compare "
         "<label for=\"tab-shared\" class=\"ex-jump\">raw &middot; shared ring</label>: same server, "
         "one abstraction lower."),
     "shared": (

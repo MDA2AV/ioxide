@@ -9,8 +9,8 @@ namespace Ioxide.Tests;
 /// <summary>
 /// What <see cref="TlsSession.Decrypt"/> does when the stream is not merely incomplete but wrong.
 ///
-/// This is the raw path - the one Kestrel's transport, GenHTTP's engine and every hand-written
-/// handler already use - so the behaviour asserted here is what every existing caller gets, with no
+/// This is the raw path - the one GenHTTP's engine and every hand-written handler already
+/// use - so the behaviour asserted here is what every existing caller gets, with no
 /// adoption of anything new required.
 /// </summary>
 internal static class DecryptFaultTests

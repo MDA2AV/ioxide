@@ -16,7 +16,6 @@ internal static class Program
         ListenerAddressTests.Register(runner);
         TimerTests.Register(runner);
         AffinityTests.Register(runner);
-        KestrelTests.Register(runner);
         HardeningTests.Register(runner);
         IncrementalTests.Register(runner);
         RecvBufferReclaimTests.Register(runner);
@@ -27,8 +26,6 @@ internal static class Program
         StarvedRecvTests.Register(runner);
         StarvedRecvEdgeTests.Register(runner);
         LetGoHandlerStyleTests.Register(runner);
-        KestrelLetGoTests.Register(runner);
-        KestrelMoveTests.Register(runner);
         SendInFlightRecycleTests.Register(runner);
         TcpSweepTests.Register(runner);
         SlotTests.Register(runner);
@@ -120,12 +117,6 @@ internal static class Program
         OffReactorH2FixTests.Register(runner);
         OffReactorH2EarlyFlushTests.Register(runner);
         OffReactorH3FixTests.Register(runner);
-        KestrelTlsTests.Register(runner);
-        KestrelListenAddressTests.Register(runner);
-        KestrelBindFailureTests.Register(runner);
-        KestrelAddressParityTests.Register(runner);
-        KestrelBadRecordTests.Register(runner);
-        KestrelReactorStopTests.Register(runner);
 
         return runner.Summary();
     }
