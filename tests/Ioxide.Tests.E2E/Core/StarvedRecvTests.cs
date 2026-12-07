@@ -53,12 +53,29 @@ internal static class StarvedRecvTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_starvedRestarted")]
     private static extern ref bool RestartedOf(Reactor reactor);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TcpSweep")]
+    private static extern void TcpSweep(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_ring")]
+    private static extern ref Ring RingOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_sqFlags")]
+    private static extern unsafe ref uint* SqFlagsOf(Ring ring);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OnRecvEnded")]
+    private static extern void RecvEnded(Reactor reactor, TcpConnection conn, ushort gen);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "StarvedRestartMark")]
+    private static extern ref long MarkOf(TcpConnection conn);
+
     public static void Register(Runner runner)
     {
         RegisterLate(runner);
         RegisterShared(runner);
         RegisterOwnRings(runner);
         RegisterTick(runner);
+        RegisterOverflow(runner);
+        RegisterEnded(runner);
         RegisterStress(runner);
     }
 
@@ -379,6 +396,126 @@ internal static class StarvedRecvTests
 
             Assert.True(SpinWait.SpinUntil(() => waiter.HeldBytes == 4, 2_000), "the tick never restarted the waiter");
         }, skip: !TestServer.KernelAtLeast(6, 12));
+    }
+
+    // A multishot armed while completions wait in the kernel's overflow list ends at its first, so nothing parked is
+    // restarted until the list is empty, by a pass or by the tick.
+    private static void RegisterOverflow(Runner runner)
+    {
+        runner.Test("starved recv: no waiter is restarted while completions wait in the kernel's overflow list, by a pass or the tick, and it is once the list is empty", () =>
+        {
+            using var server = new Server(SharedRing(slots: 4), Role.Hold, Role.Echo);
+            Peer holder = server.Peers[0], waiter = server.Peers[1];
+            using Socket holderClient = server.Connect(holder);
+            holderClient.Send(new byte[4 * 1024]);
+            holder.AwaitHeldBytes(4 * 1024);
+            using Socket waiterClient = server.Connect(waiter);
+            waiterClient.Send("ping"u8);
+            server.AwaitParked(waiter);
+
+            try
+            {
+                server.On(() =>
+                {
+                    Overflowed(server.Reactor, true);
+                    holder.HandBack();   // buffers enough to restart the waiter
+                });
+                server.AfterAPass();
+                Assert.True(server.IsParked(waiter), "a pass restarted the waiter with completions in the overflow list");
+
+                server.On(() =>
+                {
+                    RestartedOf(server.Reactor) = false;   // so the tick rescues whoever waited through it
+                    TcpSweep(server.Reactor);
+                });
+                server.AfterAPass();
+                Assert.True(server.IsParked(waiter), "the tick restarted the waiter with completions in the overflow list");
+            }
+            finally
+            {
+                server.On(() => Overflowed(server.Reactor, false));
+            }
+
+            server.AfterAPass();
+            Assert.True(!server.IsParked(waiter), "the pass after the overflow list emptied didn't restart the waiter");
+            Assert.Equal("ping", Receive(waiterClient, 4, 3_000, "never answered"));
+        });
+    }
+
+    // A recv a full completion queue ended had found a buffer, so its park says nothing of the ring: on the shared ring the
+    // buffers handed back still restart the waiter ahead of it, and a ring per connection with a buffer the kernel can still
+    // fill has it armed again, both in the next pass, not at the tick.
+    private static void RegisterEnded(Runner runner)
+    {
+        runner.Test("starved recv: shared ring: a recv a full completion queue ended counts no buffer as taken: the waiter ahead of it is restarted in the next pass, not at the tick", () =>
+        {
+            using var server = new Server(SharedRing(slots: 4), Role.Hold, Role.Echo, Role.Echo);
+            Peer holder = server.Peers[0], waiter = server.Peers[1], ended = server.Peers[2];
+            using Socket holderClient = server.Connect(holder);
+            holderClient.Send(new byte[4 * 1024]);
+            holder.AwaitHeldBytes(4 * 1024);
+            using Socket waiterClient = server.Connect(waiter);
+            waiterClient.Send("ping"u8);
+            server.AwaitParked(waiter);
+            using Socket endedClient = server.Connect(ended);
+            endedClient.Send("pong"u8);
+            server.AwaitParked(ended);
+
+            // Its recv restarted by a pass for every buffer counted so far, then ended by a full completion queue.
+            server.On(() =>
+            {
+                ulong entry = server.TakeOutOfLine(ended);
+                holder.HandBack();
+                MarkOf(ended.Conn) = ReturnedOf(server.Reactor);
+                RearmedForOf(server.Reactor) += 1;
+                RecvEnded(server.Reactor, ended.Conn, (ushort)(entry >> 32));
+                RestartedOf(server.Reactor) = true;   // the next tick leaves them to the loop
+            });
+            server.AfterAPass();
+            Assert.True(!server.IsParked(waiter), "the waiter ahead stayed parked: the ended recv's park counted the buffers handed back as taken");
+            Assert.Equal("ping", Receive(waiterClient, 4, 3_000, "the waiter was never answered"));
+            Assert.Equal("pong", Receive(endedClient, 4, 3_000, "the ended recv was never armed again"));
+        });
+
+        runner.Test("starved recv: ring per connection: a recv a full completion queue ended, its ring with a buffer the kernel can fill, is armed again in the next pass, not at the tick", () =>
+        {
+            using var server = new Server(OwnRings(slots: 4), Role.Hold);
+            Peer ended = server.Peers[0];
+            using Socket client = server.Connect(ended);
+            client.Send(new byte[4 * 1024]);
+            ended.AwaitHeldBytes(4 * 1024);   // every buffer of its ring
+            client.Send("more"u8);
+            server.AwaitParked(ended);
+
+            // A buffer of its ring free again, which the pass has looked at already; then a full completion queue ends its recv.
+            server.On(() =>
+            {
+                ulong entry = server.TakeOutOfLine(ended);
+                ended.HandBack(1);
+                RingRefilledOf(server.Reactor) = false;
+                RecvEnded(server.Reactor, ended.Conn, (ushort)(entry >> 32));
+                RestartedOf(server.Reactor) = true;   // the next tick leaves it to the loop
+            });
+            server.AfterAPass();
+            Assert.True(!server.IsParked(ended), "the pass after its recv ended didn't arm it again, with a buffer free in its ring");
+            Assert.True(SpinWait.SpinUntil(() => ended.HeldBytes == 3 * 1024 + 4, 3_000), "its recv was never armed again");
+        }, skip: !TestServer.KernelAtLeast(6, 12));
+    }
+
+    // On the reactor: the flag by which the kernel shows completions waiting in its overflow list. It clears it only when
+    // it empties a list it had, so with none it is set and cleared here by hand.
+    private static unsafe void Overflowed(Reactor reactor, bool waiting)
+    {
+        const uint IORING_SQ_CQ_OVERFLOW = 1u << 1;
+        ref uint flags = ref *SqFlagsOf(RingOf(reactor));
+        if (waiting)
+        {
+            Interlocked.Or(ref flags, IORING_SQ_CQ_OVERFLOW);
+        }
+        else
+        {
+            Interlocked.And(ref flags, ~IORING_SQ_CQ_OVERFLOW);
+        }
     }
 
     // The bug as it happens: eight connections each sending a whole ring's worth (four 1 KiB buffers), a submission queue

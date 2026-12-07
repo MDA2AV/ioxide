@@ -253,6 +253,10 @@ public static class Moves
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_WriteShutdownDone")]
     public static extern bool WriteShutdownDoneOf(TcpConnection conn);
 
+    /// <summary>The FIN is made, deferred behind a flush, or suppressed by a teardown: the end of the writing is decided.</summary>
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_WriteSideEnded")]
+    public static extern bool WriteSideEndedOf(TcpConnection conn);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_slots")]
     private static extern ref TcpConnection?[] SlotsOf(Reactor reactor);
 

@@ -654,13 +654,22 @@ public sealed unsafe class TlsSession : IDisposable
             return;
         }
 
-        if (closeNotify && !_conn.WriteSideEnded && !_conn.CloseNotifyInFlight)
+        if (closeNotify && !_conn.WriteSideEnded && !_conn.CloseNotifyInFlight && !_disposed)
         {
             if (KernelTx)
             {
-                _conn.QueueCloseNotify(record: null);
+                // BoringSSL decides here too: none after the fatal alert it made, with keys the kernel doesn't have, for a
+                // record of the peer's that failed to decrypt.
+                if (BoringSsl.SSL_shutdown(_ssl) >= 0)
+                {
+                    _conn.QueueCloseNotify(record: null);
+                }
+                else
+                {
+                    BoringSsl.ERR_clear_error();   // the reactor's error queue is every connection's
+                }
             }
-            else if (!_disposed && EncryptTail(_conn.IsClosed ? default : unflushed) is { } records)
+            else if (EncryptTail(_conn.IsClosed ? default : unflushed) is { } records)
             {
                 _conn.QueueCloseNotify(records);
             }

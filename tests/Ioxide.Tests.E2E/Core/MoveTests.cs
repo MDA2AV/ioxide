@@ -354,7 +354,7 @@ internal static class MoveTests
         foreach ((string how, Action<Reactor, TcpConnection> end) in new (string, Action<Reactor, TcpConnection>)[]
         {
             ("for want of a buffer", (reactor, conn) => OnTcpRecvCompletionShared(reactor, Moves.SlotOf(conn), (ushort)Moves.TagGenOf(conn), -ENOBUFS, 0)),
-            ("by itself", (reactor, conn) => OnRecvEnded(reactor, conn, (ushort)Moves.TagGenOf(conn), 1)),
+            ("by itself", (reactor, conn) => OnRecvEnded(reactor, conn, (ushort)Moves.TagGenOf(conn))),
         })
         {
             runner.Test($"move: a connection whose recv ends {how} before its cancel goes without it", () =>
@@ -1090,7 +1090,7 @@ internal static class MoveTests
     private static extern void OnTcpRecvCompletionShared(Reactor reactor, int slot, ushort gen, int res, uint flags);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OnRecvEnded")]
-    private static extern void OnRecvEnded(Reactor reactor, TcpConnection conn, ushort gen, ushort bgid);
+    private static extern void OnRecvEnded(Reactor reactor, TcpConnection conn, ushort gen);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_recvStarved")]
     private static extern ref List<ulong> StarvedOn(Reactor reactor);

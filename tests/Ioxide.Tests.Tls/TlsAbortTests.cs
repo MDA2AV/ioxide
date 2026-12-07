@@ -3,6 +3,7 @@ using System.IO.Pipelines;
 using System.Collections.Concurrent;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using ioxide;
 using ioxide.tls;
@@ -40,6 +41,8 @@ internal static class TlsAbortTests
 
         runner.Test("tls close (BoringSSL): a connection closed without an abort, a write flushed after it, then the pipe disposed: nothing is encrypted after the close, and the close_notify decrypts",
             ClosedThenWritten);
+        runner.Test("tls abort (BoringSSL): Abort() of a connection its TLS reader's dispose ended for the handler, a read parked, still ends it: what was flushed, then a bare FIN, the handler still running",
+            ReaderDisposedThenAborted);
 
         runner.Test("tls abort: a TLS pipe kept past its connection's life aborts nothing: its cancels leave the object's next life serving", () =>
         {
@@ -71,6 +74,39 @@ internal static class TlsAbortTests
             Assert.Equal("third", second.Exchange("third"));
             Assert.True(!again.IsClosed, "the next life was closed");
         });
+
+        // Under kTLS receive the dispose ends a read parked on the connection, and the pooled object's next life has one
+        // parked too: a pipe kept past its life, disposed again there, has to leave it alone.
+        runner.Test("tls pipe (kTLS both ways): a pipe kept past its connection's life, disposed again in the next one, ends nothing there: its read parked serves on", () =>
+        {
+            (string certPath, string keyPath) = TestCert.Ensure();
+            var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = true, KernelRx = true };
+            var pipes = new ConcurrentQueue<(TcpConnection Conn, TlsConnectionDualPipe Pipe)>();
+            var ended = new SemaphoreSlim(0);   // not disposed: the second client's handler releases it after the test has ended
+            (int port, Reactor reactor, _) = TestServer.StartConfigured(EchoHandler(pipes, ended), Config, r => TlsService.Start(r, options));
+            Assert.True(ended.Wait(5_000), "the harness's probe never ended");   // so the pool is the clients' alone
+
+            TlsConnectionDualPipe old;
+            TcpConnection conn;
+            using (Tls first = Tls.Connect(port))
+            {
+                Assert.Equal("first", first.Exchange("first"));
+                (conn, old) = pipes.Last();
+            }
+            Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(reactor) == 0, 5_000), "the first connection was never let go");
+
+            using Tls second = Tls.Connect(port);
+            Assert.Equal("second", second.Exchange("second"));
+            (TcpConnection again, TlsConnectionDualPipe current) = pipes.Last();
+            Assert.True(ReferenceEquals(conn, again), "the next connection is another object, so this proves nothing");
+            Assert.True(current.Input is TlsProloguePipeReader, "the next life isn't on kTLS receive, so this proves nothing");
+            Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(again), 5_000), "the next life's handler never waited in a read");
+
+            Assert.True(Task.Run(async () => await old.DisposeAsync()).Wait(5_000), "the kept pipe's dispose never ended");
+
+            Assert.Equal("third", second.Exchange("third"));
+            Assert.True(!again.IsClosed, "the next life was closed");
+        }, skip: !ktls);
     }
 
     // 8 MiB flushed through the pipe to a client reading slowly; the test aborts the connection, TcpConnection.Abort(), once
@@ -140,6 +176,37 @@ internal static class TlsAbortTests
                 $"{got} bytes, then {end}, {(closeNotify ? "a close_notify" : "no close_notify")} [{report.Task.Result}]");
         }
     }
+
+    // The reader's dispose ends a read left parked by marking the connection closed, which leaves its write side open: the
+    // end is still to be decided. Abort() decides it, as for any connection its handler holds: the FIN now, not when the
+    // handler returns, which here waits for the client to have its end.
+    private static void ReaderDisposedThenAborted()
+    {
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Serve(kernelTx: false, out Task<bool> _, async (pipe, connection) =>
+        {
+            pipe.Output.Write(new byte[64 * 1024]);
+            await pipe.Output.FlushAsync();
+            _ = pipe.Input.ReadAsync().AsTask();   // parked: the client sends nothing more
+            await ((IAsyncDisposable)pipe.Input).DisposeAsync();
+            report.TrySetResult($"closed {connection.IsClosed}, write side ended {WriteSideEndedOf(connection)}");
+            connection.Abort();
+            await ended.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        }, out Client client);
+
+        using (client)
+        {
+            (long got, string end, bool closeNotify) = client.ReadToEnd();
+            ended.TrySetResult();
+            Assert.True(report.Task.Wait(5_000), "the handler never disposed its reader");
+            Assert.Equal("65536 bytes, then the end, no close_notify [closed True, write side ended False]",
+                $"{got} bytes, then {end}, {(closeNotify ? "a close_notify" : "no close_notify")} [{report.Task.Result}]");
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_WriteSideEnded")]
+    private static extern bool WriteSideEndedOf(TcpConnection conn);
 
     // 64 KiB flushed and read, then the pipe disposed, with nothing aborted: the client gets its close_notify.
     private static void CleanClose(bool kernelTx)

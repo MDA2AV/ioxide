@@ -135,6 +135,10 @@ public sealed class TlsConnectionDualPipe : IRingHostedPipe, IAsyncDisposable
             }
             else
             {
+                if (_conn.ReadParked && IsValid())
+                {
+                    _conn.MarkClosed();   // as the decrypting reader's dispose does: nothing else ends a read parked on a quiet peer
+                }
                 Input.Complete();
             }
 

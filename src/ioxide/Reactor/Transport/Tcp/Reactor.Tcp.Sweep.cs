@@ -56,8 +56,8 @@ public sealed unsafe partial class Reactor
     /// </summary>
     /// <remarks>
     /// The pass is over this reactor's own connections, as many slots as it has held at once, and made
-    /// only when something on one needs it: one of the two clocks, or a recv parked on -ENOBUFS waiting
-    /// for the buffers of the shared ring that connections their handler let go still hold. With a ring
+    /// only when something on one needs it: one of the two clocks, or a parked recv waiting for the
+    /// buffers of the shared ring that connections their handler let go still hold. With a ring
     /// per connection only those parked are looked at, as no other connection's buffers can serve them.
     /// A write shutdown deferred behind a flush is not a reason either: those are in a queue of their
     /// own, looked at on every tick.
@@ -75,7 +75,7 @@ public sealed unsafe partial class Reactor
         // Before the rescue: before 6.8 it takes the oldest waiter out of the line to restart it alone, and with one waiter
         // the walk would then see none and leave the buffers a let-go connection holds where they are.
         bool starved = _recvStarved.Count > 0;
-        if (starved && !_starvedRestarted)
+        if (starved && !_starvedRestarted && !CqOverflowed)   // as a pass: none armed while the overflow list holds any
         {
             RescueStarvedRecvs();
         }
@@ -190,7 +190,7 @@ public sealed unsafe partial class Reactor
     /// zero - and be recycled, with its slab freed or resized - while a SEND the kernel has not
     /// given back still points into it.
     ///
-    /// A recv parked on -ENOBUFS has no completion to wait for, and nothing to cancel, so
+    /// A parked recv (RearmStarvedRecvs) has no completion to wait for, and nothing to cancel, so
     /// <see cref="TcpSweep"/> runs that teardown itself.
     /// </remarks>
     private void TcpSweepClose(TcpConnection conn)

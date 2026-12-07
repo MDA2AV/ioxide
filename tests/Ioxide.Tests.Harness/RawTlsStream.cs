@@ -66,7 +66,15 @@ public sealed unsafe class RawTlsStream : Stream
             socket.ReceiveBufferSize = receiveBuffer;
         }
         socket.Connect(IPAddress.Loopback, port);
+        return Over(socket, alpn);
+    }
 
+    /// <summary>
+    /// Completes the handshake over a socket already connected, offering <paramref name="alpn"/>: for a server that has to
+    /// see the connection first, as a fleet that keeps only those its first reactor accepted. The stream owns the socket.
+    /// </summary>
+    public static RawTlsStream Over(Socket socket, string? alpn = null)
+    {
         nint ctx = SSL_CTX_new(TLS_method());
         nint ssl = SSL_new(ctx);
         var stream = new RawTlsStream(socket, ctx, ssl);

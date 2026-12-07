@@ -171,13 +171,7 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
         }
     }
 
-    private static readonly Action<object?> s_end = static state =>
-    {
-        if (Reactor.Current is not null)
-        {
-            ((TcpConnectionPipeWriter)state!).RunEnd();
-        }
-    };
+    private static readonly Action<object?> s_end = static state => ((TcpConnectionPipeWriter)state!).RunEnd();   // a stopped reactor drops it
 
     private bool Completed => Volatile.Read(ref _state) != Open;
 

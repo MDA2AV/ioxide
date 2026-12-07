@@ -34,6 +34,7 @@ internal static class TlsMoveTests
             }
             RegisterEcho(runner, $"{mode}, {"pipes"}, a ring per connection", options, Pipes, MoveFleet.Incremental(size: 2048), skip || !TestServer.KernelAtLeast(6, 12));
             RegisterOne(runner, mode, options, skip);
+            RegisterQueuedCloseNotify(runner, mode, options, skip);
         }
         RegisterOffReactor(runner);
         RegisterOvertakenComplete(runner, ktls);
@@ -100,6 +101,76 @@ internal static class TlsMoveTests
             }
             client.Dispose();
             MoveFleet.AwaitLive(fleet.B, 0);
+        }, skip);
+    }
+
+    // The writer completed behind a flush the kernel holds: its close_notify is queued, and the FIN deferred, on the reactor
+    // the connection is leaving. The send's end hands the connection over, and the reactor it comes to sends both. SslStream
+    // reads a bare FIN as it does a close_notify, so the client here is one that tells them apart.
+    private static void RegisterQueuedCloseNotify(Runner runner, string mode, Func<TlsOptions> options, bool skip)
+    {
+        runner.Test($"tls move: a close_notify queued behind a flush the kernel holds goes along with the move that flush's end makes, and the reactor it comes to sends it, then the FIN ({mode})", () =>
+        {
+            const int Answer = 1024 * 1024;
+            var services = new TlsService[2];
+            var queued = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var read = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var fleet = new MoveFleet(2, async conn =>
+            {
+                TlsSession session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
+                await using var pipe = new TlsConnectionDualPipe(conn, session);
+                ReadResult go = await pipe.Input.ReadAsync();
+                pipe.Input.AdvanceTo(go.Buffer.End);
+                TcpSockets.SetSendBuffer(conn.ClientFd, 64 * 1024);   // the answer's flush stays with the kernel until the client reads
+                byte[] chunk = new byte[64 * 1024];
+                for (int at = 0; at < Answer; at += chunk.Length)
+                {
+                    for (int i = 0; i < chunk.Length; i++)
+                    {
+                        chunk[i] = (byte)((at + i) % 251);
+                    }
+                    pipe.Output.Write(chunk);
+                }
+                Task<FlushResult> flush = pipe.Output.FlushAsync().AsTask();
+                pipe.Output.Complete();
+                Task<ReadResult> next = pipe.Input.ReadAsync().AsTask();   // parked, so the connection can move
+                queued.TrySetResult(!flush.IsCompleted);
+                await flush;
+                ReadResult bye = await next;
+                read.TrySetResult($"{Reactor.Current!.ShardIndex}{Encoding.ASCII.GetString(bye.Buffer.ToArray())}");
+                pipe.Input.AdvanceTo(bye.Buffer.End);
+            }, null, (i, reactor) => services[i] = TlsService.Start(reactor, options()));
+
+            using RawTlsStream client = RawTlsStream.Connect(fleet.Port, receiveBuffer: 64 * 1024);
+            client.Socket.ReceiveTimeout = 10_000;
+            TcpConnection conn = fleet.TakeAccepted();
+            client.Write("go"u8);
+            Assert.True(queued.Task.Wait(5_000), "the handler never completed its writer");
+            Assert.True(queued.Task.Result, "the flush was over at once, so nothing was queued behind it");
+            Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn) && Moves.HoldsNothingOf(conn), 5_000), "the handler never got to wait in a read");
+            Reactor other = fleet.Reactors[1 - conn.Reactor.ShardIndex];
+            Assert.True(Moves.Begin(conn, other, patient: true), "the move was refused");
+            Moves.WaitFor(conn, Moves.Waiting);
+            Assert.True(Moves.FlushOutstandingOf(conn), "the flush is over, so the move didn't wait for it");
+
+            var buffer = new byte[16 * 1024];
+            long total = 0;
+            for (int n; (n = client.Read(buffer)) > 0;)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    Assert.True(buffer[i] == (byte)((total + i) % 251), $"byte {total + i} is wrong");
+                }
+                total += n;
+            }
+            Assert.Equal((long)Answer, total);
+            Assert.True(client.CloseNotify, $"the end without a close_notify (SSL error {client.LastError}): {Moves.Describe(conn)}");
+            Assert.True(client.FinFollows(3_000), "no FIN right after the close_notify");
+            Assert.True(SpinWait.SpinUntil(() => Moves.IsOn(conn, other), 5_000), $"the connection never moved: {Moves.Describe(conn)}");
+
+            client.Write("bye"u8);
+            Assert.True(read.Task.Wait(5_000), "what the client sent after the end never reached the handler");
+            Assert.Equal($"{other.ShardIndex}bye", read.Task.Result);
         }, skip);
     }
 
@@ -302,45 +373,124 @@ internal static class TlsMoveTests
     }
 
     // The faulted case's sequence, completed cleanly, under kTLS send, whose writer is the connection's own: the Complete
-    // from the test thread goes to A, held there, and the dispose overtakes it on B.
+    // from the test thread goes to A, held there, and the dispose overtakes it on B. Its end runs there, so the handler,
+    // let go of on B once the dispose ends its read, finds the close_notify queued.
     private static void RegisterOvertakenComplete(Runner runner, bool ktls)
     {
-        runner.Test("tls move (kTLS send): a clean Complete from another thread, overtaken by the pipe's dispose on the connection's new reactor: what was written arrives", () =>
+        runner.Test("tls move (kTLS send): a clean Complete from another thread, overtaken by the pipe's dispose on the connection's new reactor: what was written, then a close_notify, then the FIN", () =>
         {
             TlsConnectionDualPipe? pipe = null;
             using MoveFleet fleet = PipeFleet(made => pipe = made, () => Options(kernelTx: true));
-            (SslStream client, TcpConnection conn) = Connect(fleet);
+            (RawTlsStream client, TcpConnection conn) = ConnectRaw(fleet);
             Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn) && Moves.HoldsNothingOf(conn) && !conn.Pinned && pipe is not null, 5_000), "the handler never got to wait");
 
-            Moves.Held a;
-            using (Moves.Hold(fleet.B))
-            {
-                Assert.True(Moves.Begin(conn, fleet.B), "the move was refused");
-                Moves.WaitFor(conn, Moves.Given);
-                a = Moves.Hold(fleet.A);   // the Complete goes where this thread sees the connection, A, and waits there
-                pipe!.Output.Write("half"u8);
-                pipe.Output.Complete();
-            }
-
+            Moves.Held a = CompleteInTransit(fleet, conn, pipe!);
             using (a)
             {
                 Assert.True(SpinWait.SpinUntil(() => Moves.IsOn(conn, fleet.B), 5_000), Moves.Describe(conn));
-                Assert.True(Task.Run(async () => await pipe.DisposeAsync()).Wait(5_000), "the pipe was never disposed");   // on B, ahead of it
+                Assert.True(Task.Run(async () => await pipe!.DisposeAsync()).Wait(5_000), "the pipe was never disposed");   // on B, ahead of it
             }
-            var buffer = new byte[4];
-            int got = 0;
-            for (int n; got < 4 && (n = client.Read(buffer, got, 4 - got)) > 0;)
-            {
-                got += n;
-            }
-            Assert.True(got == 4 && Encoding.ASCII.GetString(buffer) == "half", $"{got} of the 4 bytes written arrived before the end");
+            AssertWholeThenEnd(client);
             client.Dispose();
         }, !ktls);
+
+        (string Name, Func<TlsOptions> Options, bool Skip)[] modes =
+        [
+            ("BoringSSL", () => Options(), false),
+            ("kTLS send", () => Options(kernelTx: true), !ktls),
+            ("kTLS both ways", () => Options(kernelTx: true, kernelRx: true), !ktls),
+        ];
+        foreach ((string mode, Func<TlsOptions> options, bool skip) in modes)
+        {
+            // The handler disposes its pipe on B, then returns there: its release, which makes the FIN, comes before the end
+            // held on A. The dispose's Complete runs that end first, so the close_notify is queued ahead of the FIN.
+            runner.Test($"tls move ({mode}): a clean Complete from another thread in transit, then the pipe disposed by its handler, which returns, on the connection's new reactor, ahead of the end held where it was: what was written, then a close_notify, then the FIN", () =>
+            {
+                var end = new TaskCompletionSource();   // inline: the handler goes on on the thread that completes it
+                TlsConnectionDualPipe? pipe = null;
+                using MoveFleet fleet = PipeFleet(made => pipe = made, options, end.Task);
+                (RawTlsStream client, TcpConnection conn) = ConnectRaw(fleet);
+                Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn) && Moves.HoldsNothingOf(conn) && !conn.Pinned && pipe is not null, 5_000), "the handler never got to wait");
+
+                Moves.Held a = CompleteInTransit(fleet, conn, pipe!);
+                using (a)
+                {
+                    Assert.True(SpinWait.SpinUntil(() => Moves.IsOn(conn, fleet.B), 5_000), Moves.Describe(conn));
+                    end.SetResult();   // the dispose and the release go to B, where the connection is now
+                    Assert.True(SpinWait.SpinUntil(() => conn.IsClosed && Moves.WriteSideEndedOf(conn), 5_000), "the handler was never let go");
+                }
+                AssertWholeThenEnd(client);
+                client.Dispose();
+                MoveFleet.AwaitLive(fleet.A, 0);
+                MoveFleet.AwaitLive(fleet.B, 0);
+            }, skip);
+
+            if (mode == "BoringSSL")
+            {
+                continue;   // its writer encrypts on the reactor: what it holds can't go ahead of a cancel that overtakes its end
+            }
+
+            // The writer's Complete flushed what it held from the test thread, and the flush follows the connection to B, so
+            // the pipe's cancel there, ahead of the end held on A, puts its close_notify after those bytes.
+            runner.Test($"tls move ({mode}): a clean Complete from another thread in transit, then the pipe's cancel on the connection's new reactor, ahead of the end held where it was: what was written, then a close_notify, then the FIN", () =>
+            {
+                TlsConnectionDualPipe? pipe = null;
+                using MoveFleet fleet = PipeFleet(made => pipe = made, options);
+                (RawTlsStream client, TcpConnection conn) = ConnectRaw(fleet);
+                Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn) && Moves.HoldsNothingOf(conn) && !conn.Pinned && pipe is not null, 5_000), "the handler never got to wait");
+
+                Moves.Held a = CompleteInTransit(fleet, conn, pipe!);
+                using (a)
+                {
+                    Assert.True(SpinWait.SpinUntil(() => Moves.IsOn(conn, fleet.B), 5_000), Moves.Describe(conn));
+                    pipe!.Output.CancelPendingFlush();   // posted to B, where the connection is now
+                    Assert.True(SpinWait.SpinUntil(() => conn.IsClosed && Moves.WriteSideEndedOf(conn), 5_000), "the cancel never ended the connection");
+                }
+                AssertWholeThenEnd(client);
+                Assert.True(Task.Run(async () => await pipe!.DisposeAsync()).Wait(5_000), "the pipe was never disposed");
+                client.Dispose();
+                MoveFleet.AwaitLive(fleet.A, 0);
+                MoveFleet.AwaitLive(fleet.B, 0);
+            }, skip);
+        }
+    }
+
+    // The connection given to B, held, while the test thread writes "half" and completes the writer: its end goes where this
+    // thread sees the connection, A, held from then on. B is let go; the caller lets A go.
+    private static Moves.Held CompleteInTransit(MoveFleet fleet, TcpConnection conn, TlsConnectionDualPipe pipe)
+    {
+        Moves.Held a;
+        using (Moves.Hold(fleet.B))
+        {
+            Assert.True(Moves.Begin(conn, fleet.B), "the move was refused");
+            Moves.WaitFor(conn, Moves.Given);
+            a = Moves.Hold(fleet.A);
+            pipe.Output.Write("half"u8);
+            pipe.Output.Complete();
+        }
+        return a;
+    }
+
+    // The 4 bytes written, then a close_notify, then the FIN.
+    private static void AssertWholeThenEnd(RawTlsStream client)
+    {
+        client.Socket.ReceiveTimeout = 10_000;
+        var got = new MemoryStream();
+        var buffer = new byte[64];
+        for (int n; (n = client.Read(buffer)) > 0;)
+        {
+            got.Write(buffer, 0, n);
+        }
+        string answer = Encoding.ASCII.GetString(got.ToArray());
+        Assert.True(answer == "half", $"{answer.Length} of the 4 bytes written arrived before the end");
+        Assert.True(client.CloseNotify, $"the 4 bytes, then the end without a close_notify (SSL error {client.LastError})");
+        Assert.True(client.FinFollows(3_000), "no FIN right after the close_notify");
     }
 
     // Two reactors, each with its TLS service, whose handlers wrap the connection in a pipe and wait in a read: the pipe
-    // of one that completed its handshake (those the kernel put elsewhere are dropped before theirs).
-    private static MoveFleet PipeFleet(Action<TlsConnectionDualPipe> made, Func<TlsOptions>? options = null)
+    // of one that completed its handshake (those the kernel put elsewhere are dropped before theirs). Given an end, a
+    // handler waits for it instead, its read left parked, then disposes its pipe and returns.
+    private static MoveFleet PipeFleet(Action<TlsConnectionDualPipe> made, Func<TlsOptions>? options = null, Task? end = null)
     {
         options ??= () => Options();
         TlsService[] services = new TlsService[2];
@@ -351,6 +501,12 @@ internal static class TlsMoveTests
                 TlsSession session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
                 var pipe = new TlsConnectionDualPipe(conn, session);
                 made(pipe);
+                if (end is not null)
+                {
+                    await Task.WhenAny(pipe.Input.ReadAsync().AsTask(), end);
+                    await pipe.DisposeAsync();
+                    return;
+                }
                 while (!(await pipe.Input.ReadAsync()).IsCompleted)
                 {
                 }
@@ -461,6 +617,13 @@ internal static class TlsMoveTests
     {
         (Socket socket, TcpConnection conn) = fleet.Connect();
         return (Authenticate(socket), conn);
+    }
+
+    // A client that tells a close_notify from a bare FIN, of a connection the fleet's first reactor accepted.
+    private static (RawTlsStream Client, TcpConnection Conn) ConnectRaw(MoveFleet fleet)
+    {
+        (Socket socket, TcpConnection conn) = fleet.Connect();
+        return (RawTlsStream.Over(socket), conn);
     }
 
     private static SslStream Authenticate(Socket socket)

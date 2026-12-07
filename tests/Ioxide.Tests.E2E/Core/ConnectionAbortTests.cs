@@ -14,7 +14,7 @@ namespace Ioxide.Tests;
 /// <see cref="PipeReader.CancelPendingRead"/> and <see cref="PipeWriter.CancelPendingFlush"/> call. A read waiting on a
 /// quiet client, and a flush waiting on a client that stopped reading, end at once, where they waited for the client or
 /// for <see cref="TcpOptions.ReadTimeoutMs"/> and <see cref="TcpOptions.SendTimeoutMs"/>. The abort follows a connection
-/// that moved, and a reader or writer kept past its connection's life aborts nothing.
+/// that moved, and a reader or writer kept past its connection's life aborts or ends nothing.
 /// </summary>
 internal static class ConnectionAbortTests
 {
@@ -163,6 +163,34 @@ internal static class ConnectionAbortTests
 
             Assert.Equal("third", Exchange(second, "third"));
             Assert.True(!again.IsClosed, "the next life was closed");
+        });
+
+        // Its first Complete, so its end runs: on the reactor, where it would shut the next life's writing down.
+        runner.Test("abort: a writer kept past its connection's life ends nothing when it is completed: the object's next life goes on serving", () =>
+        {
+            var pipes = new ConcurrentQueue<(TcpConnection Conn, TcpConnectionDualPipe Pipe)>();
+            using var fleet = new MoveFleet(1, async conn =>
+            {
+                var pipe = new TcpConnectionDualPipe(conn);
+                pipes.Enqueue((conn, pipe));
+                await Echo(pipe, conn);   // completes the input only: the writer is never completed in its life
+            });
+
+            (Socket first, TcpConnection conn) = fleet.Connect();
+            Assert.Equal("first", Exchange(first, "first"));
+            TcpConnectionDualPipe old = pipes.Single(p => ReferenceEquals(p.Conn, conn)).Pipe;
+            first.Dispose();
+            MoveFleet.AwaitLive(fleet.A, 0);
+
+            (Socket second, TcpConnection again) = fleet.Connect();
+            Assert.True(ReferenceEquals(conn, again), "the next connection is another object, so this proves nothing");
+            Assert.Equal("second", Exchange(second, "second"));
+
+            old.Output.Complete();             // from the test's thread, for a life that has ended: its end is posted
+            Moves.On(fleet.A, () => { });      // behind it in the reactor's queue: it has run
+
+            Assert.Equal("third", Exchange(second, "third"));
+            Assert.True(!again.IsClosed && !Moves.WriteSideEndedOf(again), "the next life was ended");
         });
     }
 
