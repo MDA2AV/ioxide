@@ -22,6 +22,9 @@ internal static class HandlerRefTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_refs")]
     private static extern ref int RefsOf(TcpConnection conn);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "MarkClosed")]
+    private static extern void MarkClosed(TcpConnection conn);
+
     public static void Register(Runner runner)
     {
         foreach ((string how, Func<TcpConnection, Task> end) in Ends())
@@ -113,7 +116,7 @@ internal static class HandlerRefTests
                 int first = FirstByte(conn, snapshot);
                 if (first == 'A')
                 {
-                    conn.Reactor.ScheduleOnReactor(static c => ((TcpConnection)c!).MarkClosed(), conn);
+                    conn.Reactor.ScheduleOnReactor(static c => MarkClosed((TcpConnection)c!), conn);
                     aEnded.Release();
                     return;   // on the reactor thread, the MarkClosed still queued
                 }

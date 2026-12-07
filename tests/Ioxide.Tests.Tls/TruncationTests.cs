@@ -376,34 +376,43 @@ internal static class TruncationTests
     {
         foreach ((string mode, bool kernelTx) in new[] { ("BoringSSL", false), ("kTLS send", true) })
         {
-            bool tx = kernelTx;
-            string name = $"tls truncation ({mode}): a flushed record the socket took only in part arrives whole before a faulted Complete's FIN";
-            Action body = () =>
+            foreach (bool clean in new[] { false, true })
             {
-                RawEnd got = RecordTailThenFin(tx);
-                Assert.True(got.Answer.Length == Record,
-                    $"{got.Answer.Length} of {Record} bytes flushed arrived before the FIN (SSL error {got.SslError})");
-                Assert.True(!got.CloseNotify, "a close_notify after a faulted Complete");
-            };
+                bool tx = kernelTx, c = clean;
+                string name = c
+                    ? $"tls truncation ({mode}): a flushed record the socket took only in part arrives whole, then a clean Complete's close_notify, then the FIN"
+                    : $"tls truncation ({mode}): a flushed record the socket took only in part arrives whole before a faulted Complete's FIN";
+                Action body = () =>
+                {
+                    // A clean end waits for room to send its close_notify, which makes the cut a matter of timing: a few tries.
+                    for (int attempt = c ? 5 : 1; attempt > 0; attempt--)
+                    {
+                        RawEnd got = RecordTailThenFin(tx, c);
+                        Assert.True(got.Answer.Length == Record,
+                            $"{got.Answer.Length} of {Record} bytes flushed arrived before the end (SSL error {got.SslError})");
+                        Assert.True(got.CloseNotify == c, c ? "no close_notify after a clean Complete" : "a close_notify after a faulted Complete");
+                    }
+                };
 
-            if (tx)
-            {
-                runner.Pending(name, body,
-                    "#737: the kernel's TLS layer pushes a record's tail after the send completed, and shutdown(SHUT_WR) doesn't wait for it",
-                    failsWith: $"of {Record} bytes", skip: !ktls);
-            }
-            else
-            {
-                runner.Test(name, body);
+                if (tx)
+                {
+                    runner.Pending(name, body,
+                        "#737: the kernel's TLS layer pushes a record's tail after the send completed, and shutdown(SHUT_WR) doesn't wait for it",
+                        failsWith: $"of {Record} bytes", skip: !ktls);
+                }
+                else
+                {
+                    runner.Test(name, body);
+                }
             }
         }
     }
 
     private const int Record = 16 * 1024;   // one whole record's plaintext
 
-    // One record flushed, then the writer completed with a fault: the FIN alone. The client reads only once that end is made,
-    // or, over BoringSSL, whose flush waits for the client, once the flush waits.
-    private static RawEnd RecordTailThenFin(bool kernelTx)
+    // One record flushed, then the writer completed, cleanly (a close_notify, then the FIN) or with a fault (the FIN alone).
+    // The client reads only once that end is made, or, over BoringSSL, whose flush waits for the client, once the flush waits.
+    private static RawEnd RecordTailThenFin(bool kernelTx, bool clean)
     {
         (string certPath, string keyPath) = TestCert.Ensure();
         var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = kernelTx };
@@ -430,7 +439,7 @@ internal static class TruncationTests
                 ValueTask<FlushResult> flush = pipe.Output.FlushAsync();
                 ready.TrySetResult(tls.KernelTx);   // BoringSSL's flush waits for the client
                 await flush;
-                pipe.Output.Complete(new InvalidOperationException("the answer failed"));
+                pipe.Output.Complete(clean ? null : new InvalidOperationException("the answer failed"));
                 ended.TrySetResult();
 
                 while (true)

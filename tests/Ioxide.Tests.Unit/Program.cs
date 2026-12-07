@@ -12,6 +12,7 @@ internal static class Program
         var runner = new Runner();
 
         VersionTests.Register(runner);
+        LogCodeTests.Register(runner);
         SyscallErrnoTests.Register(runner);
         IoUringAbiTests.Register(runner);
         RingTests.Register(runner);

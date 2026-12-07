@@ -386,8 +386,9 @@ internal static class PipeReaderContractTests
             Assert.Equal($"served {rounds}", report.Task.Result);
         });
 
-        runner.Test("pipereader: a recv-queue overflow ends the read with an error, not a clean end", () =>
+        runner.Test("pipereader: a recv-queue overflow ends the read with an error, not a clean end, and is logged as IOX-TCP-001", () =>
         {
+            using var stderr = new StderrCapture();
             // The overflow dropped data, so the close after it is not the peer's: reported as a clean end,
             // a handler takes a truncated stream for a whole one.
             var parked = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -448,6 +449,8 @@ internal static class PipeReaderContractTests
                 Thread.Sleep(10);
             }
             Assert.True(conn.RecvOverflowed, "the queue never overflowed");
+            Assert.True(stderr.Text.Contains("IOX-TCP-001 recv queue overflow (RecvQueueEntries 8), closing the connection", StringComparison.Ordinal),
+                $"stderr had: [{stderr.Text}]");
             gate.SetResult();
 
             Assert.True(outcome.Task.Wait(TimeSpan.FromSeconds(10)), "the handler never finished reading");

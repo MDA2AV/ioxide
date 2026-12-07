@@ -419,7 +419,7 @@ internal static class ReactorLoopTests
 
             // The throwing one first, then every wait, all dispatched while the CQ held them all: one batch, after the throw.
             Assert.Equal($"throwing,wait, in one batch, waits ended {RingTimer.ETime}", verdict);
-            Assert.True(stderr.Text.Contains("[r0] ring op completion threw: System.InvalidOperationException: a completion that throws, on purpose"),
+            Assert.True(stderr.Text.Contains("[r0] IOX-CORE-002 ring op completion threw: System.InvalidOperationException: a completion that throws, on purpose"),
                 $"the throw was not reported as a post's is: [{stderr.Text}]");
         });
     }

@@ -47,7 +47,7 @@ internal static class H3NullAnswerTests
                     Console.SetError(original);
                 }
 
-                int reported = stderr.ToString().Split('\n').Count(line => line.StartsWith("[ioxide.http3] request handler faulted"));
+                int reported = stderr.ToString().Split('\n').Count(line => line.StartsWith("[ioxide.http3] IOX-H3-001 request handler faulted"));
                 Assert.True(reported == 1, $"stderr had: [{stderr}]");
             });
         }

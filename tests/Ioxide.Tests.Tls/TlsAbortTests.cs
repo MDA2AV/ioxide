@@ -3,7 +3,6 @@ using System.IO.Pipelines;
 using System.Collections.Concurrent;
 using System.Net.Security;
 using System.Net.Sockets;
-using System.Runtime.CompilerServices;
 using System.Text;
 using ioxide;
 using ioxide.tls;
@@ -38,11 +37,6 @@ internal static class TlsAbortTests
             runner.Test($"tls close ({how}): a pipe disposed once its flush has gone out, not aborted, still ends with close_notify",
                 () => CleanClose(kernelTx), skip: kernelTx && !ktls);
         }
-
-        runner.Test("tls close (BoringSSL): a connection closed without an abort, a write flushed after it, then the pipe disposed: nothing is encrypted after the close, and the close_notify decrypts",
-            ClosedThenWritten);
-        runner.Test("tls abort (BoringSSL): Abort() of a connection its TLS reader's dispose ended for the handler, a read parked, still ends it: what was flushed, then a bare FIN, the handler still running",
-            ReaderDisposedThenAborted);
 
         runner.Test("tls abort: a TLS pipe kept past its connection's life aborts nothing: its cancels leave the object's next life serving", () =>
         {
@@ -151,62 +145,6 @@ internal static class TlsAbortTests
                 $"{got} bytes, then {end}, {(closeNotify ? "a close_notify" : "no close_notify")} [{disposed.Task.Result}]");
         }
     }
-
-    // A connection closed for its handler without an abort (MarkClosed, as a reader's dispose with a read parked does): what
-    // is written and flushed after the close is dropped before it is encrypted, so the session's sequence is whole, and the
-    // close_notify the dispose still sends decrypts. (The re-review of #735.)
-    private static void ClosedThenWritten()
-    {
-        var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Serve(kernelTx: false, out Task<bool> _, async (pipe, connection) =>
-        {
-            pipe.Output.Write(new byte[64 * 1024]);
-            await pipe.Output.FlushAsync();
-            connection.MarkClosed();
-            pipe.Output.Write(new byte[1024]);
-            FlushResult late = await pipe.Output.FlushAsync();
-            report.TrySetResult($"late flush completed {late.IsCompleted}");
-        }, out Client client);
-
-        using (client)
-        {
-            (long got, string end, bool closeNotify) = client.ReadToEnd();
-            Assert.True(report.Task.Wait(5_000), "the handler never got past its late flush");
-            Assert.Equal("65536 bytes, then the end, a close_notify [late flush completed True]",
-                $"{got} bytes, then {end}, {(closeNotify ? "a close_notify" : "no close_notify")} [{report.Task.Result}]");
-        }
-    }
-
-    // The reader's dispose ends a read left parked by marking the connection closed, which leaves its write side open: the
-    // end is still to be decided. Abort() decides it, as for any connection its handler holds: the FIN now, not when the
-    // handler returns, which here waits for the client to have its end.
-    private static void ReaderDisposedThenAborted()
-    {
-        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        Serve(kernelTx: false, out Task<bool> _, async (pipe, connection) =>
-        {
-            pipe.Output.Write(new byte[64 * 1024]);
-            await pipe.Output.FlushAsync();
-            _ = pipe.Input.ReadAsync().AsTask();   // parked: the client sends nothing more
-            await ((IAsyncDisposable)pipe.Input).DisposeAsync();
-            report.TrySetResult($"closed {connection.IsClosed}, write side ended {WriteSideEndedOf(connection)}");
-            connection.Abort();
-            await ended.Task.WaitAsync(TimeSpan.FromSeconds(15));
-        }, out Client client);
-
-        using (client)
-        {
-            (long got, string end, bool closeNotify) = client.ReadToEnd();
-            ended.TrySetResult();
-            Assert.True(report.Task.Wait(5_000), "the handler never disposed its reader");
-            Assert.Equal("65536 bytes, then the end, no close_notify [closed True, write side ended False]",
-                $"{got} bytes, then {end}, {(closeNotify ? "a close_notify" : "no close_notify")} [{report.Task.Result}]");
-        }
-    }
-
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_WriteSideEnded")]
-    private static extern bool WriteSideEndedOf(TcpConnection conn);
 
     // 64 KiB flushed and read, then the pipe disposed, with nothing aborted: the client gets its close_notify.
     private static void CleanClose(bool kernelTx)

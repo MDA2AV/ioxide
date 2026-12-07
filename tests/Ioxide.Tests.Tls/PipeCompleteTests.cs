@@ -142,6 +142,11 @@ internal static class PipeCompleteTests
                     DirectAbort(m);
                 }, m.Skip, timeoutMs: 30_000);
 
+                runner.Test($"pipe dispose ({m.Name}): another task disposes the pipe while its handler waits in a read: what was flushed, then a close_notify, then the FIN, and the read ends at once", () =>
+                {
+                    DisposedUnderParkedRead(m);
+                }, m.Skip, timeoutMs: 30_000);
+
                 runner.Test($"pipe complete ({m.Name}): completing the writer while a flush of 8 MiB is out, then TcpConnection.Abort(): the flush goes on whole, then a bare FIN", () =>
                 {
                     EndedWhileFlushing(m, cancel: false);
@@ -607,6 +612,65 @@ internal static class PipeCompleteTests
         Assert.True(!client.CloseNotify && client.BareEof, "a close_notify came after TcpConnection.Abort()");
         Assert.True(client.LastError != RawTlsStream.SslErrorSsl, "the client met a record it couldn't decrypt");
         Assert.True(client.FinFollows(3_000), "the end was a reset, not a FIN");
+    }
+
+    // Another task disposes the pipe while its handler waits in a read, and the handler leaves the dispose to it. Ending the
+    // read side wakes that read inline, so the handler returns, and is let go, inside the dispose: the close_notify must be
+    // queued by then, or the release's FIN goes first. Under kTLS receive nothing else ends that read before the client does.
+    private static void DisposedUnderParkedRead(Mode mode)
+    {
+        (string certPath, string keyPath) = TestCert.Ensure();
+        var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = mode.KernelTx, KernelRx = mode.KernelRx };
+        var disposed = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readEnded = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        (int port, _, _) = TestServer.StartConfigured(async connection =>
+        {
+            TlsSession session;
+            try
+            {
+                session = await connection.Reactor.GetService<TlsService>()!.AcceptAsync(connection);
+            }
+            catch (IOException)
+            {
+                return;
+            }
+            var pipe = new TlsConnectionDualPipe(connection, session);
+            ReadResult go = await pipe.Input.ReadAsync();
+            pipe.Input.AdvanceTo(go.Buffer.End);
+            pipe.Output.Write("hello"u8);
+            await pipe.Output.FlushAsync();
+
+            ValueTask<ReadResult> read = pipe.Input.ReadAsync();   // the client sends nothing more
+            bool parked = !read.IsCompleted;
+            disposed.TrySetResult(Task.Run(async () => await pipe.DisposeAsync()));   // reaches the reactor behind this pass
+            string how;
+            try
+            {
+                how = (await read).IsCompleted ? "ended" : "returned unended";
+            }
+            catch (Exception e)
+            {
+                how = e.GetType().Name;
+            }
+            readEnded.TrySetResult(parked ? how : "over before the dispose");
+        }, Config, r => TlsService.Start(r, options));
+
+        using RawTlsStream client = RawTlsStream.Connect(port);
+        client.Write("go"u8);
+        long total = 0;
+        byte[] buffer = new byte[1024];
+        for (int n; (n = client.Read(buffer)) > 0;)
+        {
+            total += n;
+        }
+
+        Assert.True(disposed.Task.Wait(5_000) && disposed.Task.Result.Wait(5_000), "the pipe's dispose never finished");
+        Assert.True(readEnded.Task.Wait(2_000), "the handler's read was still parked after the pipe's dispose");
+        Assert.Equal("ended", readEnded.Task.Result);
+        Assert.Equal(5, total);
+        Assert.True(client.CloseNotify, $"{total} bytes, then {(client.BareEof ? $"the end without a close_notify (SSL error {client.LastError})" : "nothing")}");
+        Assert.True(client.LastError != RawTlsStream.SslErrorSsl, "the client met a record it couldn't decrypt");
+        Assert.True(client.FinFollows(3_000), "no FIN right after the close_notify");
     }
 
     // Complete from a thread-pool thread, which posts the end to the reactor: the 5 bytes written and not flushed go out,

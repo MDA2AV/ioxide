@@ -17,8 +17,8 @@ namespace Ioxide.Tests;
 /// </summary>
 internal static class HandlerFaultHookTests
 {
-    private const string Http2Line = "[ioxide.http2] request handler faulted";
-    private const string Nghttp3Line = "[ioxide.nghttp3] request handler faulted";
+    private const string Http2Line = "[ioxide.http2] IOX-H2-002 request handler faulted";
+    private const string Nghttp3Line = "[ioxide.nghttp3] IOX-NGH3-001 request handler faulted";
 
     public static void Register(Runner runner)
     {
