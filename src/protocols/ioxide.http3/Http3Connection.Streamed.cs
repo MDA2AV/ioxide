@@ -96,7 +96,7 @@ public sealed partial class Http3Connection
         catch (Exception exception)
         {
             await new ReactorSwitch(Reactor);
-            Console.Error.WriteLine($"[ioxide.http3] request handler faulted: {exception.GetBaseException().Message}");
+            Console.Error.WriteLine($"[ioxide.http3] IOX-H3-001 request handler faulted: {exception.GetBaseException().Message}");
             RetireBody(rs);
             await writer.FailAsync();
             StopReadingIfAnsweredEarly(rs);

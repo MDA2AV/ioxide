@@ -38,7 +38,7 @@ public unsafe partial class QuicEngineConnection
     private void OnCallbackFault(Exception e, string where)
     {
         // The exception in full here; the deferred reason is only a line in the teardown log.
-        Console.Error.WriteLine($"[ioxide.ngtcp2] {where} threw, connection will be closed: {e}");
+        Console.Error.WriteLine($"[ioxide.ngtcp2] IOX-NGTCP2-003 {where} threw, connection will be closed: {e}");
         _deferredFault ??= $"{where} threw {e.GetType().Name}";
     }
 

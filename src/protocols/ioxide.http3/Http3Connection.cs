@@ -680,7 +680,7 @@ public sealed partial class Http3Connection
             }
             catch (Exception e)
             {
-                Console.Error.WriteLine($"[ioxide.http3] request handler faulted: {e.GetBaseException().Message}");
+                Console.Error.WriteLine($"[ioxide.http3] IOX-H3-001 request handler faulted: {e.GetBaseException().Message}");
                 resp = new Http3Response { Status = 500 };
             }
 
@@ -713,7 +713,7 @@ public sealed partial class Http3Connection
             }
             catch (Exception e)
             {
-                Console.Error.WriteLine($"[ioxide.http3] request handler faulted: {e.GetBaseException().Message}");
+                Console.Error.WriteLine($"[ioxide.http3] IOX-H3-001 request handler faulted: {e.GetBaseException().Message}");
                 RetireBody(rs);
                 Submit(sid, new Http3Response { Status = 500 });
                 StopReadingIfAnsweredEarly(rs);
@@ -746,7 +746,7 @@ public sealed partial class Http3Connection
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[ioxide.http3] request handler faulted: {e.GetBaseException().Message}");
+            Console.Error.WriteLine($"[ioxide.http3] IOX-H3-001 request handler faulted: {e.GetBaseException().Message}");
             resp = new Http3Response { Status = 500 };
         }
 
@@ -776,7 +776,7 @@ public sealed partial class Http3Connection
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void AnswerNull(long streamId)
     {
-        Console.Error.WriteLine($"[ioxide.http3] request handler faulted: {new NullReferenceException().Message}");
+        Console.Error.WriteLine($"[ioxide.http3] IOX-H3-001 request handler faulted: {new NullReferenceException().Message}");
         Submit(streamId, new Http3Response { Status = 500 });
     }
 
@@ -1032,7 +1032,7 @@ public sealed partial class Http3Connection
 
     private void Fatal(string reason, ulong code = H3GeneralProtocolError)
     {
-        Console.Error.WriteLine($"[ioxide.http3] protocol error: {reason}");
+        Console.Error.WriteLine($"[ioxide.http3] IOX-H3-002 protocol error: {reason}");
         _fatal = true;
         _fatalCode = code;
     }

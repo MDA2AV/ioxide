@@ -104,7 +104,7 @@ public sealed unsafe partial class Reactor
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"[r{_id}] posted continuation threw: {ex}");
+                Console.Error.WriteLine($"[r{_id}] IOX-CORE-001 posted continuation threw: {ex}");
             }
         }
     }

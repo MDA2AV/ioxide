@@ -19,7 +19,7 @@ namespace ioxide.tls;
 /// read; this class only feeds it.
 /// </summary>
 /// <remarks>A read from another thread takes what is already decrypted there; decrypting and disposal run on the connection's reactor.</remarks>
-public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRecvListener
+public sealed class TlsDecryptingPipeReader : PipeReader, IRecvListener
 {
     private readonly TcpConnection _conn;
     private readonly TlsSession _session;
@@ -30,7 +30,7 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
     private bool _ended;           // the buffer is complete: close_notify, a closed connection or a fault
     private bool _completed;       // the caller is done with this reader
 
-    public TlsDecryptingPipeReader(TcpConnection connection, TlsSession session)
+    internal TlsDecryptingPipeReader(TcpConnection connection, TlsSession session)
     {
         _conn = connection ?? throw new ArgumentNullException(nameof(connection));
         _session = session ?? throw new ArgumentNullException(nameof(session));
@@ -128,10 +128,11 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IAsyncDisposable, IRec
 
     /// <summary>
     /// Ends the buffer and releases a connection read the caller left parked, if any - against a
-    /// peer that stays quiet nothing else ever would. With no read parked the connection is left as
-    /// it is: the handler's return is what ends it.
+    /// peer that stays quiet nothing else ever would. That ends the connection for its handler, and what
+    /// is written from then on is dropped, so <see cref="TlsConnectionDualPipe"/> calls it once its writer
+    /// has ended. With no read parked the connection is left as it is: the handler's return is what ends it.
     /// </summary>
-    public ValueTask DisposeAsync() => _conn.Reactor.OnReactorThread ? DisposeHere() : DisposeOnReactor();
+    internal ValueTask DisposeAsync() => _conn.Reactor.OnReactorThread ? DisposeHere() : DisposeOnReactor();
 
     private ValueTask DisposeHere()
     {

@@ -38,7 +38,7 @@ public unsafe partial class QuicEngineConnection
             return;
         }
 
-        Console.Error.WriteLine($"[ioxide.ngtcp2] {_deferredFault}; closing connection.");
+        Console.Error.WriteLine($"[ioxide.ngtcp2] IOX-NGTCP2-004 {_deferredFault}; closing connection.");
 
         // Our own fault, not the peer's, so it hears INTERNAL_ERROR rather than nothing at all.
         Teardown(WriteTransportFarewell(Ngtcp2.NGTCP2_ERR_INTERNAL));

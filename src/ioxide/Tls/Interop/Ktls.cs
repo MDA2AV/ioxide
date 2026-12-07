@@ -20,7 +20,6 @@ internal static unsafe class Ktls
     private const ushort TLS_1_3_VERSION = 0x0304;
     private const ushort TLS_CIPHER_AES_GCM_128 = 51;
     private const byte TLS_RECORD_TYPE_ALERT = 21;
-    private const int MSG_PEEK = 0x2;
 
     [DllImport("libc", SetLastError = true)]
     private static extern int setsockopt(int fd, int level, int optname, void* optval, uint optlen);
@@ -134,19 +133,19 @@ internal static unsafe class Ktls
         => Program(fd, TLS_TX, "TLS_TX", serverTrafficSecret, recordSequence: 0);
 
     /// <summary>
-    /// Whether the record a kTLS RX socket holds next is the peer's close_notify. A plain recv stops
-    /// at a non-data record with EIO and leaves it queued; this reads it with the control message
-    /// that carries its type, and leaves it there.
+    /// Reads the record a kTLS RX socket's recv stopped at with EIO, one that isn't application data: true when it is the
+    /// peer's close_notify. A plain recv leaves it at the head of the socket, so this doesn't wait; the control message
+    /// carries its type.
     /// </summary>
-    public static bool PeekCloseNotify(int fd)
+    public static bool ReadCloseNotify(int fd)
     {
-        byte* alert = stackalloc byte[2];
+        byte* alert = stackalloc byte[3];   // one byte past an alert: a record that holds more isn't one
 
         const int cmsgSpace = 24;   // CMSG_SPACE(1)
         byte* control = stackalloc byte[cmsgSpace];
         new Span<byte>(control, cmsgSpace).Clear();
 
-        var iov = new Native.iovec { iov_base = alert, iov_len = 2 };
+        var iov = new Native.iovec { iov_base = alert, iov_len = 3 };
         var msg = new Native.msghdr
         {
             msg_iov = &iov,
@@ -155,7 +154,7 @@ internal static unsafe class Ktls
             msg_controllen = cmsgSpace,
         };
 
-        if (Native.recvmsg(fd, &msg, MSG_PEEK | Native.MSG_DONTWAIT) != 2)
+        if (Native.recvmsg(fd, &msg, Native.MSG_DONTWAIT) != 2)
         {
             return false;
         }

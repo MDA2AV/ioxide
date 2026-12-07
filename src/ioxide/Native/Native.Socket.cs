@@ -44,6 +44,9 @@ public static unsafe partial class Native {
 
     // Off the ring: what a stopping reactor sends once its loop will not submit again.
     internal const int MSG_DONTWAIT = 0x40;
+
+    // A completion's negative errno as a log line prints it: the number, and what the kernel calls it.
+    internal static string Errno(int res) => $"{res} ({Marshal.GetPInvokeErrorMessage(-res)})";
     [DllImport("libc", SetLastError = true)] internal static extern long sendmsg(int fd, msghdr* msg, int flags);
 
     // Off the ring too: the kTLS RX handoff, and the peer's alert kTLS keeps.

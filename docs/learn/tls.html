@@ -254,6 +254,12 @@ if (tls.NegotiatedAlpn == "h2")
       <li><b>Linux <code>tls</code> kernel module</b> (<code>modprobe tls</code>; standard on
       mainstream distros). The TLS library needs nothing installed: BoringSSL ships in the
       package.</li>
+      <li><b>An end made right after a large answer can cut its last record.</b> When the client
+      reads slower than the server writes and the send buffer fills partway through a record, the
+      kernel reports the record as sent and pushes the rest of it later, but doesn't hold the FIN
+      behind it. An end made then (a close_notify, a faulted completion, an abort or the handler's
+      return) can lose that record, up to 16 KiB, and the close_notify with it: the client sees a
+      TLS error. It is a limit of the kernel's TLS; BoringSSL isn't affected.</li>
     </ul>
 
     <h2>Choosing a backend: kTLS, or BoringSSL both ways</h2>
@@ -347,10 +353,15 @@ if (tls.NegotiatedAlpn == "h2")
       are gone. The handshake waits for the rest of that record, for about a second and up to
       1 MiB; past either, or once the client's FIN is in, the connection silently keeps the
       userspace reader.</li>
-      <li>A non-application-data record - a TLS 1.3 <code>KeyUpdate</code>, or an alert - is only
-      retrievable through <code>recvmsg</code> with a control message. The TCP hot path uses
-      <code>IORING_OP_RECV</code>, which carries none, so the kernel refuses the read and the
-      connection dies. Clients that never send one are unaffected.</li>
+      <li>A record that isn't application data, an alert or a TLS 1.3 <code>KeyUpdate</code>, is only
+      handed over through <code>recvmsg</code> with a control message. The TCP hot path uses
+      <code>IORING_OP_RECV</code>, which carries none, so the kernel stops the read there and the
+      reactor reads that record itself. A <code>close_notify</code> ends the client's input as under
+      BoringSSL, and the handler can still answer. Any other alert ends the connection, and so does a
+      <code>KeyUpdate</code>: it isn't supported yet, and the kernel decrypts nothing more until it is
+      given the next key. A record that fails to decrypt ends the connection as the client's FIN
+      does, logged as <code>IOX-TLS-001</code>: the client gets no alert, where BoringSSL sends it
+      <code>bad_record_mac</code>, and the handler no error.</li>
     </ul>
     <p>There is also a known race: roughly one first connection in twelve fails outright. Measured,
     not fixed. Treat the flag as a research toggle rather than a deployment option.</p>

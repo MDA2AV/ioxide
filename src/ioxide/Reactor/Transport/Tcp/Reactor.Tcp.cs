@@ -81,6 +81,39 @@ public sealed unsafe partial class Reactor
     // differ on (where buffers come from and who returns them).
 
     private const int ENOBUFS = 105;
+    private const int EIO = 5;
+    private const int EBADMSG = 74, EMSGSIZE = 90;
+
+    // Under kTLS receive the kernel stops a recv with EIO at a record that isn't application data, and refuses one it can't
+    // take, which is logged: EBADMSG for one that doesn't decrypt, EMSGSIZE or EINVAL for a header no TLS record has. The
+    // connection then ends as after the client's FIN. True when it stays.
+    private bool KernelRxKeeps(TcpConnection conn, ushort gen, int res)
+    {
+        if (res is -EBADMSG or -EMSGSIZE or -EINVAL)
+        {
+            Console.Error.WriteLine($"[r{_id}] IOX-TLS-001 kTLS receive: a client record failed with {Native.Errno(res)}, closing the connection");
+        }
+        return res == -EIO && ReadControlRecord(conn, gen);
+    }
+
+    // Under kTLS receive a recv stops with EIO at a record that isn't application data, which waits at the head of the
+    // socket. A close_notify ends the client's input and leaves the connection, as BoringSSL's reader does: its recv is
+    // armed again past this batch, as one a full completion queue ended, to see the FIN. Anything else ends the
+    // connection, a KeyUpdate included, as the kernel decrypts nothing more until it has the next key. One ended for its
+    // handler ends here, unless its own close_notify still waits behind a flush, which the teardown would drop.
+    private bool ReadControlRecord(TcpConnection conn, ushort gen)
+    {
+        // Not one past the close_notify: the client is past its end, and reading each would cost a syscall and a pass.
+        if ((conn.IsClosed && !conn.WriteShutdownDeferred) || conn.InputEnded || !ioxide.tls.Ktls.ReadCloseNotify(conn.ClientFd))
+        {
+            return false;
+        }
+
+        EndMove(conn);   // one whose cancel this EIO beat is off: no read waits for it now, and the cancel finds nothing
+        conn.EndInput();
+        ParkStarvedRecv(conn, gen, ringEmpty: false);
+        return true;
+    }
 
     // Connections whose multishot recv died on -ENOBUFS, or that a full completion queue ended (OnRecvEnded), packed
     // (gen << 32 | slot), oldest first, both modes (#93). RearmStarvedRecvs restarts them from the loop as buffers they
@@ -144,7 +177,7 @@ public sealed unsafe partial class Reactor
             {
                 ReturnBufferDirect(bid);
             }
-            if (conn != null)
+            if (conn != null && !(conn.KernelRx && KernelRxKeeps(conn, gen, res)))
             {
                 CloseFromRecv(conn);
             }
@@ -161,10 +194,11 @@ public sealed unsafe partial class Reactor
             return;
         }
 
-        if (conn.IsClosed)
+        if (conn.IsClosed || conn.InputEnded)
         {
-            // Nobody reads a connection that has ended for its handler: what its peer sends until its FIN goes straight
-            // back. Queued, RecvQueueEntries of it would end the connection, and with it what is still being sent.
+            // Nobody reads a connection that has ended for its handler, or whose peer ended its input: what its peer sends
+            // until its FIN goes straight back. Queued, RecvQueueEntries of it would end the connection, and with it what is
+            // still being sent.
             if (hasBuf)
             {
                 ReturnBufferDirect(bid);
@@ -249,7 +283,7 @@ public sealed unsafe partial class Reactor
             }
 
             // Peer EOF / recv error - the per-conn ring is freed in Recycle.
-            if (conn != null)
+            if (conn != null && !(conn.KernelRx && KernelRxKeeps(conn, gen, res)))
             {
                 CloseFromRecv(conn);
             }
@@ -272,7 +306,7 @@ public sealed unsafe partial class Reactor
             conn.KernelDone![bid] = true;
         }
 
-        if (conn.IsClosed)
+        if (conn.IsClosed || conn.InputEnded)
         {
             // Nobody reads a connection that has ended for its handler, as in shared mode: the slice is not queued, and its
             // buffer goes back once the kernel is done with it, unless something queued before still holds it.
@@ -359,7 +393,7 @@ public sealed unsafe partial class Reactor
             if (!_acceptPauseReported)
             {
                 _acceptPauseReported = true;
-                Console.Error.WriteLine($"[r{_id}] accept failed ({res}): out of file descriptors or memory, retrying every {TickMs} ms");
+                Console.Error.WriteLine($"[r{_id}] IOX-TCP-004 accept failed with {Native.Errno(res)}: out of file descriptors or memory, retrying every {TickMs} ms");
             }
             if (!more)
             {
@@ -369,7 +403,7 @@ public sealed unsafe partial class Reactor
         }
         else
         {
-            Console.Error.WriteLine($"[r{_id}] accept error: {res}");
+            Console.Error.WriteLine($"[r{_id}] IOX-TCP-005 accept failed with {Native.Errno(res)}");
         }
         if (!more)
         {

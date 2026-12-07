@@ -169,7 +169,7 @@ public sealed class RingPool<T> : IDisposable where T : class
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[ioxide] ring pool: disposing a {typeof(T).Name} a renter on a stopped reactor gave back threw: {e.Message}");
+            Console.Error.WriteLine($"[ioxide] IOX-CORE-005 ring pool: disposing a {typeof(T).Name} a renter on a stopped reactor gave back threw: {e.Message}");
         }
     }
 

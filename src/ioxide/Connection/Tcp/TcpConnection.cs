@@ -131,8 +131,13 @@ public sealed unsafe partial class TcpConnection
     /// closed, one the kernel is still sending included, and what is written or received from then on is dropped. Reactor
     /// thread only.
     /// </summary>
-    public void MarkClosed()
+    internal void MarkClosed()
     {
+        if (Volatile.Read(ref _closed) == 1)
+        {
+            return;   // the end runs once: a call from inside its own wake, or a later one, has nothing to do
+        }
+
         Volatile.Write(ref _closed, 1);
 
         DeliverRead();   // after the store: the read it wakes, or the next one, sees closed = true
@@ -438,6 +443,8 @@ public sealed unsafe partial class TcpConnection
         Volatile.Write(ref _readWaiter, null);
         Volatile.Write(ref _pending, 0);
         Volatile.Write(ref _closed, 0);
+        Volatile.Write(ref _inputEnded, 0);
+        KernelRx = false;
         Volatile.Write(ref _recvOverflowed, 0);
         Volatile.Write(ref _flushArmed, 0);
         Volatile.Write(ref _flushInProgress, 0);

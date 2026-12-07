@@ -24,7 +24,6 @@ public sealed unsafe class TlsSession : IDisposable
     private bool _disposed;
 
     private GCHandle _handle;   // roots this session so the keylog callback can reach it via SSL ex_data
-    private readonly int _fd;   // the connection's fd, where kTLS keeps the peer's alerts
     private readonly TcpConnection _conn;
 
     /// <summary>The captured TLS 1.3 server traffic secret (set by the keylog callback during the handshake).</summary>
@@ -52,36 +51,28 @@ public sealed unsafe class TlsSession : IDisposable
     /// </remarks>
     public bool KernelTx { get; private set; }
 
-    internal void MarkKernelRx() => KernelRx = true;
+    internal void MarkKernelRx()
+    {
+        KernelRx = true;
+        _conn.KernelRx = true;   // the reactor reads what its recv stops at
+    }
 
     /// <summary>True once the peer sent close_notify.</summary>
     /// <remarks>
-    /// Under kTLS RX the kernel holds the peer's alerts: a plain recv stops at one with EIO, which
-    /// ends the read side with the alert still queued. Asked after that, this reads it, once.
+    /// Under kTLS RX the kernel holds the peer's alerts: a plain recv stops at one with EIO, and the reactor reads it then.
+    /// A close_notify ends the connection's input there.
     /// </remarks>
     public bool Closed
     {
         // The BoringSSL reader asks per recv, so this stays two field reads there.
-        get => _closed || (KernelRx && PeekKernelCloseNotify());
+        get => _closed || (KernelRx && _conn.InputEnded && IsCurrentLife);
         private set => _closed = value;
     }
 
     private bool _closed;
-    private bool _alertPeeked;
-    private readonly int _generation;   // the connection's life this session belongs to; _fd is someone else's after it
+    private readonly int _generation;   // the connection's life this session belongs to
 
     internal bool IsCurrentLife => _conn.Generation == _generation;
-
-    private bool PeekKernelCloseNotify()
-    {
-        if (_alertPeeked || _conn is not { IsClosed: true } conn || conn.Generation != _generation)
-        {
-            return false;
-        }
-        _alertPeeked = true;
-        _closed = Ktls.PeekCloseNotify(_fd);
-        return _closed;
-    }
 
     /// <summary>
     /// The protocol ALPN settled on, or null when the client offered none this port serves. This
@@ -324,7 +315,6 @@ public sealed unsafe class TlsSession : IDisposable
         _rbio = rbio;
         _wbio = wbio;
         _conn = conn;
-        _fd = conn.ClientFd;
         _generation = conn.Generation;
     }
 
@@ -639,14 +629,16 @@ public sealed unsafe class TlsSession : IDisposable
 
     /// <summary>
     /// Ends the writing as TLS asks: a close_notify after what was flushed, then the FIN; the read side stays open. What was
-    /// written and not flushed isn't sent, and then the FIN goes alone, so a cut answer isn't certified whole. For a
-    /// handler that writes with <see cref="Write"/>, as <see cref="Dispose"/> sends no close_notify. Reactor thread only: from
-    /// another, switch to it first (<c>await new ReactorSwitch(connection.RingHost)</c>).
+    /// written and not flushed isn't sent, and then no close_notify goes before the FIN, so a cut answer isn't certified
+    /// whole. After a client record failed to decrypt, BoringSSL's fatal alert goes in place of the close_notify, unless
+    /// records were left unflushed. For a handler that writes with <see cref="Write"/>, as <see cref="Dispose"/> sends no
+    /// close_notify. Reactor thread only: from another, switch to it first (<c>await new ReactorSwitch(connection.RingHost)</c>).
     /// </summary>
     public void ShutdownWrite() => EndWrites(default, closeNotify: !_conn.HasUnflushed);
 
     // The one place a close_notify is made, never once the FIN is decided or one is on the ring: the kTLS alert, or over
-    // BoringSSL what the writer still holds and the close_notify, queued to go out after what the kernel has. Reactor thread.
+    // BoringSSL what the writer still holds and the close_notify, queued to go out after what the kernel has. Over BoringSSL
+    // an end without one still sends what BoringSSL made itself, as a fatal alert. Reactor thread.
     internal void EndWrites(ReadOnlySpan<byte> unflushed, bool closeNotify)
     {
         if (!IsCurrentLife)
@@ -654,9 +646,17 @@ public sealed unsafe class TlsSession : IDisposable
             return;
         }
 
-        if (closeNotify && !_conn.WriteSideEnded && !_conn.CloseNotifyInFlight && !_disposed)
+        if (!_conn.WriteSideEnded && !_conn.CloseNotifyInFlight && !_disposed)
         {
-            if (KernelTx)
+            if (!KernelTx)
+            {
+                // Not past records left unflushed, which don't go: what BoringSSL sealed after them wouldn't decrypt.
+                if (!_conn.HasUnflushed && EncryptTail(unflushed, closeNotify) is { } records)
+                {
+                    _conn.QueueCloseNotify(records);
+                }
+            }
+            else if (closeNotify)
             {
                 // BoringSSL decides here too: none after the fatal alert it made, with keys the kernel doesn't have, for a
                 // record of the peer's that failed to decrypt.
@@ -669,35 +669,29 @@ public sealed unsafe class TlsSession : IDisposable
                     BoringSsl.ERR_clear_error();   // the reactor's error queue is every connection's
                 }
             }
-            else if (EncryptTail(_conn.IsClosed ? default : unflushed) is { } records)
-            {
-                _conn.QueueCloseNotify(records);
-            }
         }
         _conn.ShutdownWrite();
     }
 
-    // Plaintext, then the close_notify, in a pinned array the ring sends; null when there are none.
-    private byte[]? EncryptTail(ReadOnlySpan<byte> unflushed)
+    // What BoringSSL has left to send, in a pinned array the ring sends; null when there is none. With a close_notify, the
+    // plaintext not flushed and the close_notify; either way what BoringSSL made itself and nothing sent, as the fatal alert
+    // a record of the peer's that failed to decrypt leaves, which a failed session sends in place of the rest.
+    private byte[]? EncryptTail(ReadOnlySpan<byte> unflushed, bool closeNotify)
     {
         // SSL_shutdown mid-handshake would leave an error on the reactor's shared queue.
-        if (BoringSsl.SSL_in_init(_ssl) != 0)
+        if (closeNotify && BoringSsl.SSL_in_init(_ssl) == 0)
         {
-            return null;
-        }
-
-        fixed (byte* p = unflushed)
-        {
-            if (unflushed.Length > 0 && BoringSsl.Write(_ssl, p, unflushed.Length, out _) <= 0)
+            fixed (byte* p = unflushed)
             {
-                BoringSsl.ERR_clear_error();   // the reactor's error queue is every connection's
-                return null;
+                if (unflushed.Length > 0 && BoringSsl.Write(_ssl, p, unflushed.Length, out _) <= 0)
+                {
+                    BoringSsl.ERR_clear_error();   // a failed session encrypts nothing more, nor a close_notify
+                }
+                else if (BoringSsl.SSL_shutdown(_ssl) < 0)
+                {
+                    BoringSsl.ERR_clear_error();   // the plaintext's records still go, without a close_notify
+                }
             }
-        }
-
-        if (BoringSsl.SSL_shutdown(_ssl) < 0)
-        {
-            BoringSsl.ERR_clear_error();   // the plaintext's records still go, without a close_notify
         }
 
         int pending = (int)BoringSsl.BIO_ctrl_pending(_wbio);

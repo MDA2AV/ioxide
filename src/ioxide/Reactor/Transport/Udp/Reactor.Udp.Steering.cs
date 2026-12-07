@@ -92,7 +92,7 @@ public sealed unsafe partial class Reactor
                 if (remaining <= 0 || !Monitor.Wait(gate.Lock, remaining))
                 {
                     Console.Error.WriteLine(
-                        $"[r{_id}] quic: waited {QuicSteeringTurnTimeoutMs} ms for reactor {gate.Turn} "
+                        $"[r{_id}] IOX-QUIC-003 quic: waited {QuicSteeringTurnTimeoutMs} ms for reactor {gate.Turn} "
                         + "to bind; giving up on connection-id steering and falling back to "
                         + "cross-reactor forwarding");
                     gate.Abandoned = true;
@@ -202,7 +202,7 @@ public sealed unsafe partial class Reactor
         if (setsockopt(fd, SOL_SOCKET, SO_ATTACH_REUSEPORT_CBPF, fprog, 16) < 0)
         {
             Console.Error.WriteLine(
-                $"[r{_id}] quic: could not attach connection-id steering; falling back to "
+                $"[r{_id}] IOX-QUIC-004 quic: could not attach connection-id steering; falling back to "
                 + "cross-reactor forwarding, which is correct but costs a hop per datagram");
             return;
         }

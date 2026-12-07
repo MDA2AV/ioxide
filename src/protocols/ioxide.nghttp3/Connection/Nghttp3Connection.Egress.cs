@@ -27,7 +27,7 @@ public sealed partial class Nghttp3Connection
         // A stream that closed while its handler ran was a cancelled request, not a failed connection.
         if (submitResult != 0 && submitResult != Nghttp3.NGHTTP3_ERR_STREAM_NOT_FOUND)
         {
-            Console.Error.WriteLine($"[ioxide.nghttp3] submit_response failed: {Nghttp3.StrError(submitResult)}");
+            Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-008 submit_response failed: {Nghttp3.StrError(submitResult)}");
             FailProtocol(submitResult);
         }
     }
@@ -57,7 +57,7 @@ public sealed partial class Nghttp3Connection
                 long producedBytes = Nghttp3.ih3_writev(_nghttp3Handle, &streamId, &fin, egressPointer, (nuint)_egress.Length);
                 if (producedBytes < 0)
                 {
-                    Console.Error.WriteLine($"[ioxide.nghttp3] writev failed: {Nghttp3.StrError((int)producedBytes)}");
+                    Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-009 writev failed: {Nghttp3.StrError((int)producedBytes)}");
                     FailProtocol((int)producedBytes);
                     return producedAnything;
                 }

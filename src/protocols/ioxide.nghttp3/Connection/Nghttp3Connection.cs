@@ -102,7 +102,7 @@ public sealed partial class Nghttp3Connection : IDisposable
         Action<Nghttp3Request, Exception>? onFault = _options.OnHandlerFault;
         if (onFault is null)
         {
-            Console.Error.WriteLine($"[ioxide.nghttp3] request handler faulted: {exception.GetBaseException().Message}");
+            Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-001 request handler faulted: {exception.GetBaseException().Message}");
             return;
         }
 
@@ -246,7 +246,7 @@ public sealed partial class Nghttp3Connection : IDisposable
         int shutdownResult = Nghttp3.ih3_shutdown(_nghttp3Handle);
         if (shutdownResult != 0)
         {
-            Console.Error.WriteLine($"[ioxide.nghttp3] shutdown failed: {Nghttp3.StrError(shutdownResult)}");
+            Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-007 shutdown failed: {Nghttp3.StrError(shutdownResult)}");
             FailProtocol(shutdownResult);
             return;
         }
@@ -305,7 +305,7 @@ public sealed partial class Nghttp3Connection : IDisposable
         long qpackDecoderStreamId = _quicConnection.OpenUniStream();
         if (controlStreamId < 0 || qpackEncoderStreamId < 0 || qpackDecoderStreamId < 0)
         {
-            Console.Error.WriteLine("[ioxide.nghttp3] failed to open control/QPACK uni streams");
+            Console.Error.WriteLine("[ioxide.nghttp3] IOX-NGH3-005 failed to open control/QPACK uni streams");
             return false;
         }
 
@@ -314,7 +314,7 @@ public sealed partial class Nghttp3Connection : IDisposable
         string? protocol = _quicConnection.NegotiatedProtocol;
         if (protocol != "h3" && !_quicConnection.IsClosed)
         {
-            Console.Error.WriteLine($"[ioxide.nghttp3] protocol error: negotiated '{protocol ?? "(none)"}', not h3");
+            Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-003 protocol error: negotiated '{protocol ?? "(none)"}', not h3");
             _peerCode = H3GeneralProtocolError;   // the caller's FailInternal keeps it: the first failure wins
             return false;
         }
@@ -336,14 +336,14 @@ public sealed partial class Nghttp3Connection : IDisposable
             (ulong)_options.QpackDynamicTableCapacity, (ulong)_options.QpackBlockedStreams);
         if (_nghttp3Handle == 0)
         {
-            Console.Error.WriteLine("[ioxide.nghttp3] engine init failed");
+            Console.Error.WriteLine("[ioxide.nghttp3] IOX-NGH3-004 engine init failed");
             return false;
         }
 
         int bindResult = Nghttp3.ih3_bind_streams(_nghttp3Handle, controlStreamId, qpackEncoderStreamId, qpackDecoderStreamId);
         if (bindResult != 0)
         {
-            Console.Error.WriteLine($"[ioxide.nghttp3] bind streams failed: {Nghttp3.StrError(bindResult)}");
+            Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-006 bind streams failed: {Nghttp3.StrError(bindResult)}");
             return false;
         }
         return true;

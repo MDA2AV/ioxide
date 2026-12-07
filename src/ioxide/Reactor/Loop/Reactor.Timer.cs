@@ -44,7 +44,7 @@ public sealed unsafe partial class Reactor
             }
             catch (Exception e)
             {
-                Console.Error.WriteLine($"[r{_id}] ticker faulted: {e.Message}");
+                Console.Error.WriteLine($"[r{_id}] IOX-CORE-003 ticker faulted: {e.Message}");
             }
         }
     }

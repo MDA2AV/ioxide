@@ -112,7 +112,7 @@ public unsafe partial class QuicEngineConnection
 
         if (_outRetained > _outRetainedCeiling)
         {
-            Console.Error.WriteLine("[ioxide.ngtcp2] send retention backstop exceeded (producer ignored backpressure); closing connection.");
+            Console.Error.WriteLine("[ioxide.ngtcp2] IOX-NGTCP2-001 send retention backstop exceeded (producer ignored backpressure); closing connection.");
 
             // What the cycle queued before the flood goes out ahead of the close, as it would have
             // had it been packetized on the spot.

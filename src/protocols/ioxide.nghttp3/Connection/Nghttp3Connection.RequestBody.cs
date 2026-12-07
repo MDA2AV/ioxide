@@ -46,7 +46,7 @@ public sealed partial class Nghttp3Connection
         int result = Nghttp3.ih3_shutdown_stream_read(_nghttp3Handle, request.StreamId);
         if (result < 0)
         {
-            Console.Error.WriteLine($"[ioxide.nghttp3] shutdown_stream_read failed: {Nghttp3.StrError(result)}");
+            Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-013 shutdown_stream_read failed: {Nghttp3.StrError(result)}");
             FailProtocol(result);
             return;
         }
