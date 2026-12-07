@@ -74,6 +74,39 @@ internal static class TlsAbortTests
             Assert.Equal("third", second.Exchange("third"));
             Assert.True(!again.IsClosed, "the next life was closed");
         });
+
+        // Under kTLS receive the dispose ends a read parked on the connection, and the pooled object's next life has one
+        // parked too: a pipe kept past its life, disposed again there, has to leave it alone.
+        runner.Test("tls pipe (kTLS both ways): a pipe kept past its connection's life, disposed again in the next one, ends nothing there: its read parked serves on", () =>
+        {
+            (string certPath, string keyPath) = TestCert.Ensure();
+            var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = true, KernelRx = true };
+            var pipes = new ConcurrentQueue<(TcpConnection Conn, TlsConnectionDualPipe Pipe)>();
+            var ended = new SemaphoreSlim(0);   // not disposed: the second client's handler releases it after the test has ended
+            (int port, Reactor reactor, _) = TestServer.StartConfigured(EchoHandler(pipes, ended), Config, r => TlsService.Start(r, options));
+            Assert.True(ended.Wait(5_000), "the harness's probe never ended");   // so the pool is the clients' alone
+
+            TlsConnectionDualPipe old;
+            TcpConnection conn;
+            using (Tls first = Tls.Connect(port))
+            {
+                Assert.Equal("first", first.Exchange("first"));
+                (conn, old) = pipes.Last();
+            }
+            Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(reactor) == 0, 5_000), "the first connection was never let go");
+
+            using Tls second = Tls.Connect(port);
+            Assert.Equal("second", second.Exchange("second"));
+            (TcpConnection again, TlsConnectionDualPipe current) = pipes.Last();
+            Assert.True(ReferenceEquals(conn, again), "the next connection is another object, so this proves nothing");
+            Assert.True(current.Input is TlsProloguePipeReader, "the next life isn't on kTLS receive, so this proves nothing");
+            Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(again), 5_000), "the next life's handler never waited in a read");
+
+            Assert.True(Task.Run(async () => await old.DisposeAsync()).Wait(5_000), "the kept pipe's dispose never ended");
+
+            Assert.Equal("third", second.Exchange("third"));
+            Assert.True(!again.IsClosed, "the next life was closed");
+        }, skip: !ktls);
     }
 
     // 8 MiB flushed through the pipe to a client reading slowly; the test aborts the connection, TcpConnection.Abort(), once
