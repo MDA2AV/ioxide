@@ -106,7 +106,7 @@ public sealed class PgPool : IDisposable
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[pg] connect to {_options.Host}:{_options.Port} failed: {e.Message}");
+            Console.Error.WriteLine($"[pg] IOX-PG-001 connect to {_options.Host}:{_options.Port} failed: {e.Message}");
             _reopenAtMs = Native.MonotonicMs + BackoffMs();   // jittered backoff before the next attempt
         }
         finally

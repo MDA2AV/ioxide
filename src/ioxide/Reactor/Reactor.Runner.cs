@@ -188,7 +188,7 @@ public sealed unsafe partial class Reactor
             }
             catch (Exception e)
             {
-                Console.Error.WriteLine($"[r{_id}] stopper faulted: {e.Message}");
+                Console.Error.WriteLine($"[r{_id}] IOX-CORE-004 stopper faulted: {e.Message}");
             }
         }
     }

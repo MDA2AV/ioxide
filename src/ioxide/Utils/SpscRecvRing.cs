@@ -21,6 +21,8 @@ public sealed unsafe class SpscRecvRing
 
     private readonly Item[] _items;
     private readonly int _mask;
+
+    internal int Capacity => _mask + 1;
     private long _tail;
     private long _head;
 

@@ -116,7 +116,7 @@ public sealed unsafe partial class Reactor
     }
 
     private void ReportNoLockedMemory()
-        => Console.Error.WriteLine($"[r{_id}] connection shed: registering its buffer ring failed with ENOMEM (raise RLIMIT_MEMLOCK, `ulimit -l`)");
+        => Console.Error.WriteLine($"[r{_id}] IOX-TCP-006 connection shed: registering its buffer ring failed with ENOMEM (raise RLIMIT_MEMLOCK, `ulimit -l`)");
 
     private void TeardownConnectionBufRing(TcpConnection conn)
     {

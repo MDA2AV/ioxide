@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using ioxide;
@@ -709,6 +710,9 @@ internal static class CoreTests
         public TcpConnection? Conn;
         public int Go, Closed, Skew;
 
+        [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "MarkClosed")]
+        private static extern void MarkClosed(TcpConnection conn);
+
         public async Task CloseSideAsync(RingTimer timer, int rounds)
         {
             for (int i = 1; i <= rounds; i++)
@@ -723,7 +727,7 @@ internal static class CoreTests
                     Thread.SpinWait(1);
                 }
 
-                Conn!.MarkClosed();
+                MarkClosed(Conn!);
                 Volatile.Write(ref Closed, i);
             }
         }

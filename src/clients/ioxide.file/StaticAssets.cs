@@ -75,7 +75,7 @@ public sealed class StaticAssets : IDisposable
             }
             catch (Exception e)
             {
-                Console.Error.WriteLine($"[ioxide] asset reload failed, keeping current snapshot: {e.Message}");
+                Console.Error.WriteLine($"[ioxide] IOX-FILE-001 asset reload failed, keeping current snapshot: {e.Message}");
                 return;
             }
 

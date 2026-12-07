@@ -288,7 +288,7 @@ public sealed unsafe partial class Reactor : IRingHost
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ReportCompletionThrew(Exception e)
     {
-        Console.Error.WriteLine($"[r{_id}] ring op completion threw: {e}");
+        Console.Error.WriteLine($"[r{_id}] IOX-CORE-002 ring op completion threw: {e}");
     }
 
     // The stop's: each op still in the table ends through its own completion, as a cancelled one does while running.

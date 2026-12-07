@@ -45,6 +45,23 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
 
     private int _pending;
     private int _closed;
+    private int _inputEnded;   // the peer's close_notify under kTLS receive: what it sends is over, the connection isn't
+
+    // Its records decrypted by the kernel, whose recv stops with EIO at one that isn't application data (Reactor.Tcp).
+    internal bool KernelRx;
+
+    // What the peer sends is over: the connection ended, or the peer's close_notify ended its input.
+    private bool InputOver => Volatile.Read(ref _closed) != 0 || Volatile.Read(ref _inputEnded) != 0;
+
+    internal bool InputEnded => Volatile.Read(ref _inputEnded) != 0;
+
+    // The peer's close_notify under kTLS receive ends its input and leaves the connection, as BoringSSL's reader leaves
+    // it: the handler can still answer. Reactor thread.
+    internal void EndInput()
+    {
+        Volatile.Write(ref _inputEnded, 1);
+        DeliverRead();   // after the store: the read it wakes, or the next one, sees the end
+    }
 
     private readonly SpscRecvRing _recv;   // sized by TcpOptions.RecvQueueEntries
 
@@ -67,8 +84,8 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
         => new("The connection's receive queue overflowed (TcpOptions.RecvQueueEntries): data was dropped and the connection closed.");
 
     /// <summary>
-    /// Waits for what the peer sends: completes with a snapshot of the receive queue once it holds something or the
-    /// connection has closed, at once if it already does.
+    /// Waits for what the peer sends: completes with a snapshot of the receive queue once it holds something or nothing
+    /// more will come (<see cref="RecvSnapshot.IsClosed"/>), at once if it already does.
     /// </summary>
     /// <remarks>
     /// Await it. What waits on it is resumed inline by the receive's completion, inside the reactor's dispatch: an async
@@ -100,7 +117,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
             return Serve(out snapshot);
         }
 
-        if (Volatile.Read(ref _closed) != 0)
+        if (InputOver)
         {
             snapshot = RecvSnapshot.Closed();
             return true;
@@ -124,7 +141,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
         }
 
         // Race recovery: data or a close landed between the checks above and the claim.
-        if (!_recv.IsEmpty() || Volatile.Read(ref _pending) == 1 || Volatile.Read(ref _closed) != 0)
+        if (!_recv.IsEmpty() || Volatile.Read(ref _pending) == 1 || InputOver)
         {
             Volatile.Write(ref _readWaiter, null);
             return Serve(out snapshot);
@@ -148,7 +165,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     private bool Serve(out RecvSnapshot snapshot)
     {
         Volatile.Write(ref _pending, 0);
-        snapshot = new RecvSnapshot(_recv.SnapshotTail(), Volatile.Read(ref _closed) != 0);
+        snapshot = new RecvSnapshot(_recv.SnapshotTail(), InputOver);
         return true;
     }
 
@@ -190,7 +207,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
 
             if (waiter != Claimed)
             {
-                waiter.OnRecvReady(new RecvSnapshot(_recv.SnapshotTail(), Volatile.Read(ref _closed) != 0));
+                waiter.OnRecvReady(new RecvSnapshot(_recv.SnapshotTail(), InputOver));
             }
             return;
         }
@@ -298,7 +315,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
                      Gen = Stamp
                  }))
         {
-            Console.Error.WriteLine("[conn] recv queue overflow; closing connection.");
+            Console.Error.WriteLine($"[r{_reactor.ShardIndex}] IOX-TCP-001 recv queue overflow (RecvQueueEntries {_recv.Capacity}), closing the connection");
             Volatile.Write(ref _recvOverflowed, 1);
             if (hasBuffer && !IncrementalMode)
             {

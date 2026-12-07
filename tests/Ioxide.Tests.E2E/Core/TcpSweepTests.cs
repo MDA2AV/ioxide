@@ -400,7 +400,7 @@ internal static class TcpSweepTests
                     flusher.Join();
 
                     conn.ShutdownWrite();
-                    conn.MarkClosed();
+                    MarkClosed(conn);
                     deferred.TrySetResult(outstanding);
                 }, null);
 
@@ -1036,6 +1036,9 @@ internal static class TcpSweepTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_recvStarved")]
     private static extern ref List<ulong> StarvedOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "MarkClosed")]
+    private static extern void MarkClosed(TcpConnection conn);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_flushInProgress")]
     private static extern ref int FlushInProgressOf(TcpConnection connection);

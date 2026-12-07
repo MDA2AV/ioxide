@@ -191,7 +191,10 @@ int    low  = (int)(uint)cqe.user_data;   // recv and send: the connection's slo
       connection. <code>res &le; 0</code> is EOF/error → teardown, except <code>-ENOBUFS</code>: the ring
       had no buffer, so the recv waits in a line and is restarted as buffers come back (by count on the
       shared ring, by its own ring in incremental mode; the tick is a backstop, which restarts more than
-      one waiter at a time from Linux 6.8, where it can ask the kernel how many are free). A stale generation → return the
+      one waiter at a time from Linux 6.8, where it can ask the kernel how many are free). Under kTLS receive an
+      <code>-EIO</code> stops at a record that isn't application data, which the reactor reads: the client's
+      <code>close_notify</code> ends its input only, and the recv waits in the same line to see the FIN.
+      A stale generation → return the
       buffer, drop the CQE. Otherwise <code>Connection.Complete</code> enqueues the slice; if its
       recv queue overflows, cancel the multishot and tear down rather than zombify. Re-arm the
       multishot when the kernel ended it (<code>F_MORE</code> clear).</li>

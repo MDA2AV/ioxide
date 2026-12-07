@@ -189,12 +189,15 @@ public sealed class TlsOptions
     /// takes longer, whose records keep arriving cut past 1 MiB, or whose FIN arrives meanwhile,
     /// stays on the userspace path.
     ///
-    /// And a recv can then fail with EIO. With kTLS RX a non-application-data record - a TLS 1.3
-    /// KeyUpdate, or an alert - is only retrievable through recvmsg with a TLS_GET_RECORD_TYPE
-    /// control message. The reactor's TCP hot path uses IORING_OP_RECV, which carries no control
-    /// data, so the kernel refuses the read and the read side ends there. A close_notify still
-    /// reaches <see cref="TlsSession.Closed"/>, which reads it once the read side has ended; a
-    /// client that sends a KeyUpdate loses the connection.
+    /// And the kernel hands over a record that isn't application data - an alert, a TLS 1.3 KeyUpdate -
+    /// only through recvmsg with a TLS_GET_RECORD_TYPE control message. The reactor's TCP hot path
+    /// uses IORING_OP_RECV, which carries none, so the kernel stops it there with EIO, and the reactor
+    /// reads that record then. A close_notify ends the client's input and leaves the connection, as
+    /// under BoringSSL: the handler can still answer, and <see cref="TlsSession.Closed"/> says so. Any
+    /// other alert ends the connection. A KeyUpdate isn't supported yet: the kernel decrypts nothing
+    /// more until it is given the next key, so a client that sends one loses the connection. A record
+    /// that fails to decrypt ends the connection as the client's FIN does, logged (IOX-TLS-001): the
+    /// client gets no alert, where BoringSSL sends it bad_record_mac, and the handler no error.
     /// </summary>
     public bool KernelRx { get; init; }
 
@@ -225,6 +228,12 @@ public sealed class TlsOptions
     /// writes to the connection itself (<c>connection.Write</c>, <c>GetSpan</c>, <c>ReadFileAsync</c>)
     /// has to go by the session, not by this option: on a connection BoringSSL encrypts, those calls
     /// put CLEARTEXT on the wire. A <see cref="TlsConnectionDualPipe"/> goes by the session itself.
+    ///
+    /// <b>An end made right after a large answer can cut its last record.</b> When the client reads slower than
+    /// the server writes and the send buffer fills partway through a record, the kernel reports the record as sent
+    /// and pushes the rest of it later, but doesn't hold the FIN behind it. An end made then (a close_notify, a
+    /// faulted completion, an abort or the handler's return) can lose that record, up to 16 KiB, and the
+    /// close_notify with it: the client sees a TLS error. It is a limit of the kernel's TLS; BoringSSL isn't affected.
     /// </summary>
     public bool KernelTx { get; init; }
 }

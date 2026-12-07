@@ -39,7 +39,7 @@ namespace Ioxide.Tests;
 /// </summary>
 internal static class OffReactorH2EarlyFlushTests
 {
-    private const string LearnedWarning = "[ioxide.http2] RunAsync was begun off the reactor over a pipe that says no host, with none given";
+    private const string LearnedWarning = "[ioxide.http2] IOX-H2-001 RunAsync was begun off the reactor over a pipe that says no host, with none given";
 
     public static void Register(Runner runner)
     {

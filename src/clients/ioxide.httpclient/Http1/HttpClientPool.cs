@@ -254,7 +254,7 @@ public sealed class HttpClientPool : IDisposable
             // a refused connect - the two failures a TLS origin most needs distinguished.
             _lastOpenFailure = e.Message;
 
-            Console.Error.WriteLine($"[httpclient] connect to {_options.Host}:{_options.Port} failed: {e.Message}");
+            Console.Error.WriteLine($"[httpclient] IOX-HTTPC-001 connect to {_options.Host}:{_options.Port} failed: {e.Message}");
             WakeWaiters();   // fail fast instead of parking requests forever
         }
         finally

@@ -30,7 +30,7 @@ public sealed partial class Nghttp3Connection
         {
             Nghttp3Connection connection = From(user);
             connection.FailInternal();
-            Console.Error.WriteLine($"[ioxide.nghttp3] callback faulted, failing the connection: {e}");
+            Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-002 callback faulted, failing the connection: {e}");
         }
         catch
         {

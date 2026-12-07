@@ -194,8 +194,9 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
     /// <summary>
     /// Ends the writing: what was written and not flushed is encrypted and goes out, then a close_notify, then the FIN,
     /// behind any flush still in flight; the read side stays open. A faulted completion drops what was staged and sends no
-    /// close_notify, only the FIN, so a failure isn't dressed up as a whole answer. From any thread: completed at once, and
-    /// as the session is the reactor's, off it the end is posted there.
+    /// close_notify, so a failure isn't dressed up as a whole answer: the FIN, after the fatal alert BoringSSL made if a
+    /// client record failed to decrypt. From any thread: completed at once, and as the session is the reactor's, off it the
+    /// end is posted there.
     /// </summary>
     public override void Complete(Exception? exception = null)
     {

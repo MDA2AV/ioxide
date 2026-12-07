@@ -179,7 +179,7 @@ public void Reload()
         try { fresh = new AssetCache(_root); }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[ioxide] asset reload failed, keeping current snapshot: {e.Message}");
+            Console.Error.WriteLine($"[ioxide] IOX-FILE-001 asset reload failed, keeping current snapshot: {e.Message}");
             return;
         }
         AssetCache old = Interlocked.Exchange(ref _cache, fresh)!;

@@ -16,7 +16,7 @@ public sealed partial class Reactor
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[r{_id}] quic handler faulted: {e.GetBaseException().Message}");
+            Console.Error.WriteLine($"[r{_id}] IOX-QUIC-001 quic handler faulted: {e.GetBaseException().Message}");
         }
         finally
         {

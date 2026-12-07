@@ -365,7 +365,7 @@ public unsafe partial class QuicEngineConnection : QuicConnection
         // only genuine protocol/engine errors are worth a log line.
         if (!IsQuietEnding(liberr))
         {
-            Console.Error.WriteLine($"[ioxide.ngtcp2] connection closed: {Ngtcp2.StrError(liberr)}");
+            Console.Error.WriteLine($"[ioxide.ngtcp2] IOX-NGTCP2-002 connection closed: {Ngtcp2.StrError(liberr)}");
         }
 
         Teardown(WriteTransportFarewell(liberr));

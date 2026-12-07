@@ -1449,6 +1449,13 @@ public sealed class TlsService
             // would outlast that turn. Until EnableTx below, the ULP passes bytes through as they are.
             bool kernel = _options.KernelTx && Ktls.Attach(conn.ClientFd);
 
+            // Taken or refused, the attach took zero-copy from the socket (Ktls.Attach), and io_uring now fails every
+            // SEND_ZC with EOPNOTSUPP: from here the sends are plain, the alert a failed drain below leaves included.
+            if (_options.KernelTx)
+            {
+                conn.UseZc = false;
+            }
+
             // kTLS RX takes over at a record boundary. The records the handshake already pulled off
             // the socket are invisible to the kernel, so BoringSSL decrypts them and the kernel's
             // record sequence starts after them. -1 keeps this connection on BoringSSL.
@@ -1527,7 +1534,20 @@ public sealed class TlsService
 
             // App data that rode in with the client's Finished is sitting in the
             // rbio - decrypt it now so the handler starts with a clean slate.
-            session.DrainPending();
+            try
+            {
+                session.DrainPending();
+            }
+            catch (IOException)
+            {
+                // A record of it that failed left BoringSSL's fatal alert. The kernel has none of the write side yet, under
+                // kTLS too, so it goes as BoringSSL made it, before the handshake fails.
+                if (session.StageRecords(conn) > 0)
+                {
+                    await conn.FlushAsync();
+                }
+                throw;
+            }
 
             // Everything the handshake needed to send is flushed; from the next write on, the kernel
             // produces the records. kTLS rejects MSG_WAITALL, so switch this connection's sends to
@@ -1549,14 +1569,6 @@ public sealed class TlsService
                 // accepted: there is no kTLS to reject it. The raw secrets have no further use - and a
                 // TLS 1.2 handshake never produced them.
                 session.ZeroSecrets();
-
-                // A refused attach still took zero-copy from the socket: __tcp_set_ulp clears
-                // SOCK_SUPPORT_ZC before tls_init answers ENOTCONN, and io_uring then fails every SEND_ZC
-                // with EOPNOTSUPP, which would close the connection unanswered.
-                if (_options.KernelTx)
-                {
-                    conn.UseZc = false;
-                }
             }
 
             // RX is opt-in and per connection, and goes to the kernel only at the boundary found above. Not once the peer's
@@ -1679,7 +1691,7 @@ public sealed class TlsService
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[tls] keylog callback faulted: {e}");
+            Console.Error.WriteLine($"[tls] IOX-TLS-002 keylog callback faulted: {e}");
         }
     }
 
@@ -1737,7 +1749,7 @@ public sealed class TlsService
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[tls] alpn callback faulted: {e}");
+            Console.Error.WriteLine($"[tls] IOX-TLS-003 alpn callback faulted: {e}");
             return BoringSsl.SSL_TLSEXT_ERR_NOACK;
         }
     }

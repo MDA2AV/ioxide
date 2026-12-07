@@ -50,7 +50,7 @@ public sealed partial class Nghttp3Connection
             };
             if (eventResult < 0)
             {
-                Console.Error.WriteLine($"[ioxide.nghttp3] stream {item.Kind} handling failed: {Nghttp3.StrError(eventResult)}");
+                Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-011 stream {item.Kind} handling failed: {Nghttp3.StrError(eventResult)}");
                 FailProtocol(eventResult);
             }
 
@@ -68,7 +68,7 @@ public sealed partial class Nghttp3Connection
         // nothing after it but nghttp3_conn_del (its docs for nghttp3_conn_read_stream).
         if (readResult < 0)
         {
-            Console.Error.WriteLine($"[ioxide.nghttp3] read_stream failed: {Nghttp3.StrError((int)readResult)}");
+            Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-012 read_stream failed: {Nghttp3.StrError((int)readResult)}");
             FailProtocol((int)readResult);
 
             return;

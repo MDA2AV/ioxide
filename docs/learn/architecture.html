@@ -254,6 +254,72 @@
       <tr><td><code>Quic</code></td><td>null</td><td>enable the QUIC transport - see <a href="../how-ioxide-does-h3.html">QUIC &amp; HTTP/3</a></td></tr>
     </table>
 
+    <h2 id="log-codes">Codes in the log</h2>
+    <p>What ioxide's managed code logs, it writes to stderr with a code of its own, and the kernel's error where there is
+    one, so a line can be looked up here. The ngtcp2 shim's own lines, about certificates and its setup, carry its
+    prefix, <code>[ioxide.ngtcp2]</code>, and no code.</p>
+    <table>
+      <tr><th>Code</th><th>Logged when</th></tr>
+      <tr><th colspan="2">Core</th></tr>
+      <tr><td><code>IOX-CORE-001</code></td><td>work posted to a reactor, or a continuation it resumed, threw; the reactor goes on</td></tr>
+      <tr><td><code>IOX-CORE-002</code></td><td>a ring operation's completion threw; the rest of the batch goes on</td></tr>
+      <tr><td><code>IOX-CORE-003</code></td><td>the reactor's tick threw</td></tr>
+      <tr><td><code>IOX-CORE-004</code></td><td>a callback run as the reactor stops threw</td></tr>
+      <tr><td><code>IOX-CORE-005</code></td><td>a ring pool: disposing what a renter on a stopped reactor gave back threw</td></tr>
+      <tr><th colspan="2">TCP</th></tr>
+      <tr><td><code>IOX-TCP-001</code></td><td>the receive queue overflowed: the handler fell behind and <code>Tcp.RecvQueueEntries</code> slices were queued. The next is dropped and the connection closed; a pipe reader's read fails, and a raw read ends closed with <code>RecvOverflowed</code> set</td></tr>
+      <tr><td><code>IOX-TCP-002</code></td><td>a connection handler threw; the connection ends as if it had returned</td></tr>
+      <tr><td><code>IOX-TCP-003</code></td><td>releasing a connection after its handler ended threw</td></tr>
+      <tr><td><code>IOX-TCP-004</code></td><td>accept failed for want of descriptors or memory (EMFILE, ENFILE, ENOBUFS, ENOMEM): the listener pauses and is tried again every tick</td></tr>
+      <tr><td><code>IOX-TCP-005</code></td><td>accept failed with another error, given in the line</td></tr>
+      <tr><td><code>IOX-TCP-006</code></td><td>a connection was shed: registering its own buffer ring failed with ENOMEM (raise RLIMIT_MEMLOCK, <code>ulimit -l</code>)</td></tr>
+      <tr><td><code>IOX-TCP-007</code></td><td>a connection moved here (<code>Tcp.Rebalance</code>) couldn't be taken, and goes back</td></tr>
+      <tr><th colspan="2">TLS</th></tr>
+      <tr><td><code>IOX-TLS-001</code></td><td>under <code>TlsOptions.KernelRx</code>, the kernel refused a client record, with its error: EBADMSG for one that failed to decrypt (corrupted, tampered with, or a client bug), EMSGSIZE or EINVAL for a header no TLS record has. The connection is closed as after the client's FIN; no alert is sent</td></tr>
+      <tr><td><code>IOX-TLS-002</code></td><td>the key-log callback threw</td></tr>
+      <tr><td><code>IOX-TLS-003</code></td><td>the ALPN callback threw; the handshake goes on without ALPN</td></tr>
+      <tr><th colspan="2">UDP</th></tr>
+      <tr><td><code>IOX-UDP-001</code></td><td>the kernel granted less socket buffer than asked (capped by <code>net.core.rmem_max</code>): expect drops under bursts</td></tr>
+      <tr><td><code>IOX-UDP-002</code></td><td>a UDP receive failed, with the error</td></tr>
+      <tr><td><code>IOX-UDP-003</code></td><td>a datagram was larger than its buffer and was truncated</td></tr>
+      <tr><td><code>IOX-UDP-004</code></td><td>the datagram handler threw</td></tr>
+      <tr><td><code>IOX-UDP-005</code></td><td>a UDP send failed, with the error</td></tr>
+      <tr><th colspan="2">QUIC</th></tr>
+      <tr><td><code>IOX-QUIC-001</code></td><td>a QUIC connection handler threw</td></tr>
+      <tr><td><code>IOX-QUIC-002</code></td><td>a QUIC connection's timer threw; the connection is dropped</td></tr>
+      <tr><td><code>IOX-QUIC-003</code></td><td>connection-id steering: a reactor didn't bind in time, so datagrams are forwarded between reactors instead</td></tr>
+      <tr><td><code>IOX-QUIC-004</code></td><td>connection-id steering couldn't be attached, so datagrams are forwarded between reactors instead</td></tr>
+      <tr><th colspan="2">ioxide.http2</th></tr>
+      <tr><td><code>IOX-H2-001</code></td><td><code>RunAsync</code> began off the reactor over a pipe that gives no host, and none was passed: give it <code>conn.RingHost</code></td></tr>
+      <tr><td><code>IOX-H2-002</code></td><td>a request handler threw, with no fault hook set</td></tr>
+      <tr><th colspan="2">ioxide.http3</th></tr>
+      <tr><td><code>IOX-H3-001</code></td><td>a request handler threw, or answered null (ioxide.http3 has no fault hook); the request gets a 500, or its stream is reset once the head has gone</td></tr>
+      <tr><td><code>IOX-H3-002</code></td><td>the client broke HTTP/3; the connection closes with the error's code</td></tr>
+      <tr><th colspan="2">ioxide.nghttp3</th></tr>
+      <tr><td><code>IOX-NGH3-001</code></td><td>a request handler threw, with no fault hook set</td></tr>
+      <tr><td><code>IOX-NGH3-002</code></td><td>an nghttp3 callback threw; the connection fails</td></tr>
+      <tr><td><code>IOX-NGH3-003</code></td><td>the connection negotiated something other than h3</td></tr>
+      <tr><td><code>IOX-NGH3-004</code></td><td>nghttp3 couldn't be set up for the connection</td></tr>
+      <tr><td><code>IOX-NGH3-005</code></td><td>opening the control and QPACK streams failed</td></tr>
+      <tr><td><code>IOX-NGH3-006</code></td><td>binding the control and QPACK streams failed</td></tr>
+      <tr><td><code>IOX-NGH3-007</code></td><td>nghttp3's shutdown failed</td></tr>
+      <tr><td><code>IOX-NGH3-008</code></td><td>nghttp3 refused a response</td></tr>
+      <tr><td><code>IOX-NGH3-009</code></td><td>nghttp3 failed to produce stream data</td></tr>
+      <tr><td><code>IOX-NGH3-010</code></td><td>nghttp3 refused a streamed response</td></tr>
+      <tr><td><code>IOX-NGH3-011</code></td><td>nghttp3 failed to take a stream event</td></tr>
+      <tr><td><code>IOX-NGH3-012</code></td><td>nghttp3 failed to read a stream's data</td></tr>
+      <tr><td><code>IOX-NGH3-013</code></td><td>nghttp3 failed to stop reading a request's body</td></tr>
+      <tr><th colspan="2">ioxide.ngtcp2</th></tr>
+      <tr><td><code>IOX-NGTCP2-001</code></td><td>a stream's producer ignored backpressure past the send backstop; the connection closes</td></tr>
+      <tr><td><code>IOX-NGTCP2-002</code></td><td>ngtcp2 closed the connection, with its error</td></tr>
+      <tr><td><code>IOX-NGTCP2-003</code></td><td>an ngtcp2 callback threw; the connection will close</td></tr>
+      <tr><td><code>IOX-NGTCP2-004</code></td><td>a fault saved for later closes the connection now, with its reason</td></tr>
+      <tr><th colspan="2">Clients</th></tr>
+      <tr><td><code>IOX-PG-001</code></td><td>connecting to Postgres failed; the pool tries again after a backoff</td></tr>
+      <tr><td><code>IOX-HTTPC-001</code></td><td>connecting to the upstream failed; requests waiting for a connection fail at once</td></tr>
+      <tr><td><code>IOX-FILE-001</code></td><td>reloading static assets failed; the current ones stay</td></tr>
+    </table>
+
     <div class="next"><a href="dev-core.html">Core internals →</a></div>
   </main>
 </div>

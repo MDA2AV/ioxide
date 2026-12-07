@@ -355,7 +355,7 @@ public sealed unsafe partial class Reactor
             }
             catch (Exception e)
             {
-                Console.Error.WriteLine($"[r{_id}] quic timer faulted, dropping the connection: {e}");
+                Console.Error.WriteLine($"[r{_id}] IOX-QUIC-002 quic timer faulted, dropping the connection: {e}");
 
                 // Paired with OnEvicted, exactly as QuicSweep and TeardownQuic pair them. Removing
                 // without evicting looks like it frees the connection and does not: OnEvicted is

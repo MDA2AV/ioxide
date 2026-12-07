@@ -16,7 +16,7 @@ public sealed partial class Reactor
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[r{_id}] connection handler faulted: {e}");
+            Console.Error.WriteLine($"[r{_id}] IOX-TCP-002 connection handler faulted: {e}");
         }
         finally
         {
@@ -41,7 +41,7 @@ public sealed partial class Reactor
             }
             catch (Exception e)
             {
-                Console.Error.WriteLine($"[r{reactor._id}] releasing a connection threw: {e}");
+                Console.Error.WriteLine($"[r{reactor._id}] IOX-TCP-003 releasing a connection threw: {e}");
             }
         }
         else

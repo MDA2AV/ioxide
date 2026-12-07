@@ -362,7 +362,7 @@ public sealed partial class Nghttp3Connection
 
         if (result != 0)
         {
-            Console.Error.WriteLine($"[ioxide.nghttp3] submit_response_stream failed: {Nghttp3.StrError(result)}");
+            Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-010 submit_response_stream failed: {Nghttp3.StrError(result)}");
             FailProtocol(result);
         }
     }

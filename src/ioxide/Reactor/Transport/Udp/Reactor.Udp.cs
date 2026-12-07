@@ -267,7 +267,7 @@ public sealed unsafe partial class Reactor
         }
 
         Console.Error.WriteLine(
-            $"[ioxide] udp: asked for {requested / 1024} KiB of socket buffer, the kernel granted "
+            $"[ioxide] IOX-UDP-001 udp: asked for {requested / 1024} KiB of socket buffer, the kernel granted "
             + $"{granted / 1024} KiB (capped by net.core.rmem_max). Expect datagrams to be dropped "
             + "under load; raising the cap trades those drops for queueing delay, so measure it.");
     }
@@ -399,7 +399,7 @@ public sealed unsafe partial class Reactor
             }
             if (res != -ENOBUFS)
             {
-                Console.Error.WriteLine($"[r{_id}] udp recv error: {res}");
+                Console.Error.WriteLine($"[r{_id}] IOX-UDP-002 udp recv failed with {Native.Errno(res)}");
             }
             if (!more)
             {
@@ -462,7 +462,7 @@ public sealed unsafe partial class Reactor
 
         if ((o->flags & MSG_TRUNC) != 0)
         {
-            Console.Error.WriteLine($"[r{_id}] udp datagram truncated (payload={payloadLen})");
+            Console.Error.WriteLine($"[r{_id}] IOX-UDP-003 udp datagram truncated (payload={payloadLen})");
         }
 
         var datagram = new UdpDatagram(_udpFds[socketIndex], _udpFdPorts[socketIndex],
@@ -483,7 +483,7 @@ public sealed unsafe partial class Reactor
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[r{_id}] datagram handler faulted: {e.GetBaseException().Message}");
+            Console.Error.WriteLine($"[r{_id}] IOX-UDP-004 datagram handler faulted: {e.GetBaseException().Message}");
         }
 
         // Handler is done with the span; return the buffer (inline, so the ring rarely drains).
@@ -571,7 +571,7 @@ public sealed unsafe partial class Reactor
     {
         if (res < 0)
         {
-            Console.Error.WriteLine($"[r{_id}] udp send error: {res}");
+            Console.Error.WriteLine($"[r{_id}] IOX-UDP-005 udp send failed with {Native.Errno(res)}");
         }
         _udpSendFree[_udpSendFreeTop++] = slot;
     }
