@@ -124,7 +124,6 @@ reference implementation. QUIC itself is always ngtcp2 + picotls, bundled as one
 | [`Proxy.H1ToH1`](Proxy/H1ToH1/Program.cs) | 258 | A reverse proxy with TLS on BOTH hops - ioxide TLS in, `TlsClientContext` out. Read this one first. | `ioxide.httpclient` |
 | [`Proxy.H2ToH1`](Proxy/H2ToH1/Program.cs) | 232 | The classic edge: h2 over TLS in (browsers refuse h2c), h1 origin behind. | `ioxide.http2`, `ioxide.httpclient` |
 | [`Proxy.H3ToH1`](Proxy/H3ToH1/Program.cs) | 191 | An HTTP/3 front door for an h1 upstream. `Tcp = null`, so every TCP socket the process owns is an outbound one. | `ioxide.ngtcp2`, `ioxide.nghttp3`, `ioxide.httpclient` |
-| [`AspNet`](AspNet/Program.cs) | 83 | ASP.NET Core on the ioxide Kestrel transport, or on stock sockets, or on msquic h3 - `TRANSPORT=` picks. | `ioxide.Kestrel` |
 
 The upstream client speaks HTTP/1.1 only, so there is no `Proxy/*ToH2` or `*ToH3`: those samples
 existed and were removed when the client became h1-only.

@@ -54,7 +54,6 @@ public sealed unsafe partial class TcpConnection
     // the send path's hottest point - so this is when the server was last seen sending.
     internal long FlushSeenMs;
 
-    private int _readTimeoutDisabled;
     private long _writeShutdownMs;
     private int _writeShutdown;   // 0, 1 made (or suppressed), 2 deferred behind a flush - the tick makes it
 
@@ -409,16 +408,8 @@ public sealed unsafe partial class TcpConnection
         }
     }
 
-    /// <summary>
-    /// Take this connection off the read timeout for the rest of its life - for an adapter whose
-    /// read stays parked while its server works, to a server that keeps its own clocks (Kestrel).
-    /// The bound on a peer that never closes once the handler has let go still applies.
-    /// </summary>
-    public void DisableReadTimeout() => Volatile.Write(ref _readTimeoutDisabled, 1);
-
-    // The peer owes the next move: a read is parked on a connection still on the read timeout, or
-    // the connection has ended for its handler and its write side is ending. The server's own sends
-    // restart the clock; the sweep skips it during a flush.
+    // The peer owes the next move: a read is parked, or the connection has ended for its handler and
+    // its write side is ending. The server's own sends restart the clock; the sweep skips it during a flush.
     internal bool WaitingOnPeer(out long sinceMs)
     {
         if (IsClosed)
@@ -427,7 +418,7 @@ public sealed unsafe partial class TcpConnection
             return sinceMs != 0;
         }
 
-        if (Volatile.Read(ref _readWaiter) == null || Volatile.Read(ref _readTimeoutDisabled) != 0)
+        if (Volatile.Read(ref _readWaiter) == null)
         {
             sinceMs = 0;
             return false;
@@ -454,7 +445,6 @@ public sealed unsafe partial class TcpConnection
         Volatile.Write(ref FlushArmedMs, 0);
         Volatile.Write(ref ReadParkedMs, 0);
         FlushSeenMs = 0;
-        Volatile.Write(ref _readTimeoutDisabled, 0);
         Volatile.Write(ref _writeShutdownMs, 0);
         Volatile.Write(ref _writeShutdown, 0);
         _closeNotify = null;

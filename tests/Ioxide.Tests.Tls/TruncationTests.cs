@@ -48,7 +48,7 @@ internal static class TruncationTests
             // TlsSession.Closed". A caller can only do that if it HAS the session:
             // TlsConnectionDualPipe keeps its own private and exposes no accessor, and handing out
             // the IDuplexPipe alone is the entire point of that type - it is what Http2Connection
-            // and the Kestrel adapter are given. So the consumer that most needs to ask is
+            // is given. So the consumer that most needs to ask is
             // structurally unable to, and nothing in the repo asks.
             //
             // The control test above establishes that these two connections really are different -
@@ -67,7 +67,7 @@ internal static class TruncationTests
             // its SslStream without calling ShutdownAsync - the ordinary polite close - and a TLS
             // FAULT is kept and reported (see "garbage after the handshake faults the reader"), so
             // the reader does discriminate where the record layer gives it something to discriminate
-            // on. The caller is not stuck: HopDuplexPipe reads TlsSession.Closed for exactly this,
+            // on. The caller is not stuck: one that holds the session can read TlsSession.Closed,
             // and the control beside this test shows the session carries the difference.
             Assert.Equal("clean-eof", ended.Pipe);
             Assert.Equal("clean-eof", cut.Pipe);

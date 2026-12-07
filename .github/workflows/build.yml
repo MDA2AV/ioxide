@@ -120,9 +120,6 @@ jobs:
       - name: Pack ioxide.timer
         run: dotnet pack src/clients/ioxide.timer/ioxide.timer.csproj --configuration Release --no-build --output ./artifacts
 
-      - name: Pack ioxide.Kestrel
-        run: dotnet pack src/serving/ioxide.Kestrel/ioxide.Kestrel.csproj --configuration Release --no-build --output ./artifacts
-
       - name: Publish to NuGet
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && runner.arch == 'X64'
         env:

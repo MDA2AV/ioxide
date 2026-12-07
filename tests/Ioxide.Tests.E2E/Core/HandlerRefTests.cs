@@ -100,10 +100,10 @@ internal static class HandlerRefTests
                 $"what the handler posted before it ended ran after its release (refs {refs}, not 2)");
         });
 
-        // As ioxide.Kestrel's listener does when it disposes a context it could not hand over: the pipe posts its teardown
-        // (MarkClosed, and ShutdownWrite over TLS) to the reactor, and the listener returns on the reactor thread. With the
-        // peer's close in the same batch, a release made inline recycled the connection before the posts ran, and the
-        // MarkClosed closed the pooled object, which the next client accepted into it then started with.
+        // A handler that posts its connection's teardown (MarkClosed, and ShutdownWrite over TLS) to the reactor, and then
+        // returns on the reactor thread. With the peer's close in the same batch, a release made inline recycled the
+        // connection before the posts ran, and the MarkClosed closed the pooled object, which the next client accepted into
+        // it then started with.
         runner.Test("handler ref: what a handler posts to its reactor just before it ends there runs on its own connection, not the next one", () =>
         {
             using var aEnded = new SemaphoreSlim(0);

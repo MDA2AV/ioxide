@@ -15,9 +15,8 @@ namespace Ioxide.Tests;
 /// From nginx's <c>ssl_password_file.t</c> and <c>ssl.t</c>. The first exists because nginx needed
 /// somewhere to put passphrase handling; ioxide has no such API, which makes the question "what
 /// happens when someone hands it an encrypted key anyway" rather than "does the feature work". The
-/// second is the pair of accessors <c>ioxide.Kestrel</c> maps into ASP.NET's
-/// <c>ITlsHandshakeFeature</c>, which applications make authorization decisions on and which
-/// nothing tested.
+/// second is the pair of accessors that report what a handshake negotiated, which applications
+/// make authorization decisions on and which nothing tested.
 /// </remarks>
 internal static class KeyAndPostureReportingTests
 {
@@ -76,8 +75,8 @@ internal static class KeyAndPostureReportingTests
         runner.Test("posture: the protocol and ciphersuite the handler reads are the ones negotiated", () =>
         {
             // TlsSession.NegotiatedProtocolVersion and NegotiatedCipherSuiteId had no test anywhere,
-            // and ioxide.Kestrel maps both into ITlsHandshakeFeature - so a wrong constant there
-            // reports TLS 1.2 as 1.3 to every ASP.NET app on the port and nothing would notice.
+            // so a wrong constant there would report TLS 1.2 as 1.3 to every app that reads them,
+            // and nothing would notice.
             // Driven twice, against a client pinned to each version, because a pair of constants
             // can only be shown to be READ rather than assumed by making the answer change.
             (string certPath, string keyPath) = TestCert.Ensure();
@@ -88,10 +87,8 @@ internal static class KeyAndPostureReportingTests
                 KeyPath = keyPath,
             }));
 
-            // The accessor reports BoringSSL's WIRE value, and ioxide.Kestrel maps it - 0x0304 to
-            // Tls13, 0x0303 to Tls12. Both halves are asserted here: that the session reports the
-            // version the client actually negotiated, and that Kestrel's mapping of it is right,
-            // since an inverted table there would misreport every connection with nothing to catch it.
+            // The accessor reports BoringSSL's WIRE value: 0x0304 for TLS 1.3, 0x0303 for TLS 1.2.
+            // What is asserted is that the session reports the version the client actually negotiated.
             (string thirteen, SslProtocols clientThirteen, TlsCipherSuite suiteThirteen) = Ask(port, SslProtocols.Tls13);
             Assert.Equal(SslProtocols.Tls13, clientThirteen);
             Assert.Equal(0x0304, int.Parse(thirteen.Split('|')[0]));

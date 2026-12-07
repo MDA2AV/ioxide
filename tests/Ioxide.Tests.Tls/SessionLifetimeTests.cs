@@ -46,10 +46,10 @@ internal static class SessionLifetimeTests
         // Use-after-dispose was reviewed as a defect here and deliberately left unguarded. Writing
         // after Dispose is a use-after-free rather than a wrong exception type, but no supported
         // sequence reaches it: every owner in this library disposes the session LAST, on purpose -
-        // TlsConnectionDualPipe.DisposeAsync unwinds the pump first, and HopDuplexPipe says so in as
-        // many words. A disposed check on Write and Decrypt would sit on the per-request path to
-        // refuse a call only a caller violating IDisposable can make, so what is pinned is the part
-        // that teardown paths legitimately reach twice.
+        // TlsConnectionDualPipe.DisposeAsync unwinds the pump first. A disposed check on Write and
+        // Decrypt would sit on the per-request path to refuse a call only a caller violating
+        // IDisposable can make, so what is pinned is the part that teardown paths legitimately reach
+        // twice.
         runner.Test("lifetime: disposing a session twice is a no-op", () =>
         {
             Drive();

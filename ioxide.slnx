@@ -19,11 +19,6 @@
     <Project Path="src/clients/ioxide.redis.stackexchange/ioxide.redis.stackexchange.csproj" />
   </Folder>
 
-  <!-- Inbound: hosting integration. -->
-  <Folder Name="/serving/">
-    <Project Path="src/serving/ioxide.Kestrel/ioxide.Kestrel.csproj" />
-  </Folder>
-
   <Folder Name="/apps/">
   </Folder>
 
@@ -37,7 +32,6 @@
 
   <Folder Name="/apps/playground/">
     <Project Path="Playground/Shared/Playground.Shared.csproj" />
-    <Project Path="Playground/AspNet/Playground.AspNet.csproj" />
   </Folder>
   <Folder Name="/apps/playground/tcp/">
     <Project Path="Playground/Tcp/Raw/Playground.Tcp.Raw.csproj" />
