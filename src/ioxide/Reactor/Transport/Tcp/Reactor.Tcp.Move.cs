@@ -68,7 +68,7 @@ public sealed unsafe partial class Reactor
             return false;
         }
 
-        // Its recv is parked for a buffer, so there is none to cancel.
+        // Its recv is parked, for a buffer or past a full completion queue, so there is none to cancel.
         if (_recvStarved.Count > 0 && _recvStarved.Contains(NameOf(conn)))
         {
             return false;

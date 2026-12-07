@@ -151,11 +151,11 @@ internal static class SlotTests
             }
         });
 
-        // A multishot recv the kernel ends on its own, with data, when the completion queue is full, is armed again in the
-        // batch that brings its last completion. The rest of that batch can recycle the connection, a send to a client that
-        // reset failing, and close its descriptor; another thread can have the number before the next enter. The batch is
-        // made here by hand, and the number taken at once.
-        runner.Test("slots: a recv armed again in a batch that then closes its connection's descriptor takes nothing from the socket given the number", () =>
+        // A multishot recv the kernel ends on its own, with data, when the completion queue is full, is not armed again in
+        // the batch that brings its last completion. The rest of that batch can recycle the connection, a send to a client
+        // that reset failing, and close its descriptor; another thread can have the number before the next enter, where a
+        // recv armed in the batch would go. The batch is made here by hand, and the number taken at once.
+        runner.Test("slots: a recv a full completion queue ended, in a batch that then closes its connection's descriptor, takes nothing from the socket given the number", () =>
         {
             var answered = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
             (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async conn =>
@@ -187,7 +187,7 @@ internal static class SlotTests
             Moves.On(reactor, () =>
             {
                 (fd, int slot, ushort gen) = (conn.ClientFd, SlotOf(conn), (ushort)TagGenOf(conn));
-                RecvEnded(reactor, conn, gen, 1);             // the recv's last completion, without F_MORE
+                RecvEnded(reactor, conn, gen);                // the recv's last completion, without F_MORE
                 SendCompleted(reactor, slot, gen, -104, 0);   // and, later in the batch, a send failing with ECONNRESET
                 closed = fcntl(fd, F_GETFD, 0) == -1;
                 taken = fcntl((int)other.Handle, F_DUPFD_CLOEXEC, fd);
@@ -202,7 +202,7 @@ internal static class SlotTests
                 }
                 Assert.True(entered.Event.Wait(5_000), "the reactor never came round");
                 Assert.True(other.Available == 5,
-                    $"the socket given descriptor {fd} had {other.Available} of its 5 bytes left: the recv armed again before the descriptor was closed took them");
+                    $"the socket given descriptor {fd} had {other.Available} of its 5 bytes left: a recv armed again in the batch took them");
             }
             finally
             {
@@ -490,7 +490,7 @@ internal static class SlotTests
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OnRecvEnded")]
-    private static extern void RecvEnded(Reactor reactor, TcpConnection conn, ushort gen, ushort bgid);
+    private static extern void RecvEnded(Reactor reactor, TcpConnection conn, ushort gen);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OnSendCompletion")]
     private static extern void SendCompleted(Reactor reactor, int slot, ushort gen, int res, uint cqeFlags);

@@ -53,12 +53,22 @@ internal static class StarvedRecvTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_starvedRestarted")]
     private static extern ref bool RestartedOf(Reactor reactor);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TcpSweep")]
+    private static extern void TcpSweep(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_ring")]
+    private static extern ref Ring RingOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_sqFlags")]
+    private static extern unsafe ref uint* SqFlagsOf(Ring ring);
+
     public static void Register(Runner runner)
     {
         RegisterLate(runner);
         RegisterShared(runner);
         RegisterOwnRings(runner);
         RegisterTick(runner);
+        RegisterOverflow(runner);
         RegisterStress(runner);
     }
 
@@ -379,6 +389,66 @@ internal static class StarvedRecvTests
 
             Assert.True(SpinWait.SpinUntil(() => waiter.HeldBytes == 4, 2_000), "the tick never restarted the waiter");
         }, skip: !TestServer.KernelAtLeast(6, 12));
+    }
+
+    // A multishot armed while completions wait in the kernel's overflow list ends at its first, so nothing parked is
+    // restarted until the list is empty, by a pass or by the tick.
+    private static void RegisterOverflow(Runner runner)
+    {
+        runner.Test("starved recv: no waiter is restarted while completions wait in the kernel's overflow list, by a pass or the tick, and it is once the list is empty", () =>
+        {
+            using var server = new Server(SharedRing(slots: 4), Role.Hold, Role.Echo);
+            Peer holder = server.Peers[0], waiter = server.Peers[1];
+            using Socket holderClient = server.Connect(holder);
+            holderClient.Send(new byte[4 * 1024]);
+            holder.AwaitHeldBytes(4 * 1024);
+            using Socket waiterClient = server.Connect(waiter);
+            waiterClient.Send("ping"u8);
+            server.AwaitParked(waiter);
+
+            try
+            {
+                server.On(() =>
+                {
+                    Overflowed(server.Reactor, true);
+                    holder.HandBack();   // buffers enough to restart the waiter
+                });
+                server.AfterAPass();
+                Assert.True(server.IsParked(waiter), "a pass restarted the waiter with completions in the overflow list");
+
+                server.On(() =>
+                {
+                    RestartedOf(server.Reactor) = false;   // so the tick rescues whoever waited through it
+                    TcpSweep(server.Reactor);
+                });
+                server.AfterAPass();
+                Assert.True(server.IsParked(waiter), "the tick restarted the waiter with completions in the overflow list");
+            }
+            finally
+            {
+                server.On(() => Overflowed(server.Reactor, false));
+            }
+
+            server.AfterAPass();
+            Assert.True(!server.IsParked(waiter), "the pass after the overflow list emptied didn't restart the waiter");
+            Assert.Equal("ping", Receive(waiterClient, 4, 3_000, "never answered"));
+        });
+    }
+
+    // On the reactor: the flag by which the kernel shows completions waiting in its overflow list. It clears it only when
+    // it empties a list it had, so with none it is set and cleared here by hand.
+    private static unsafe void Overflowed(Reactor reactor, bool waiting)
+    {
+        const uint IORING_SQ_CQ_OVERFLOW = 1u << 1;
+        ref uint flags = ref *SqFlagsOf(RingOf(reactor));
+        if (waiting)
+        {
+            Interlocked.Or(ref flags, IORING_SQ_CQ_OVERFLOW);
+        }
+        else
+        {
+            Interlocked.And(ref flags, ~IORING_SQ_CQ_OVERFLOW);
+        }
     }
 
     // The bug as it happens: eight connections each sending a whole ring's worth (four 1 KiB buffers), a submission queue

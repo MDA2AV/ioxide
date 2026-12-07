@@ -82,12 +82,12 @@ public sealed unsafe partial class Reactor
 
     private const int ENOBUFS = 105;
 
-    // Connections whose multishot recv died on -ENOBUFS, packed (gen << 32 | slot), oldest first, both modes (#93).
-    // RearmStarvedRecvs restarts them from the loop as buffers they can use come back. Buffers can come back before a
-    // recv's -ENOBUFS is seen - handler continuations run inline in CQE dispatch, and a full completion queue holds the
-    // -ENOBUFS back for a later enter - even before the pass that restarts other waiters for them: on the shared ring
-    // what they don't use is left over for it, a ring per connection is looked at as it parks, and TcpSweep restarts
-    // whoever waited a whole tick with buffers free.
+    // Connections whose multishot recv died on -ENOBUFS, or that a full completion queue ended (OnRecvEnded), packed
+    // (gen << 32 | slot), oldest first, both modes (#93). RearmStarvedRecvs restarts them from the loop as buffers they
+    // can use come back. Buffers can come back before a recv's -ENOBUFS is seen - handler continuations run inline in CQE
+    // dispatch, and a full completion queue holds the -ENOBUFS back for a later enter - even before the pass that restarts
+    // other waiters for them: on the shared ring what they don't use is left over for it, a ring per connection is looked
+    // at as it parks, and TcpSweep restarts whoever waited a whole tick with buffers free.
     private readonly List<ulong> _recvStarved = [];
 
     // Shared ring: the buffers handed back so far, and how many of them waiters have been restarted for or were found
@@ -182,13 +182,15 @@ public sealed unsafe partial class Reactor
 
         if ((flags & IORING_CQE_F_MORE) == 0)
         {
-            OnRecvEnded(conn, gen, BgId);
+            OnRecvEnded(conn, gen);
         }
     }
 
-    // A multishot recv ended on its own, short of an error: armed again, unless its connection waits for just that, or is
-    // over. A connection the sweep closed is torn down here: the cancel the sweep sent found nothing left.
-    private void OnRecvEnded(TcpConnection conn, ushort gen, ushort bgid)
+    // A multishot recv ended on its own, short of an error, as the kernel ends one on a full completion queue. Unless its
+    // connection waits for just that, or is over, it is parked: RearmStarvedRecvs arms it again past this batch, once the
+    // overflow is drained. Armed now, it would end again at once, and this batch may still close its descriptor, whose
+    // number another socket can take by the next enter. One the sweep closed is torn down: the sweep's cancel found nothing.
+    private void OnRecvEnded(TcpConnection conn, ushort gen)
     {
         if (conn.SweepClosed)
         {
@@ -200,12 +202,7 @@ public sealed unsafe partial class Reactor
             RecvOver(conn);
             return;
         }
-        SubmitRecvMultishot(conn, gen, bgid);
-
-        // Now, not at the next enter: the rest of the batch may close this descriptor and another socket take its number.
-        while (_ring.SubmitAndWait(0) > 0)
-        {
-        }
+        ParkStarvedRecv(conn, gen, ringEmpty: false);
     }
 
     // A connection the sweep closed parks too: CloseCondemnedStarved ends it there.
@@ -217,7 +214,7 @@ public sealed unsafe partial class Reactor
         }
         else if (conn != null)
         {
-            ParkStarvedRecv(conn, gen);
+            ParkStarvedRecv(conn, gen, ringEmpty: true);
         }
     }
 
@@ -297,7 +294,7 @@ public sealed unsafe partial class Reactor
 
         if (!more)
         {
-            OnRecvEnded(conn, gen, conn.Bgid);
+            OnRecvEnded(conn, gen);
         }
     }
 
@@ -419,10 +416,15 @@ public sealed unsafe partial class Reactor
         CloseFromRecv(conn);
     }
 
-    private void ParkStarvedRecv(TcpConnection conn, ushort gen)
+    // ringEmpty: its recv met the ring empty (-ENOBUFS). Otherwise a full completion queue ended it, after a buffer it
+    // found, which tells nothing of the ring.
+    private void ParkStarvedRecv(TcpConnection conn, ushort gen, bool ringEmpty)
     {
         conn.ReadParkedMs = NowMs;   // the peer sent; the wait is ours, so the clock restarts
-        _starvedParks++;
+        if (ringEmpty)
+        {
+            _starvedParks++;
+        }
         if (conn.HandlerReleased)
         {
             ReturnReleasedBuffers(conn);
@@ -430,10 +432,11 @@ public sealed unsafe partial class Reactor
 
         if (_incremental)
         {
-            // Its own ring may have had a buffer back before this -ENOBUFS was seen: the next pass restarts it.
+            // Its own ring may have a buffer for it, back before this -ENOBUFS was seen or never taken: the next pass
+            // restarts it.
             _starvedRingRefilled |= HasFreeBuffer(conn);
         }
-        else
+        else if (ringEmpty)
         {
             // Restarted for the buffers counted up to its mark, it found the ring empty: they had been taken. Never past
             // this reactor's own count, whatever the mark says.
@@ -441,7 +444,7 @@ public sealed unsafe partial class Reactor
         }
 
         ulong parked = ((ulong)gen << 32) | (uint)conn.Slot;
-        if (parked == _starvedProbe)
+        if (ringEmpty && parked == _starvedProbe)
         {
             _recvStarved.Insert(0, parked);   // the tick's probe found the ring empty: it keeps its place
         }
@@ -475,12 +478,13 @@ public sealed unsafe partial class Reactor
         conn.DrainRecv();
     }
 
-    // Restarts recvs parked on -ENOBUFS (#93), once a loop pass, as many as have a buffer to use: on the shared ring one
-    // for each buffer handed back since, oldest first, with a ring per connection those whose own ring has one. So a
-    // parked connection can't spin the loop (no buffer, no restart), nor one buffer restart them all.
+    // Restarts parked recvs (#93), once a loop pass, as many as have a buffer to use: on the shared ring one for each
+    // buffer handed back since, oldest first, with a ring per connection those whose own ring has one. So a parked
+    // connection can't spin the loop (no buffer, no restart), nor one buffer restart them all. None while completions
+    // wait in the kernel's overflow list: a multishot armed then ends at its first.
     private void RearmStarvedRecvs()
     {
-        if (_recvStarved.Count == 0)
+        if (_recvStarved.Count == 0 || CqOverflowed)
         {
             return;
         }

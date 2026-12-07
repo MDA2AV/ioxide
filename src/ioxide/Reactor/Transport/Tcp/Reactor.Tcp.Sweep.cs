@@ -75,7 +75,7 @@ public sealed unsafe partial class Reactor
         // Before the rescue: before 6.8 it takes the oldest waiter out of the line to restart it alone, and with one waiter
         // the walk would then see none and leave the buffers a let-go connection holds where they are.
         bool starved = _recvStarved.Count > 0;
-        if (starved && !_starvedRestarted)
+        if (starved && !_starvedRestarted && !CqOverflowed)   // as a pass: none armed while the overflow list holds any
         {
             RescueStarvedRecvs();
         }
