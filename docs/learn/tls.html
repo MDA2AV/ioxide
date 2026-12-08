@@ -186,6 +186,14 @@ reactor.OnStart = r =&gt; TlsService.Start(r, options);</code></pre>
     <code>SendOpFlags</code> when kTLS TX is opted in; the reactor's partial-send loop keeps
     correctness without it. You do not have to think about either - the handler above is the whole
     contract.</p>
+    <p><b>How a connection ends.</b> A clean end sends a <code>close_notify</code>, then the FIN, and
+    tells the client it has every byte. One that broke under you (a failed read or write, an exception
+    mid-answer, the client's own alert) ends with the FIN alone, so a cut answer never looks whole;
+    after a client record that failed to decrypt, BoringSSL's alert goes in its place. Over the pipes,
+    <code>Complete()</code> is the clean end and <code>Complete(exception)</code> the failed one; over a
+    raw session, call <code>ShutdownWrite()</code> on the clean return only. <code>Http2Connection</code>
+    returns normally from a failure, so its pipe ends as after a clean end, with a
+    <code>close_notify</code>: after a protocol error, its GOAWAY has already told the client why.</p>
 
     <h2>kTLS: how the hand-off works</h2>
     <p>After <code>SSL_accept</code> completes over the memory BIOs, <code>AcceptAsync</code>:</p>
