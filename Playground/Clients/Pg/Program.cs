@@ -121,6 +121,10 @@ for (int i = 0; i < threads.Length; i++)
                 }
             }
 
+            // The client has hung up. The reactor ends a connection at its FIN, so an answer would reach
+            // no one: return before Postgres is asked for one.
+            if (snapshot.IsClosed) return;
+
             try
             {
                 string responseBody;
@@ -181,8 +185,6 @@ for (int i = 0; i < threads.Length; i++)
             }
 
             await conn.FlushAsync();
-
-            if (snapshot.IsClosed) return;
         }
     };
 

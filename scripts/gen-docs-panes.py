@@ -255,7 +255,7 @@ PANES = {
     "h3mtls": (
         "Http3/MutualTls", "HTTP/3 &middot; mutual TLS", "ioxide + ioxide.ngtcp2 + ioxide.http3",
         ["PLAYGROUND_CLIENT_CA=ca.crt dotnet run -c Release --project Playground/Http3/MutualTls",
-         "curl --http3 --cacert ca.crt --cert client.crt --key client.key https://localhost:8443/"],
+         "curl --http3-only -k --cert client.crt --key client.key https://127.0.0.1:8443/"],
         "The client proves who it is too. <code>clientCaPemPath</code> is what turns it on - the CA "
         "that client certificates are checked against - and the handler reads "
         "<code>PeerSubject</code> to find out WHICH client it got. That distinction is the point: a "

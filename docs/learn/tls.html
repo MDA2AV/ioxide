@@ -134,20 +134,13 @@ reactor.OnStart = r =&gt; TlsService.Start(r, options);</code></pre>
             Feed(tls.DrainPlaintext());
         }
 
+        bool ended = false;
         while (true)
         {
-            var snapshot = await conn.ReadAsync();
-            while (conn.TryGetItem(snapshot, out var item))
-            {
-                if (!item.HasBuffer) continue;
-                // kTLS: decrypt inbound in userspace; raw: item.AsSpan()
-                Feed(tls != null ? tls.Decrypt(item.Ptr, item.Len) : item.AsSpan());
-                conn.ReturnBuffer(in item);
-            }
-
-            // Answer per REQUEST, not per read. TLS hands back RECORDS, not requests, so a
-            // request split across two records decrypts twice - and one response per decrypt
-            // is two responses to one request. Feed() above is doing the accumulating.
+            // Answer what is buffered before reading more - the handshake's leftovers first. Per
+            // REQUEST, not per read: TLS hands back RECORDS, not requests, so a request split across
+            // two records decrypts twice - and one response per decrypt is two responses to one
+            // request. Feed() is doing the accumulating.
             while (TakeOneRequest())
             {
                 if (tls is null) conn.Write(response);   // the plaintext port
@@ -155,13 +148,28 @@ reactor.OnStart = r =&gt; TlsService.Start(r, options);</code></pre>
             }
             await conn.FlushAsync();       // ordinary io_uring send, once per batch
 
-            if (snapshot.IsClosed || (tls?.Closed ?? false))
+            if (ended)
             {
                 // close_notify, then the FIN. Only on this clean end: it tells the client every
                 // answer came whole, so a connection that fails ends with the FIN alone.
                 tls?.ShutdownWrite();
                 return;
             }
+
+            var snapshot = await conn.ReadAsync();
+            unsafe   // item.Ptr is the ring's buffer; no await in here
+            {
+                while (conn.TryGetItem(snapshot, out var item))
+                {
+                    if (!item.HasBuffer) continue;
+                    // TLS: the session decrypts; plaintext: item.AsSpan()
+                    Feed(tls != null ? tls.Decrypt(item.Ptr, item.Len) : item.AsSpan());
+                    conn.ReturnBuffer(in item);
+                }
+            }
+
+            // The end is acted on at the top, once what came with it is answered.
+            ended = snapshot.IsClosed || (tls?.Closed ?? false);
         }
     }
     finally

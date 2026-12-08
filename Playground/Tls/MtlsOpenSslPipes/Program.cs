@@ -11,7 +11,7 @@ using Playground.Shared;
 //
 //      PLAYGROUND_CLIENT_CA=ca.crt dotnet run -c Release --project Playground/Tls/MtlsOpenSslPipes
 //      curl -k --cert client.crt --key client.key https://127.0.0.1:8443/
-//      curl -k https://127.0.0.1:8443/          # no certificate: answered as anonymous
+//      curl -k https://127.0.0.1:8443/          # no certificate: 403, client certificate required
 //
 //  Make a CA and a certificate it signs:
 //

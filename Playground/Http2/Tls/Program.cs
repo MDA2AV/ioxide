@@ -146,7 +146,7 @@ for (int i = 0; i < threads.Length; i++)
             // The client's first request usually rides in with its Finished flight, so the
             // handshake already decrypted it and it is sitting in the session, not in any recv
             // buffer. Miss this and that request is dropped and the loop parks on bytes that
-            // already arrived - which is exactly what happened here before.
+            // already arrived.
             carry.Append(tls.DrainPlaintext());
             bool ended = false;
 

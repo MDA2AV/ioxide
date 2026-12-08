@@ -2027,7 +2027,7 @@ for (int i = 0; i &lt; threads.Length; i++)
             // The client&#x27;s first request usually rides in with its Finished flight, so the
             // handshake already decrypted it and it is sitting in the session, not in any recv
             // buffer. Miss this and that request is dropped and the loop parks on bytes that
-            // already arrived - which is exactly what happened here before.
+            // already arrived.
             carry.Append(tls.DrainPlaintext());
             bool ended = false;
 
@@ -2671,7 +2671,7 @@ static Http3Response Plain(bool eventStream = false)
 // dotnet add package ioxide.ngtcp2
 // dotnet add package ioxide.http3
 //   PLAYGROUND_CLIENT_CA=ca.crt dotnet run -c Release --project Playground/Http3/MutualTls
-//   curl --http3 --cacert ca.crt --cert client.crt --key client.key https://localhost:8443/
+//   curl --http3-only -k --cert client.crt --key client.key https://127.0.0.1:8443/
 
 using System.Text;
 using ioxide;
@@ -2890,7 +2890,7 @@ response.Headers.Add(&quot;server&quot;u8.ToArray(), &quot;ioxide&quot;u8.ToArra
 
 byte[] tcpResponse = &quot;HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok&quot;u8.ToArray();
 
-List&lt;(Reactor Reactor, Nghttp3Connection Connection)&gt; live = [];
+HashSet&lt;(Reactor Reactor, Nghttp3Connection Connection)&gt; live = [];
 
 var threads = new Thread[config.ReactorCount];
 
@@ -2898,28 +2898,39 @@ for (int i = 0; i &lt; threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = quicConn =&gt;
+    reactor.QuicHandle = async quicConn =&gt;
     {
         var h3 = new Nghttp3Connection(quicConn, h3Options);
+        var entry = (quicConn.Reactor, h3);
         lock (live)
         {
-            live.Add((quicConn.Reactor, h3));
+            live.Add(entry);
         }
 
-        // No body reader in the handler, unlike Nghttp3Request - that one parameter is the whole difference.
-        return h3.RunAsync(request =&gt;
+        try
         {
-            // Dispatch waited for end-of-stream, so the body is ALREADY here: request.Body is
-            // complete and request.Body.Length is just a property read. No body reader, no pacing.
-            // This overload is synchronous, but the awaiting one exists too - a PgPool query
-            // resumes inline on this reactor, so you can await it right here.
-            _ = request.Body.Length;
+            // No body reader in the handler, unlike Nghttp3Request - that one parameter is the whole difference.
+            await h3.RunAsync(request =&gt;
+            {
+                // Dispatch waited for end-of-stream, so the body is ALREADY here: request.Body is
+                // complete and request.Body.Length is just a property read. No body reader, no pacing.
+                // This overload is synchronous, but the awaiting one exists too - a PgPool query
+                // resumes inline on this reactor, so you can await it right here.
+                _ = request.Body.Length;
 
-            // One response object, reused for every request: zero allocations on this path. To
-            // route, compare request.Path.Span - it is post-QPACK bytes, so SequenceEqual against a
-            // u8 literal beats decoding it to a string.
-            return response;
-        });
+                // One response object, reused for every request: zero allocations on this path. To
+                // route, compare request.Path.Span - it is post-QPACK bytes, so SequenceEqual against a
+                // u8 literal beats decoding it to a string.
+                return response;
+            });
+        }
+        finally
+        {
+            lock (live)
+            {
+                live.Remove(entry);
+            }
+        }
     };
 
     reactor.TcpHandle = async conn =&gt;
@@ -2946,10 +2957,9 @@ for (int i = 0; i &lt; threads.Length; i++)
 using var drain = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =&gt;
 {
     context.Cancel = true;
-    Console.WriteLine(&quot;[nghttp3-buffered] SIGTERM: draining connections (GOAWAY)...&quot;);
-
     lock (live)
     {
+        Console.WriteLine($&quot;[nghttp3-buffered] SIGTERM: draining {live.Count} connection(s) (GOAWAY)...&quot;);
         foreach ((Reactor r, Nghttp3Connection h3) in live)
         {
             r.ScheduleOnReactor(static state =&gt; ((Nghttp3Connection)state!).Shutdown(), h3);
@@ -3528,6 +3538,10 @@ for (int i = 0; i &lt; threads.Length; i++)
                 }
             }
 
+            // The client has hung up. The reactor ends a connection at its FIN, so an answer would reach
+            // no one: return before the origin is asked for one.
+            if (snapshot.IsClosed) return;
+
             try
             {
                 // Encrypted on the way out, decrypted on the way back, and neither shows up
@@ -3536,7 +3550,7 @@ for (int i = 0; i &lt; threads.Length; i++)
                 using HttpClientResponse response = await upstream.GetAsync(path);
 
                 conn.Write(Encoding.ASCII.GetBytes(
-                    $&quot;HTTP/1.1 200 OK\r\nContent-Length: {response.Body.Length}\r\n\r\n&quot;));
+                    $&quot;HTTP/1.1 {response.Status} OK\r\nContent-Length: {response.Body.Length}\r\n\r\n&quot;));
                 conn.Write(response.Body.Span);
             }
             catch (Exception e)
@@ -3551,8 +3565,6 @@ for (int i = 0; i &lt; threads.Length; i++)
             }
 
             await conn.FlushAsync();
-
-            if (snapshot.IsClosed) return;
         }
     };
 
@@ -5700,9 +5712,9 @@ response.Headers.Add(&quot;server&quot;u8.ToArray(), &quot;ioxide&quot;u8.ToArra
 // A fixed TCP response for :8080, which still listens alongside the QUIC port.
 byte[] tcpResponse = &quot;HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok&quot;u8.ToArray();
 
-// Live connections, so SIGTERM can GOAWAY them all. Each reactor only ever adds its own, but the
-// signal handler runs OFF the reactor threads, so a plain lock keeps it honest.
-List&lt;(Reactor Reactor, Nghttp3Connection Connection)&gt; live = [];
+// Live connections, so SIGTERM can GOAWAY them all: each joins as it starts and leaves as it
+// ends. The signal handler runs OFF the reactor threads, so a plain lock keeps it honest.
+HashSet&lt;(Reactor Reactor, Nghttp3Connection Connection)&gt; live = [];
 
 var threads = new Thread[config.ReactorCount];
 
@@ -5714,33 +5726,44 @@ for (int i = 0; i &lt; threads.Length; i++)
     // Nghttp3Connection owns the connection&#x27;s read loop: it feeds stream data into nghttp3,
     // assembles each request - headers, body and all - and calls your function once per request.
     // QPACK, control streams, fin and stream teardown are its problem, not yours.
-    reactor.QuicHandle = quicConn =&gt;
+    reactor.QuicHandle = async quicConn =&gt;
     {
         var h3 = new Nghttp3Connection(quicConn, h3Options);
+        var entry = (quicConn.Reactor, h3);
         lock (live)
         {
-            live.Add((quicConn.Reactor, h3));
+            live.Add(entry);
         }
 
-        return h3.RunAsync(async (request, body) =&gt;
+        try
         {
-            // Taking the body reader dispatches at end-of-headers, so we are running while the body
-            // is still on the wire. Read it to the end: every read credits the peer&#x27;s flow-control
-            // window, which is what throttles a fast sender instead of buffering it. Chunks are valid
-            // until the next ReadAsync, and a request with no body simply finds it empty on the first read.
-            long total = 0;
-            while (true)
+            await h3.RunAsync(async (request, body) =&gt;
             {
-                ReadOnlyMemory&lt;byte&gt; chunk = await body.ReadAsync();
-                if (chunk.IsEmpty) break;
-                total += chunk.Length;   // a real app would parse or store the chunk here
-            }
+                // Taking the body reader dispatches at end-of-headers, so we are running while the body
+                // is still on the wire. Read it to the end: every read credits the peer&#x27;s flow-control
+                // window, which is what throttles a fast sender instead of buffering it. Chunks are valid
+                // until the next ReadAsync, and a request with no body simply finds it empty on the first read.
+                long total = 0;
+                while (true)
+                {
+                    ReadOnlyMemory&lt;byte&gt; chunk = await body.ReadAsync();
+                    if (chunk.IsEmpty) break;
+                    total += chunk.Length;   // a real app would parse or store the chunk here
+                }
 
-            // One response object, reused for every request: zero allocations on this path. To
-            // route, compare request.Path.Span - it is post-QPACK bytes, so SequenceEqual against a
-            // u8 literal beats decoding it to a string.
-            return response;
-        });
+                // One response object, reused for every request: zero allocations on this path. To
+                // route, compare request.Path.Span - it is post-QPACK bytes, so SequenceEqual against a
+                // u8 literal beats decoding it to a string.
+                return response;
+            });
+        }
+        finally
+        {
+            lock (live)
+            {
+                live.Remove(entry);
+            }
+        }
     };
 
     // ---- plain HTTP/1.1 on tcp :8080 ---------------------------------------------------------
@@ -5771,10 +5794,9 @@ for (int i = 0; i &lt; threads.Length; i++)
 using var drain = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =&gt;
 {
     context.Cancel = true;
-    Console.WriteLine(&quot;[nghttp3] SIGTERM: draining connections (GOAWAY)...&quot;);
-
     lock (live)
     {
+        Console.WriteLine($&quot;[nghttp3] SIGTERM: draining {live.Count} connection(s) (GOAWAY)...&quot;);
         foreach ((Reactor r, Nghttp3Connection h3) in live)
         {
             r.ScheduleOnReactor(static state =&gt; ((Nghttp3Connection)state!).Shutdown(), h3);
@@ -5957,6 +5979,10 @@ for (int i = 0; i &lt; threads.Length; i++)
         HttpClientPool client = conn.Reactor.GetService&lt;HttpClientPool&gt;();
         TlsSession? tls = null;
 
+        // Decrypted bytes waiting to be framed. TLS hands back records, not requests: two requests
+        // can come in one record, and one can be cut across two.
+        var carry = new Carry();
+
         try
         {
             // The handshake reads and writes through this same connection.
@@ -5964,16 +5990,13 @@ for (int i = 0; i &lt; threads.Length; i++)
 
             // A request can ride in with the handshake&#x27;s final flight - answer it before parking
             // in ReadAsync, or the client waits on a response we never send.
-            if (TryReadTarget(tls.DrainPlaintext(), out ReadOnlySpan&lt;byte&gt; early))
-            {
-                await ProxyAsync(conn, tls, client, Encoding.ASCII.GetString(early));
-            }
+            carry.Append(tls.DrainPlaintext());
+            await ProxyEachAsync(conn, tls, client, carry);
 
             while (true)
             {
                 RecvSnapshot snapshot = await conn.ReadAsync();
 
-                string? path = null;
                 unsafe
                 {
                     while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
@@ -5981,19 +6004,13 @@ for (int i = 0; i &lt; threads.Length; i++)
                         if (item.HasBuffer)
                         {
                             // Records in, plaintext out - the session decrypts what the ring got.
-                            if (TryReadTarget(tls.Decrypt(item.Ptr, item.Len), out ReadOnlySpan&lt;byte&gt; target))
-                            {
-                                path = Encoding.ASCII.GetString(target);
-                            }
+                            carry.Append(tls.Decrypt(item.Ptr, item.Len));
                             conn.ReturnBuffer(in item);
                         }
                     }
                 }
 
-                if (path is not null)
-                {
-                    await ProxyAsync(conn, tls, client, path);
-                }
+                await ProxyEachAsync(conn, tls, client, carry);
 
                 if (snapshot.IsClosed || tls.Closed)
                 {
@@ -6026,6 +6043,26 @@ Console.WriteLine($&quot;[proxy h1-&gt;h1] {config.ReactorCount} reactors, https
 foreach (Thread thread in threads)
 {
     thread.Join();
+}
+
+// One answer per COMPLETE request in the carry, in the order they came, and none for a partial one.
+static async ValueTask ProxyEachAsync(TcpConnection conn, TlsSession tls, HttpClientPool client, Carry carry)
+{
+    int end;
+    while ((end = carry.Span.IndexOf(&quot;\r\n\r\n&quot;u8)) &gt;= 0)
+    {
+        string? path = null;
+        if (TryReadTarget(carry.Span[..end], out ReadOnlySpan&lt;byte&gt; target))
+        {
+            path = Encoding.ASCII.GetString(target);
+        }
+        carry.Consume(end + 4);
+
+        if (path is not null)
+        {
+            await ProxyAsync(conn, tls, client, path);
+        }
+    }
 }
 
 // One request out, one response back. tls.Write encrypts correctly whichever backend the
@@ -6081,6 +6118,31 @@ static bool TryReadTarget(ReadOnlySpan&lt;byte&gt; request, out ReadOnlySpan&lt;
     if (query &gt;= 0) target = target[..query];
 
     return true;
+}
+
+// Decrypted-but-unframed bytes: append at the end, consume from the front.
+sealed class Carry
+{
+    private byte[] _buf = new byte[8 * 1024];
+    private int _len;
+
+    public ReadOnlySpan&lt;byte&gt; Span =&gt; _buf.AsSpan(0, _len);
+
+    public void Append(ReadOnlySpan&lt;byte&gt; bytes)
+    {
+        if (_buf.Length - _len &lt; bytes.Length)
+        {
+            Array.Resize(ref _buf, Math.Max(_buf.Length * 2, _len + bytes.Length));
+        }
+        bytes.CopyTo(_buf.AsSpan(_len));
+        _len += bytes.Length;
+    }
+
+    public void Consume(int count)
+    {
+        _buf.AsSpan(count, _len - count).CopyTo(_buf);
+        _len -= count;
+    }
 }</code></pre>
     <p class="ex-foot">The baseline, and the one to read first. Everything else in this section is this program with one type changed.</p>
   </div>
@@ -6545,6 +6607,10 @@ for (int id = 0; id &lt; threads.Length; id++)
                 if (item.HasBuffer) conn.ReturnBuffer(in item);
             }
 
+            // The client has hung up. The reactor ends a connection at its FIN, so an answer would reach
+            // no one: return before the origin is asked for one.
+            if (snapshot.IsClosed) return;
+
             try
             {
                 // The response owns its bytes - dispose it when done.
@@ -6564,8 +6630,6 @@ for (int id = 0; id &lt; threads.Length; id++)
             }
 
             await conn.FlushAsync();
-
-            if (snapshot.IsClosed) return;
         }
     };
 
@@ -7104,6 +7168,10 @@ for (int i = 0; i &lt; threads.Length; i++)
                 }
             }
 
+            // The client has hung up. The reactor ends a connection at its FIN, so an answer would reach
+            // no one: return before Postgres is asked for one.
+            if (snapshot.IsClosed) return;
+
             try
             {
                 string responseBody;
@@ -7164,8 +7232,6 @@ for (int i = 0; i &lt; threads.Length; i++)
             }
 
             await conn.FlushAsync();
-
-            if (snapshot.IsClosed) return;
         }
     };
 
@@ -7297,6 +7363,10 @@ for (int i = 0; i &lt; threads.Length; i++)
             RecvSnapshot snapshot = await conn.ReadAsync();
             string path = ReadPath(conn, snapshot);
 
+            // The client has hung up. The reactor ends a connection at its FIN, so an answer would reach
+            // no one: return before Redis is asked for one.
+            if (snapshot.IsClosed) return;
+
             try
             {
                 string body = path switch
@@ -7315,8 +7385,6 @@ for (int i = 0; i &lt; threads.Length; i++)
             }
 
             await conn.FlushAsync();
-
-            if (snapshot.IsClosed) return;
         }
     };
 

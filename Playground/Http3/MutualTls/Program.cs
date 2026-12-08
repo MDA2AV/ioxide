@@ -8,10 +8,10 @@ using Playground.Shared;
 //  http3-mtls - HTTP/3 where the CLIENT proves who it is too. The server verifies a client
 //  certificate during the QUIC handshake and the handler is told which peer it got.
 //
-//      dotnet run -c Release --project Playground/Http3/MutualTls
-//      curl --http3 --cacert ca.crt --cert client.crt --key client.key https://localhost:8443/
+//      PLAYGROUND_CLIENT_CA=ca.crt dotnet run -c Release --project Playground/Http3/MutualTls
+//      curl --http3-only -k --cert client.crt --key client.key https://127.0.0.1:8443/
 //
-//  Make a CA and two certificates it signs - one for the server, one for the client:
+//  Make a CA and a client certificate it signs:
 //
 //      openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -days 365 \
 //        -subj "/CN=my CA" -addext "basicConstraints=critical,CA:TRUE"
