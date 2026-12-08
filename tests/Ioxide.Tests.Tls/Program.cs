@@ -61,6 +61,9 @@ internal static class Program
         // ends and the receive handoff's own bound begins.
         KtlsHandoffEdgeTests.Register(runner, ktls);
 
+        // A file sent with splice, where the kernel makes the records.
+        FileSendKtlsTests.Register(runner, ktls);
+
         return runner.Summary();
     }
 }

@@ -44,6 +44,7 @@ internal static class Program
         MoveClientTests.Register(runner);
         PipeReaderContractTests.Register(runner);
         WriteContractTests.Register(runner);
+        FileSendTests.Register(runner);
         AdapterEndTests.Register(runner);
         SegmentedIovLimitTests.Register(runner);
         PipeValidityTests.Register(runner);

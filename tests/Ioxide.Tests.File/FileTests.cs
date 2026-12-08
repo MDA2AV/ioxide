@@ -58,6 +58,17 @@ internal static class FileTests
             Assert.Equal(BigAsset, body);
         });
 
+        // The splice path drives the core TcpConnection.SendFileAsync: the body goes from the page cache to the socket,
+        // never through the write slab, behind the header written before it.
+        runner.Test("file: serve via SendFileAsync (splice path), a file larger than the slab included", () =>
+        {
+            var assets = new StaticAssets(SampleAssets());
+            int port = TestServer.Start(Handlers.FilesSplice, r => r.AddService(assets));
+            (int status, string body) = Client.Get(port, "/hello.txt");
+            (int bigStatus, string big) = Client.Get(port, "/big.txt");
+            Assert.Equal($"200 hello-asset | 200 {BigAsset.Length} True", $"{status} {body} | {bigStatus} {big.Length} {big == BigAsset}");
+        });
+
         runner.Test("file: a reactor's stop disposes its reader pool: an idle reader is freed, a renter waiting fails with ObjectDisposedException, and a reader given back after is freed", () =>
         {
             AssetReader idle = null!, held = null!;
