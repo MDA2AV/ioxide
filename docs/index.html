@@ -303,27 +303,57 @@ for (int i = 0; i &lt; threads.Length; i++)
     {
         TlsSession? tls = null;
 
+        // Decrypted bytes waiting to be framed: TLS hands back records, not requests.
+        var carry = new Carry();
+
         try
         {
             // The certificate is chosen inside this handshake, from the name the client sent.
             // Nothing after it changes: the session reads and writes the same either way.
             tls = await conn.Reactor.GetService&lt;TlsService&gt;()!.AcceptAsync(conn);
 
+            // A request can ride in with the handshake&#x27;s final flight - answer it before parking
+            // in ReadAsync, or the client waits on a response we never send.
+            carry.Append(tls.DrainPlaintext());
+            if (Answer(conn, tls, carry, response))
+            {
+                await conn.FlushAsync();
+            }
+
             while (true)
             {
                 RecvSnapshot snapshot = await conn.ReadAsync();
-                if (snapshot.IsClosed)
+
+                // Take what was read: a buffer left queued makes the next ReadAsync return at once.
+                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                 {
-                    return;
+                    if (item.HasBuffer)
+                    {
+                        Decrypt(tls, in item, carry);
+                        conn.ReturnBuffer(in item);
+                    }
                 }
 
-                tls.Write(conn, response);
-                await conn.FlushAsync();
+                if (Answer(conn, tls, carry, response))
+                {
+                    await conn.FlushAsync();
+                }
+
+                if (snapshot.IsClosed || tls.Closed)
+                {
+                    // close_notify, then the FIN. Only on this clean end: it tells the client every
+                    // answer came whole, so a connection that fails ends with the FIN alone.
+                    tls.ShutdownWrite();
+                    return;
+                }
             }
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($&quot;[tls-sni] connection failed: {e.Message}&quot;);
         }
         finally
         {
-            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
@@ -337,6 +367,53 @@ Console.WriteLine($&quot;tls-sni on https://127.0.0.1:{port}/  default + {string
 foreach (Thread t in threads)
 {
     t.Join();
+}
+
+// Decrypt takes a raw pointer (the buffer belongs to the ring); the pointer work stays out of the
+// async handler, which cannot contain unsafe code.
+static unsafe void Decrypt(TlsSession tls, in SpscRecvRing.Item item, Carry carry)
+    =&gt; carry.Append(tls.Decrypt(item.Ptr, item.Len));
+
+// One response per COMPLETE request in the carry, and none for a partial one. Returns whether
+// anything was written, so the caller flushes once for the batch rather than once per request.
+static bool Answer(TcpConnection conn, TlsSession tls, Carry carry, ReadOnlyMemory&lt;byte&gt; response)
+{
+    bool wrote = false;
+    int end;
+
+    while ((end = carry.Span.IndexOf(&quot;\r\n\r\n&quot;u8)) &gt;= 0)
+    {
+        carry.Consume(end + 4);
+        tls.Write(conn, response.Span);
+        wrote = true;
+    }
+
+    return wrote;
+}
+
+// Decrypted-but-unframed bytes: append at the end, consume from the front.
+sealed class Carry
+{
+    private byte[] _buf = new byte[8 * 1024];
+    private int _len;
+
+    public ReadOnlySpan&lt;byte&gt; Span =&gt; _buf.AsSpan(0, _len);
+
+    public void Append(ReadOnlySpan&lt;byte&gt; bytes)
+    {
+        if (_buf.Length - _len &lt; bytes.Length)
+        {
+            Array.Resize(ref _buf, Math.Max(_buf.Length * 2, _len + bytes.Length));
+        }
+        bytes.CopyTo(_buf.AsSpan(_len));
+        _len += bytes.Length;
+    }
+
+    public void Consume(int count)
+    {
+        _buf.AsSpan(count, _len - count).CopyTo(_buf);
+        _len -= count;
+    }
 }</code></pre>
     <p class="ex-foot">One port, several names, a certificate each - chosen inside the handshake, before a byte of your protocol exists. The certificate at the top stays the DEFAULT: a client that sends no name (anything connecting by IP) or asks for one that is not registered gets it rather than a dead connection. Each entry is one BoringSSL context built at startup, so choosing one per handshake is a lookup that allocates nothing - ten names cost what one does. The same feature on h2 is <label for="tab-h2sni" class="ex-jump">a cert per host &middot; h2</label>, and on QUIC <label for="tab-h3sni" class="ex-jump">h3</label>.</p>
   </div>
@@ -451,6 +528,7 @@ for (int i = 0; i &lt; threads.Length; i++)
     reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
+        TlsConnectionDualPipe? pipe = null;
         try
         {
             tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
@@ -467,7 +545,7 @@ for (int i = 0; i &lt; threads.Length; i++)
                    .. body]
                 : forbidden;
 
-            await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
+            pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
 
             while (true)
             {
@@ -509,10 +587,17 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         catch (Exception e)
         {
+            // The failure completes the output, so the end is the FIN alone: the pipe&#x27;s dispose
+            // completes it clean, with a close_notify that tells the client every answer came whole.
+            pipe?.Output.Complete(e);
             Console.Error.WriteLine($&quot;[tls-mtls-openssl-pipes] connection failed: {e.Message}&quot;);
         }
         finally
         {
+            if (pipe is not null)
+            {
+                await pipe.DisposeAsync();
+            }
             tls?.Dispose();
         }
     };
@@ -649,6 +734,7 @@ for (int i = 0; i &lt; threads.Length; i++)
     reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
+        TlsConnectionDualPipe? pipe = null;
         try
         {
             tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
@@ -665,7 +751,7 @@ for (int i = 0; i &lt; threads.Length; i++)
                    .. body]
                 : forbidden;
 
-            await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
+            pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
 
             while (true)
             {
@@ -707,10 +793,17 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         catch (Exception e)
         {
+            // The failure completes the output, so the end is the FIN alone: the pipe&#x27;s dispose
+            // completes it clean, with a close_notify that tells the client every answer came whole.
+            pipe?.Output.Complete(e);
             Console.Error.WriteLine($&quot;[tls-mtls-ktls-pipes] connection failed: {e.Message}&quot;);
         }
         finally
         {
+            if (pipe is not null)
+            {
+                await pipe.DisposeAsync();
+            }
             tls?.Dispose();
         }
     };
@@ -1428,7 +1521,17 @@ for (int i = 0; i &lt; threads.Length; i++)
             {
                 tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
                 await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
-                await ServeAsync(pipe, response);
+                try
+                {
+                    await ServeAsync(pipe, response);
+                }
+                catch (Exception e)
+                {
+                    // The failure completes the output, so the end is the FIN alone: the pipe&#x27;s dispose
+                    // completes it clean, with a close_notify that tells the client every answer came whole.
+                    pipe.Output.Complete(e);
+                    throw;
+                }
             }
             else
             {
@@ -1926,6 +2029,7 @@ for (int i = 0; i &lt; threads.Length; i++)
             // buffer. Miss this and that request is dropped and the loop parks on bytes that
             // already arrived - which is exactly what happened here before.
             carry.Append(tls.DrainPlaintext());
+            bool ended = false;
 
             while (true)
             {
@@ -1944,6 +2048,15 @@ for (int i = 0; i &lt; threads.Length; i++)
                     await conn.FlushAsync();
                 }
 
+                // The end of input is acted on only now, with what came in the same read answered.
+                if (ended)
+                {
+                    // close_notify, then the FIN. Only on this clean end: it tells the client every
+                    // answer came whole, so a connection that fails ends with the FIN alone.
+                    tls.ShutdownWrite();
+                    return;
+                }
+
                 RecvSnapshot snapshot = await conn.ReadAsync();
 
                 unsafe
@@ -1958,7 +2071,7 @@ for (int i = 0; i &lt; threads.Length; i++)
                     }
                 }
 
-                if (snapshot.IsClosed || tls.Closed) return;
+                ended = snapshot.IsClosed || tls.Closed;
             }
         }
         catch (Exception e)
@@ -1967,7 +2080,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         finally
         {
-            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
@@ -3964,7 +4076,13 @@ for (int i = 0; i &lt; threads.Length; i++)
                     await conn.FlushAsync();   // plaintext: the kernel encrypts on send
                 }
 
-                if (snapshot.IsClosed || tls.Closed) return;
+                if (snapshot.IsClosed || tls.Closed)
+                {
+                    // close_notify, then the FIN. Only on this clean end: it tells the client every
+                    // answer came whole, so a connection that fails ends with the FIN alone.
+                    tls.ShutdownWrite();
+                    return;
+                }
             }
         }
         catch (Exception e)
@@ -3975,7 +4093,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         finally
         {
-            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
@@ -4148,12 +4265,13 @@ for (int i = 0; i &lt; threads.Length; i++)
     reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
+        TlsConnectionDualPipe? pipe = null;
         try
         {
             tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // From here down, nothing knows or cares which backend is in use.
-            await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
+            pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
 
             while (true)
             {
@@ -4193,10 +4311,17 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         catch (Exception e)
         {
+            // The failure completes the output, so the end is the FIN alone: the pipe&#x27;s dispose
+            // completes it clean, with a close_notify that tells the client every answer came whole.
+            pipe?.Output.Complete(e);
             Console.Error.WriteLine($&quot;[tls-ktls-pipes] connection failed: {e.Message}&quot;);
         }
         finally
         {
+            if (pipe is not null)
+            {
+                await pipe.DisposeAsync();
+            }
             tls?.Dispose();
         }
     };
@@ -4345,7 +4470,13 @@ for (int i = 0; i &lt; threads.Length; i++)
                     await conn.FlushAsync();
                 }
 
-                if (snapshot.IsClosed || tls.Closed) return;
+                if (snapshot.IsClosed || tls.Closed)
+                {
+                    // close_notify, then the FIN. Only on this clean end: it tells the client every
+                    // answer came whole, so a connection that fails ends with the FIN alone.
+                    tls.ShutdownWrite();
+                    return;
+                }
             }
         }
         catch (Exception e)
@@ -4356,7 +4487,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         finally
         {
-            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
@@ -4568,7 +4698,13 @@ for (int i = 0; i &lt; threads.Length; i++)
                     await conn.FlushAsync();
                 }
 
-                if (snapshot.IsClosed || tls.Closed) return;
+                if (snapshot.IsClosed || tls.Closed)
+                {
+                    // close_notify, then the FIN. Only on this clean end: it tells the client every
+                    // answer came whole, so a connection that fails ends with the FIN alone.
+                    tls.ShutdownWrite();
+                    return;
+                }
             }
         }
         catch (Exception e)
@@ -4579,7 +4715,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         finally
         {
-            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
@@ -4743,12 +4878,13 @@ for (int i = 0; i &lt; threads.Length; i++)
     reactor.TcpHandle = async conn =&gt;
     {
         TlsSession? tls = null;
+        TlsConnectionDualPipe? pipe = null;
         try
         {
             tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // From here down, nothing knows or cares which backend is in use.
-            await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
+            pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
 
             while (true)
             {
@@ -4788,10 +4924,17 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         catch (Exception e)
         {
+            // The failure completes the output, so the end is the FIN alone: the pipe&#x27;s dispose
+            // completes it clean, with a close_notify that tells the client every answer came whole.
+            pipe?.Output.Complete(e);
             Console.Error.WriteLine($&quot;[tls-openssl-pipes] connection failed: {e.Message}&quot;);
         }
         finally
         {
+            if (pipe is not null)
+            {
+                await pipe.DisposeAsync();
+            }
             tls?.Dispose();
         }
     };
@@ -5852,7 +5995,13 @@ for (int i = 0; i &lt; threads.Length; i++)
                     await ProxyAsync(conn, tls, client, path);
                 }
 
-                if (snapshot.IsClosed || tls.Closed) return;
+                if (snapshot.IsClosed || tls.Closed)
+                {
+                    // close_notify, then the FIN. Only on this clean end: it tells the client every
+                    // answer came whole, so a connection that fails ends with the FIN alone.
+                    tls.ShutdownWrite();
+                    return;
+                }
             }
         }
         catch (Exception e)
@@ -5861,7 +6010,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         finally
         {
-            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
@@ -6705,13 +6853,14 @@ for (int id = 0; id &lt; threads.Length; id++)
     {
         Gateway gateway = conn.Reactor.GetService&lt;Gateway&gt;();
         TlsSession? tls = null;
+        TlsConnectionDualPipe? pipe = null;
 
         try
         {
             tls = await conn.Reactor.GetService&lt;TlsService&gt;().AcceptAsync(conn);
 
             // From here down the connection is a pipe: plaintext in, plaintext out.
-            await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
+            pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
 
             while (true)
             {
@@ -6737,10 +6886,17 @@ for (int id = 0; id &lt; threads.Length; id++)
         }
         catch (Exception e)
         {
+            // The failure completes the output, so the end is the FIN alone: the pipe&#x27;s dispose
+            // completes it clean, with a close_notify that tells the client every answer came whole.
+            pipe?.Output.Complete(e);
             Console.Error.WriteLine($&quot;[gateway-tls-pipes] connection failed: {e.Message}&quot;);
         }
         finally
         {
+            if (pipe is not null)
+            {
+                await pipe.DisposeAsync();
+            }
             tls?.Dispose();
         }
     };
@@ -7383,7 +7539,13 @@ for (int i = 0; i &lt; threads.Length; i++)
 
                 await ServeAsync(conn, tls, carry, snapshot, buffered);
 
-                if (recv.IsClosed || (tls?.Closed ?? false)) return;
+                if (recv.IsClosed || (tls?.Closed ?? false))
+                {
+                    // close_notify, then the FIN. Only on this clean end: it tells the client every
+                    // answer came whole, so a connection that fails ends with the FIN alone.
+                    tls?.ShutdownWrite();
+                    return;
+                }
             }
         }
         catch (Exception e)
@@ -7392,7 +7554,6 @@ for (int i = 0; i &lt; threads.Length; i++)
         }
         finally
         {
-            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };

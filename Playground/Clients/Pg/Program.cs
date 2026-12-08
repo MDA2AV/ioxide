@@ -10,7 +10,7 @@ using Playground.Shared;
 //
 //      docker run --rm -d -p 5432:5432 -e POSTGRES_USER=bench -e POSTGRES_DB=bench \
 //        -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18
-//      dotnet run -c Release --project Playground/Pg
+//      dotnet run -c Release --project Playground/Clients/Pg
 //      curl http://127.0.0.1:8080/          # -> db=42
 //
 //      /        SELECT 42

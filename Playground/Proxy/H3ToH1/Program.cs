@@ -10,7 +10,7 @@ using Playground.Shared;
 //  keep-alive HttpClientPool, and the await resumes inline - no thread pool between the hops.
 //  The frontend is also QUIC-only (Tcp = null): the proxy itself binds no TCP port.
 //
-//      PLAYGROUND_PORT=8081 dotnet run -c Release --project Playground/Tcp/Raw   # the upstream
+//      PLAYGROUND_PORT=8444 dotnet run -c Release --project Playground/Tls/OpenSsl   # the upstream, over TLS
 //      dotnet run -c Release --project Playground/Proxy/H3ToH1
 //      curl --http3-only -ks https://127.0.0.1:8443/anything
 //

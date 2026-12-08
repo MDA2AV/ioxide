@@ -155,12 +155,17 @@ reactor.OnStart = r =&gt; TlsService.Start(r, options);</code></pre>
             }
             await conn.FlushAsync();       // ordinary io_uring send, once per batch
 
-            if (snapshot.IsClosed || (tls?.Closed ?? false)) return;
+            if (snapshot.IsClosed || (tls?.Closed ?? false))
+            {
+                // close_notify, then the FIN. Only on this clean end: it tells the client every
+                // answer came whole, so a connection that fails ends with the FIN alone.
+                tls?.ShutdownWrite();
+                return;
+            }
         }
     }
     finally
     {
-        tls?.ShutdownWrite();   // close_notify, then the FIN
         tls?.Dispose();
     }
 };</code></pre>

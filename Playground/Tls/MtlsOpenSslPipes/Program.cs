@@ -139,6 +139,7 @@ for (int i = 0; i < threads.Length; i++)
     reactor.TcpHandle = async conn =>
     {
         TlsSession? tls = null;
+        TlsConnectionDualPipe? pipe = null;
         try
         {
             tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);
@@ -155,7 +156,7 @@ for (int i = 0; i < threads.Length; i++)
                    .. body]
                 : forbidden;
 
-            await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
+            pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
 
             while (true)
             {
@@ -197,10 +198,17 @@ for (int i = 0; i < threads.Length; i++)
         }
         catch (Exception e)
         {
+            // The failure completes the output, so the end is the FIN alone: the pipe's dispose
+            // completes it clean, with a close_notify that tells the client every answer came whole.
+            pipe?.Output.Complete(e);
             Console.Error.WriteLine($"[tls-mtls-openssl-pipes] connection failed: {e.Message}");
         }
         finally
         {
+            if (pipe is not null)
+            {
+                await pipe.DisposeAsync();
+            }
             tls?.Dispose();
         }
     };

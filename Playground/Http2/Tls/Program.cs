@@ -148,6 +148,7 @@ for (int i = 0; i < threads.Length; i++)
             // buffer. Miss this and that request is dropped and the loop parks on bytes that
             // already arrived - which is exactly what happened here before.
             carry.Append(tls.DrainPlaintext());
+            bool ended = false;
 
             while (true)
             {
@@ -166,6 +167,15 @@ for (int i = 0; i < threads.Length; i++)
                     await conn.FlushAsync();
                 }
 
+                // The end of input is acted on only now, with what came in the same read answered.
+                if (ended)
+                {
+                    // close_notify, then the FIN. Only on this clean end: it tells the client every
+                    // answer came whole, so a connection that fails ends with the FIN alone.
+                    tls.ShutdownWrite();
+                    return;
+                }
+
                 RecvSnapshot snapshot = await conn.ReadAsync();
 
                 unsafe
@@ -180,7 +190,7 @@ for (int i = 0; i < threads.Length; i++)
                     }
                 }
 
-                if (snapshot.IsClosed || tls.Closed) return;
+                ended = snapshot.IsClosed || tls.Closed;
             }
         }
         catch (Exception e)
@@ -189,7 +199,6 @@ for (int i = 0; i < threads.Length; i++)
         }
         finally
         {
-            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
