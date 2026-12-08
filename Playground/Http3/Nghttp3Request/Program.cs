@@ -125,9 +125,9 @@ response.Headers.Add("server"u8.ToArray(), "ioxide"u8.ToArray());
 // A fixed TCP response for :8080, which still listens alongside the QUIC port.
 byte[] tcpResponse = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok"u8.ToArray();
 
-// Live connections, so SIGTERM can GOAWAY them all. Each reactor only ever adds its own, but the
-// signal handler runs OFF the reactor threads, so a plain lock keeps it honest.
-List<(Reactor Reactor, Nghttp3Connection Connection)> live = [];
+// Live connections, so SIGTERM can GOAWAY them all: each joins as it starts and leaves as it
+// ends. The signal handler runs OFF the reactor threads, so a plain lock keeps it honest.
+HashSet<(Reactor Reactor, Nghttp3Connection Connection)> live = [];
 
 var threads = new Thread[config.ReactorCount];
 
@@ -139,33 +139,44 @@ for (int i = 0; i < threads.Length; i++)
     // Nghttp3Connection owns the connection's read loop: it feeds stream data into nghttp3,
     // assembles each request - headers, body and all - and calls your function once per request.
     // QPACK, control streams, fin and stream teardown are its problem, not yours.
-    reactor.QuicHandle = quicConn =>
+    reactor.QuicHandle = async quicConn =>
     {
         var h3 = new Nghttp3Connection(quicConn, h3Options);
+        var entry = (quicConn.Reactor, h3);
         lock (live)
         {
-            live.Add((quicConn.Reactor, h3));
+            live.Add(entry);
         }
 
-        return h3.RunAsync(async (request, body) =>
+        try
         {
-            // Taking the body reader dispatches at end-of-headers, so we are running while the body
-            // is still on the wire. Read it to the end: every read credits the peer's flow-control
-            // window, which is what throttles a fast sender instead of buffering it. Chunks are valid
-            // until the next ReadAsync, and a request with no body simply finds it empty on the first read.
-            long total = 0;
-            while (true)
+            await h3.RunAsync(async (request, body) =>
             {
-                ReadOnlyMemory<byte> chunk = await body.ReadAsync();
-                if (chunk.IsEmpty) break;
-                total += chunk.Length;   // a real app would parse or store the chunk here
-            }
+                // Taking the body reader dispatches at end-of-headers, so we are running while the body
+                // is still on the wire. Read it to the end: every read credits the peer's flow-control
+                // window, which is what throttles a fast sender instead of buffering it. Chunks are valid
+                // until the next ReadAsync, and a request with no body simply finds it empty on the first read.
+                long total = 0;
+                while (true)
+                {
+                    ReadOnlyMemory<byte> chunk = await body.ReadAsync();
+                    if (chunk.IsEmpty) break;
+                    total += chunk.Length;   // a real app would parse or store the chunk here
+                }
 
-            // One response object, reused for every request: zero allocations on this path. To
-            // route, compare request.Path.Span - it is post-QPACK bytes, so SequenceEqual against a
-            // u8 literal beats decoding it to a string.
-            return response;
-        });
+                // One response object, reused for every request: zero allocations on this path. To
+                // route, compare request.Path.Span - it is post-QPACK bytes, so SequenceEqual against a
+                // u8 literal beats decoding it to a string.
+                return response;
+            });
+        }
+        finally
+        {
+            lock (live)
+            {
+                live.Remove(entry);
+            }
+        }
     };
 
     // ---- plain HTTP/1.1 on tcp :8080 ---------------------------------------------------------
@@ -196,10 +207,9 @@ for (int i = 0; i < threads.Length; i++)
 using var drain = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
 {
     context.Cancel = true;
-    Console.WriteLine("[nghttp3] SIGTERM: draining connections (GOAWAY)...");
-
     lock (live)
     {
+        Console.WriteLine($"[nghttp3] SIGTERM: draining {live.Count} connection(s) (GOAWAY)...");
         foreach ((Reactor r, Nghttp3Connection h3) in live)
         {
             r.ScheduleOnReactor(static state => ((Nghttp3Connection)state!).Shutdown(), h3);

@@ -117,6 +117,10 @@ for (int i = 0; i < threads.Length; i++)
             RecvSnapshot snapshot = await conn.ReadAsync();
             string path = ReadPath(conn, snapshot);
 
+            // The client has hung up. The reactor ends a connection at its FIN, so an answer would reach
+            // no one: return before Redis is asked for one.
+            if (snapshot.IsClosed) return;
+
             try
             {
                 string body = path switch
@@ -135,8 +139,6 @@ for (int i = 0; i < threads.Length; i++)
             }
 
             await conn.FlushAsync();
-
-            if (snapshot.IsClosed) return;
         }
     };
 

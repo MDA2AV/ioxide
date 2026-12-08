@@ -129,7 +129,7 @@ response.Headers.Add("server"u8.ToArray(), "ioxide"u8.ToArray());
 
 byte[] tcpResponse = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok"u8.ToArray();
 
-List<(Reactor Reactor, Nghttp3Connection Connection)> live = [];
+HashSet<(Reactor Reactor, Nghttp3Connection Connection)> live = [];
 
 var threads = new Thread[config.ReactorCount];
 
@@ -137,28 +137,39 @@ for (int i = 0; i < threads.Length; i++)
 {
     var reactor = new Reactor(i, config);
 
-    reactor.QuicHandle = quicConn =>
+    reactor.QuicHandle = async quicConn =>
     {
         var h3 = new Nghttp3Connection(quicConn, h3Options);
+        var entry = (quicConn.Reactor, h3);
         lock (live)
         {
-            live.Add((quicConn.Reactor, h3));
+            live.Add(entry);
         }
 
-        // No body reader in the handler, unlike Nghttp3Request - that one parameter is the whole difference.
-        return h3.RunAsync(request =>
+        try
         {
-            // Dispatch waited for end-of-stream, so the body is ALREADY here: request.Body is
-            // complete and request.Body.Length is just a property read. No body reader, no pacing.
-            // This overload is synchronous, but the awaiting one exists too - a PgPool query
-            // resumes inline on this reactor, so you can await it right here.
-            _ = request.Body.Length;
+            // No body reader in the handler, unlike Nghttp3Request - that one parameter is the whole difference.
+            await h3.RunAsync(request =>
+            {
+                // Dispatch waited for end-of-stream, so the body is ALREADY here: request.Body is
+                // complete and request.Body.Length is just a property read. No body reader, no pacing.
+                // This overload is synchronous, but the awaiting one exists too - a PgPool query
+                // resumes inline on this reactor, so you can await it right here.
+                _ = request.Body.Length;
 
-            // One response object, reused for every request: zero allocations on this path. To
-            // route, compare request.Path.Span - it is post-QPACK bytes, so SequenceEqual against a
-            // u8 literal beats decoding it to a string.
-            return response;
-        });
+                // One response object, reused for every request: zero allocations on this path. To
+                // route, compare request.Path.Span - it is post-QPACK bytes, so SequenceEqual against a
+                // u8 literal beats decoding it to a string.
+                return response;
+            });
+        }
+        finally
+        {
+            lock (live)
+            {
+                live.Remove(entry);
+            }
+        }
     };
 
     reactor.TcpHandle = async conn =>
@@ -185,10 +196,9 @@ for (int i = 0; i < threads.Length; i++)
 using var drain = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
 {
     context.Cancel = true;
-    Console.WriteLine("[nghttp3-buffered] SIGTERM: draining connections (GOAWAY)...");
-
     lock (live)
     {
+        Console.WriteLine($"[nghttp3-buffered] SIGTERM: draining {live.Count} connection(s) (GOAWAY)...");
         foreach ((Reactor r, Nghttp3Connection h3) in live)
         {
             r.ScheduleOnReactor(static state => ((Nghttp3Connection)state!).Shutdown(), h3);

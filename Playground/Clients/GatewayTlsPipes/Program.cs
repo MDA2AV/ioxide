@@ -109,13 +109,14 @@ for (int id = 0; id < threads.Length; id++)
     {
         Gateway gateway = conn.Reactor.GetService<Gateway>();
         TlsSession? tls = null;
+        TlsConnectionDualPipe? pipe = null;
 
         try
         {
             tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);
 
             // From here down the connection is a pipe: plaintext in, plaintext out.
-            await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
+            pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
 
             while (true)
             {
@@ -141,10 +142,17 @@ for (int id = 0; id < threads.Length; id++)
         }
         catch (Exception e)
         {
+            // The failure completes the output, so the end is the FIN alone: the pipe's dispose
+            // completes it clean, with a close_notify that tells the client every answer came whole.
+            pipe?.Output.Complete(e);
             Console.Error.WriteLine($"[gateway-tls-pipes] connection failed: {e.Message}");
         }
         finally
         {
+            if (pipe is not null)
+            {
+                await pipe.DisposeAsync();
+            }
             tls?.Dispose();
         }
     };

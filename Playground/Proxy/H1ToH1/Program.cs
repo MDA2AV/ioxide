@@ -136,6 +136,10 @@ for (int i = 0; i < threads.Length; i++)
         HttpClientPool client = conn.Reactor.GetService<HttpClientPool>();
         TlsSession? tls = null;
 
+        // Decrypted bytes waiting to be framed. TLS hands back records, not requests: two requests
+        // can come in one record, and one can be cut across two.
+        var carry = new Carry();
+
         try
         {
             // The handshake reads and writes through this same connection.
@@ -143,16 +147,13 @@ for (int i = 0; i < threads.Length; i++)
 
             // A request can ride in with the handshake's final flight - answer it before parking
             // in ReadAsync, or the client waits on a response we never send.
-            if (TryReadTarget(tls.DrainPlaintext(), out ReadOnlySpan<byte> early))
-            {
-                await ProxyAsync(conn, tls, client, Encoding.ASCII.GetString(early));
-            }
+            carry.Append(tls.DrainPlaintext());
+            await ProxyEachAsync(conn, tls, client, carry);
 
             while (true)
             {
                 RecvSnapshot snapshot = await conn.ReadAsync();
 
-                string? path = null;
                 unsafe
                 {
                     while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
@@ -160,21 +161,21 @@ for (int i = 0; i < threads.Length; i++)
                         if (item.HasBuffer)
                         {
                             // Records in, plaintext out - the session decrypts what the ring got.
-                            if (TryReadTarget(tls.Decrypt(item.Ptr, item.Len), out ReadOnlySpan<byte> target))
-                            {
-                                path = Encoding.ASCII.GetString(target);
-                            }
+                            carry.Append(tls.Decrypt(item.Ptr, item.Len));
                             conn.ReturnBuffer(in item);
                         }
                     }
                 }
 
-                if (path is not null)
-                {
-                    await ProxyAsync(conn, tls, client, path);
-                }
+                await ProxyEachAsync(conn, tls, client, carry);
 
-                if (snapshot.IsClosed || tls.Closed) return;
+                if (snapshot.IsClosed || tls.Closed)
+                {
+                    // close_notify, then the FIN. Only on this clean end: it tells the client every
+                    // answer came whole, so a connection that fails ends with the FIN alone.
+                    tls.ShutdownWrite();
+                    return;
+                }
             }
         }
         catch (Exception e)
@@ -183,7 +184,6 @@ for (int i = 0; i < threads.Length; i++)
         }
         finally
         {
-            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
@@ -200,6 +200,26 @@ Console.WriteLine($"[proxy h1->h1] {config.ReactorCount} reactors, https on :{co
 foreach (Thread thread in threads)
 {
     thread.Join();
+}
+
+// One answer per COMPLETE request in the carry, in the order they came, and none for a partial one.
+static async ValueTask ProxyEachAsync(TcpConnection conn, TlsSession tls, HttpClientPool client, Carry carry)
+{
+    int end;
+    while ((end = carry.Span.IndexOf("\r\n\r\n"u8)) >= 0)
+    {
+        string? path = null;
+        if (TryReadTarget(carry.Span[..end], out ReadOnlySpan<byte> target))
+        {
+            path = Encoding.ASCII.GetString(target);
+        }
+        carry.Consume(end + 4);
+
+        if (path is not null)
+        {
+            await ProxyAsync(conn, tls, client, path);
+        }
+    }
 }
 
 // One request out, one response back. tls.Write encrypts correctly whichever backend the
@@ -255,4 +275,29 @@ static bool TryReadTarget(ReadOnlySpan<byte> request, out ReadOnlySpan<byte> tar
     if (query >= 0) target = target[..query];
 
     return true;
+}
+
+// Decrypted-but-unframed bytes: append at the end, consume from the front.
+sealed class Carry
+{
+    private byte[] _buf = new byte[8 * 1024];
+    private int _len;
+
+    public ReadOnlySpan<byte> Span => _buf.AsSpan(0, _len);
+
+    public void Append(ReadOnlySpan<byte> bytes)
+    {
+        if (_buf.Length - _len < bytes.Length)
+        {
+            Array.Resize(ref _buf, Math.Max(_buf.Length * 2, _len + bytes.Length));
+        }
+        bytes.CopyTo(_buf.AsSpan(_len));
+        _len += bytes.Length;
+    }
+
+    public void Consume(int count)
+    {
+        _buf.AsSpan(count, _len - count).CopyTo(_buf);
+        _len -= count;
+    }
 }

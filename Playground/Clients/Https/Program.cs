@@ -130,6 +130,10 @@ for (int i = 0; i < threads.Length; i++)
                 }
             }
 
+            // The client has hung up. The reactor ends a connection at its FIN, so an answer would reach
+            // no one: return before the origin is asked for one.
+            if (snapshot.IsClosed) return;
+
             try
             {
                 // Encrypted on the way out, decrypted on the way back, and neither shows up
@@ -138,7 +142,7 @@ for (int i = 0; i < threads.Length; i++)
                 using HttpClientResponse response = await upstream.GetAsync(path);
 
                 conn.Write(Encoding.ASCII.GetBytes(
-                    $"HTTP/1.1 200 OK\r\nContent-Length: {response.Body.Length}\r\n\r\n"));
+                    $"HTTP/1.1 {response.Status} OK\r\nContent-Length: {response.Body.Length}\r\n\r\n"));
                 conn.Write(response.Body.Span);
             }
             catch (Exception e)
@@ -153,8 +157,6 @@ for (int i = 0; i < threads.Length; i++)
             }
 
             await conn.FlushAsync();
-
-            if (snapshot.IsClosed) return;
         }
     };
 

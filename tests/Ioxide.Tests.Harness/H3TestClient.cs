@@ -597,6 +597,21 @@ public sealed unsafe class H3TestClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// Ends the connection as a client that is done does: a CONNECTION_CLOSE with H3_NO_ERROR, which the server reads and
+    /// ends the connection on at once. Disposing alone sends nothing, and the server holds the connection until its idle
+    /// timeout.
+    /// </summary>
+    public void Close()
+    {
+        fixed (byte* dest = _sendScratch)
+        {
+            nint n = iq_conn_close(_conn, 0x100, dest, (nuint)_sendScratch.Length, NowNs());
+            Assert.True(n > 0, $"no CONNECTION_CLOSE was made ({n})");
+            _udp.Send(_sendScratch, (int)n);
+        }
+    }
+
     public void Dispose()
     {
         if (_h3 != 0) ih3_free(_h3);
@@ -653,6 +668,7 @@ public sealed unsafe class H3TestClient : IDisposable
     [DllImport(QuicLib)] private static extern nint iq_conn_write(nint conn, byte* dest, nuint destLen, long streamId, byte* data, nuint dataLen, int fin, long* pConsumed, ulong ts);
     [DllImport(QuicLib)] private static extern int  iq_conn_read(nint conn, void* remoteSa, nuint remoteLen, byte* pkt, nuint pktLen, byte ecn, ulong ts);
     [DllImport(QuicLib)] private static extern int  iq_conn_is_established(nint conn);
+    [DllImport(QuicLib)] private static extern nint iq_conn_close(nint conn, ulong appErrorCode, byte* dest, nuint destLen, ulong ts);
     [DllImport(QuicLib)] private static extern void iq_conn_free(nint conn);
     [DllImport(QuicLib)] private static extern void iq_client_engine_record_server_certificate(nint e);
     [DllImport(QuicLib)] private static extern nuint iq_conn_server_subject(nint conn, byte* outBuf, nuint outLen);

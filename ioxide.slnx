@@ -117,6 +117,7 @@
     <Project Path="tests/Ioxide.Tests.Tls/Ioxide.Tests.Tls.csproj" />
     <Project Path="tests/Ioxide.Tests.File/Ioxide.Tests.File.csproj" />
     <Project Path="tests/Ioxide.Tests.Chaos/Ioxide.Tests.Chaos.csproj" />
+    <Project Path="tests/Ioxide.Tests.Samples/Ioxide.Tests.Samples.csproj" />
   </Folder>
 
   <Folder Name="/bench/">

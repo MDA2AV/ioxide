@@ -95,7 +95,17 @@ for (int i = 0; i < threads.Length; i++)
             {
                 tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);
                 await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
-                await ServeAsync(pipe, response);
+                try
+                {
+                    await ServeAsync(pipe, response);
+                }
+                catch (Exception e)
+                {
+                    // The failure completes the output, so the end is the FIN alone: the pipe's dispose
+                    // completes it clean, with a close_notify that tells the client every answer came whole.
+                    pipe.Output.Complete(e);
+                    throw;
+                }
             }
             else
             {

@@ -12,7 +12,7 @@ using Playground.Shared;
 //      sudo modprobe tls                       # once per boot; kTLS needs the module
 //      PLAYGROUND_CLIENT_CA=ca.crt dotnet run -c Release --project Playground/Tls/MtlsKtlsPipes
 //      curl -k --cert client.crt --key client.key https://127.0.0.1:8443/
-//      curl -k https://127.0.0.1:8443/          # no certificate: answered as anonymous
+//      curl -k https://127.0.0.1:8443/          # no certificate: 403, client certificate required
 //
 //  Make a CA and a certificate it signs:
 //
@@ -146,6 +146,7 @@ for (int i = 0; i < threads.Length; i++)
     reactor.TcpHandle = async conn =>
     {
         TlsSession? tls = null;
+        TlsConnectionDualPipe? pipe = null;
         try
         {
             tls = await conn.Reactor.GetService<TlsService>().AcceptAsync(conn);
@@ -162,7 +163,7 @@ for (int i = 0; i < threads.Length; i++)
                    .. body]
                 : forbidden;
 
-            await using var pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
+            pipe = new TlsConnectionDualPipe(conn, tls, ownsSession: false);
 
             while (true)
             {
@@ -204,10 +205,17 @@ for (int i = 0; i < threads.Length; i++)
         }
         catch (Exception e)
         {
+            // The failure completes the output, so the end is the FIN alone: the pipe's dispose
+            // completes it clean, with a close_notify that tells the client every answer came whole.
+            pipe?.Output.Complete(e);
             Console.Error.WriteLine($"[tls-mtls-ktls-pipes] connection failed: {e.Message}");
         }
         finally
         {
+            if (pipe is not null)
+            {
+                await pipe.DisposeAsync();
+            }
             tls?.Dispose();
         }
     };

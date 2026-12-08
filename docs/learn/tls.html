@@ -134,20 +134,13 @@ reactor.OnStart = r =&gt; TlsService.Start(r, options);</code></pre>
             Feed(tls.DrainPlaintext());
         }
 
+        bool ended = false;
         while (true)
         {
-            var snapshot = await conn.ReadAsync();
-            while (conn.TryGetItem(snapshot, out var item))
-            {
-                if (!item.HasBuffer) continue;
-                // kTLS: decrypt inbound in userspace; raw: item.AsSpan()
-                Feed(tls != null ? tls.Decrypt(item.Ptr, item.Len) : item.AsSpan());
-                conn.ReturnBuffer(in item);
-            }
-
-            // Answer per REQUEST, not per read. TLS hands back RECORDS, not requests, so a
-            // request split across two records decrypts twice - and one response per decrypt
-            // is two responses to one request. Feed() above is doing the accumulating.
+            // Answer what is buffered before reading more - the handshake's leftovers first. Per
+            // REQUEST, not per read: TLS hands back RECORDS, not requests, so a request split across
+            // two records decrypts twice - and one response per decrypt is two responses to one
+            // request. Feed() is doing the accumulating.
             while (TakeOneRequest())
             {
                 if (tls is null) conn.Write(response);   // the plaintext port
@@ -155,12 +148,32 @@ reactor.OnStart = r =&gt; TlsService.Start(r, options);</code></pre>
             }
             await conn.FlushAsync();       // ordinary io_uring send, once per batch
 
-            if (snapshot.IsClosed || (tls?.Closed ?? false)) return;
+            if (ended)
+            {
+                // close_notify, then the FIN. Only on this clean end: it tells the client every
+                // answer came whole, so a connection that fails ends with the FIN alone.
+                tls?.ShutdownWrite();
+                return;
+            }
+
+            var snapshot = await conn.ReadAsync();
+            unsafe   // item.Ptr is the ring's buffer; no await in here
+            {
+                while (conn.TryGetItem(snapshot, out var item))
+                {
+                    if (!item.HasBuffer) continue;
+                    // TLS: the session decrypts; plaintext: item.AsSpan()
+                    Feed(tls != null ? tls.Decrypt(item.Ptr, item.Len) : item.AsSpan());
+                    conn.ReturnBuffer(in item);
+                }
+            }
+
+            // The end is acted on at the top, once what came with it is answered.
+            ended = snapshot.IsClosed || (tls?.Closed ?? false);
         }
     }
     finally
     {
-        tls?.ShutdownWrite();   // close_notify, then the FIN
         tls?.Dispose();
     }
 };</code></pre>
@@ -173,6 +186,14 @@ reactor.OnStart = r =&gt; TlsService.Start(r, options);</code></pre>
     <code>SendOpFlags</code> when kTLS TX is opted in; the reactor's partial-send loop keeps
     correctness without it. You do not have to think about either - the handler above is the whole
     contract.</p>
+    <p><b>How a connection ends.</b> A clean end sends a <code>close_notify</code>, then the FIN, and
+    tells the client it has every byte. One that broke under you (a failed read or write, an exception
+    mid-answer, the client's own alert) ends with the FIN alone, so a cut answer never looks whole;
+    after a client record that failed to decrypt, BoringSSL's alert goes in its place. Over the pipes,
+    <code>Complete()</code> is the clean end and <code>Complete(exception)</code> the failed one; over a
+    raw session, call <code>ShutdownWrite()</code> on the clean return only. <code>Http2Connection</code>
+    returns normally from a failure, so its pipe ends as after a clean end, with a
+    <code>close_notify</code>: after a protocol error, its GOAWAY has already told the client why.</p>
 
     <h2>kTLS: how the hand-off works</h2>
     <p>After <code>SSL_accept</code> completes over the memory BIOs, <code>AcceptAsync</code>:</p>
