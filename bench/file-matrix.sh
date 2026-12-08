@@ -63,8 +63,9 @@ cell() {   # cell <label> <port> <buffered> <tlsmode> <size>
     echo "  !! port $port already held - skipping"; NOTE["$label|$size"]="port held"; return
   fi
 
+  # The slab arms read every size into the slab: the sample's own threshold would splice the larger files.
   env PLAYGROUND_DIR="$DIR" PLAYGROUND_REACTORS="$REACTORS" PLAYGROUND_PORT="$port" \
-      PLAYGROUND_FILE_BUFFERED="$buffered" PLAYGROUND_FILE_TLS="$mode" \
+      PLAYGROUND_FILE_BUFFERED="$buffered" PLAYGROUND_FILE_TLS="$mode" PLAYGROUND_FILE_SPLICE_FROM=9223372036854775807 \
       "$BIN" >"$OUT/server.log" 2>&1 &
   SERVER_PID=$!
 

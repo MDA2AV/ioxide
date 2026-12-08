@@ -121,7 +121,9 @@ public sealed record TcpOptions
     /// there is no per-chunk signal to measure progress against. The clock starts once per flush, not
     /// at each of those completions, nor at each short send with MSG_WAITALL off. So set it against the
     /// slowest legitimate full response, not against a stall - a large body over a slow link is the
-    /// false positive to watch for.
+    /// false positive to watch for. A file send (<see cref="TcpConnection.SendFileAsync"/>) has that
+    /// signal, a completion per step: each step that moves bytes restarts the clock, so there it bounds
+    /// each wait for the client, not the whole file.
     ///
     /// It is deliberately not folded into <see cref="ReadTimeoutMs"/>: a peer that keeps SENDING
     /// while it has stopped READING restarts the read clock on every inbound completion, so it

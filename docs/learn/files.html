@@ -108,31 +108,47 @@ if (lease.TryGet(pathBytes, out var asset))
 <pre><code class="language-csharp">conn.Write(header);   // Content-Length: asset.Length
 
 long sent = await conn.SendFileAsync(asset.Fd, fileOffset: 0, count: asset.Length);
-if (sent != asset.Length)
+if (sent is -11 or -23 or -24)   // -EAGAIN, -ENFILE, -EMFILE: no pipe, and nothing sent, the header included
+{
+    conn.AdvanceWrite(await conn.ReadFileAsync(asset.Fd, (int)asset.Length, fileOffset: 0));
+    await conn.FlushAsync();
+}
+else if (sent != asset.Length)
 {
     conn.Abort();   // a body cut short can't be told from the next response
 }</code></pre>
     <p>It completes once the file's bytes are in the socket, inline on the connection's reactor, so what is written
     after it goes out after them. It returns the bytes of the file sent, fewer if the file ends first, or a negative
-    errno: the file's own (<code>-EBADF</code>, <code>-EINVAL</code>) or <code>-EMFILE</code> for its pipe, after which
-    the connection goes on, or <code>-EPIPE</code> once the connection has closed. Until then it is a flush: writes are
-    refused, and the FIN, a move and <code>TcpOptions.SendTimeoutMs</code>, which bounds the whole file, wait for it or
-    treat it as one.</p>
+    errno: <code>-EAGAIN</code> while its reactor has as many file sends in flight as it takes, or <code>-EMFILE</code>
+    or <code>-ENFILE</code> when no pipe can be made, each with nothing sent, what was written before it included; or
+    the file's own (<code>-EBADF</code>, <code>-EINVAL</code>). After each of those the connection goes on. Or
+    <code>-EPIPE</code> once the connection has closed, after which at most the step in flight still goes out. Until
+    then it is a flush: writes are refused, the FIN and a move wait for it, and <code>TcpOptions.SendTimeoutMs</code>
+    runs from its last progress, so it ends a send whose client stops reading, not a long download whose client reads
+    on.</p>
     <p><b>Where it pays.</b> Every splice runs in a kernel io-wq worker, two per step of up to 256 KiB, and for a small
-    file that costs more than the copy it saves. Against <code>ReadFileAsync</code> and a flush, on three saturated
-    reactors over loopback, CPU per request over plain TCP was 1.92 times at 4 KiB, 1.12 at 32 KiB, 0.91 at 48 KiB, 0.83
+    file that costs more than the copy it saves. Against <code>ReadFileAsync</code> and a flush, on three reactors over
+    loopback (the read path kept them busy; from 256 KiB splice didn't), CPU per request over plain TCP was 1.92 times at 4 KiB, 1.12 at 32 KiB, 0.91 at 48 KiB, 0.83
     at 64 KiB, 0.56 at 256 KiB and 0.35 at 1 MiB, where 8,610 requests a second became 20,163. Under kTLS send, where the
     encryption both pay outweighs the copies, it was 1.19 at 4 KiB, about even from 16 to 64 KiB, 0.76 at 256 KiB and
     0.68 at 1 MiB (measured in a VM). The Playground's <code>file</code> sample sends files from 64 KiB up this way and
     smaller ones through the slab; where it crosses on your machine is worth a measure.</p>
     <p><b>What it costs.</b> Each send in flight holds a pipe of its reactor's, made the first time one is needed and
     kept, empty, for the next send; one a send ended in the middle of is closed rather than kept. A splice into a full
-    socket waits in its kernel worker until the client has taken the step, so a client that reads slowly holds a worker
-    while it does: the reactor goes on, and <code>TcpOptions.SendTimeoutMs</code> ends one that stops reading. A pipe
+    socket waits in its kernel worker until the client has taken the step, so a client slower than the server holds a
+    worker, a kernel thread, while it does: the reactor goes on, and <code>TcpOptions.SendTimeoutMs</code> ends one that
+    stops reading. A reactor has at most 32 file sends in flight; past them <code>SendFileAsync</code> answers
+    <code>-EAGAIN</code> at once with nothing sent, the header included, and the file can go the slab's way. A pipe
     asks the kernel for 256 KiB, 64 pages, which count against the user's <code>fs.pipe-user-pages-soft</code> (64 MiB
     by default): past it the kernel gives new pipes two pages and grows none, and the sends through them go in 8 KiB
-    steps. And it is cleartext only, as <code>ReadFileAsync</code>: where BoringSSL encrypts, the bytes have to pass
-    through the process to be encrypted, so read the file into a buffer and write it through the session.</p>
+    steps. Under kTLS, a socket whose send buffer is no larger than its MSS, over loopback with a small
+    <code>SO_SNDBUF</code> say, takes each step in about a second: the kernel splices a step in batches of 16 pages and
+    marks all but the last <code>MSG_MORE</code>, so TCP holds back the tail of each, and kTLS waits for room without
+    sending it, until TCP's probe timer does some 200 ms later. A 4 MiB file took 18 s there; with the default buffers,
+    or over a 1500-byte MTU, it took milliseconds. Steps of 16 pages would avoid it, at some 30% more CPU per large file
+    under kTLS, so they aren't taken. And it is cleartext only, as <code>ReadFileAsync</code>: where BoringSSL encrypts,
+    the bytes have to pass through the process to be encrypted, so read the file into a buffer and write it through the
+    session.</p>
 
     <h2>Atomic reloads</h2>
     <p>Snapshots are immutable; deploys swap them whole. <code>StaticAssets.Reload()</code>

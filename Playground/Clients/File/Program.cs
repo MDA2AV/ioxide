@@ -17,7 +17,8 @@ using Playground.Shared;
 //      body leave in a single flush - no intermediate buffer, no copy.
 //    - from spliceFrom bytes up: conn.SendFileAsync splices the file from the page cache to the
 //      socket, so its bytes never enter the process at all. Each splice runs in a kernel worker,
-//      which a small file doesn't repay, so below the threshold the slab path serves.
+//      which a small file doesn't repay, so below the threshold the slab path serves; it also takes
+//      a file the reactor has no pipe for (SendFileAsync answers -EAGAIN, nothing sent).
 //    - buffered (=1): read into a reader buffer first, then copy those bytes into the slab.
 //
 //  PLAYGROUND_FILE_TLS picks the transport: none, ktls (kernel transmit) or openssl. Which paths
@@ -178,7 +179,12 @@ for (int i = 0; i < threads.Length; i++)
                 // A request can ride in with the handshake's final flight; serve it before parking
                 // in ReadAsync or the client waits on a response that never comes.
                 carry.Append(tls.DrainPlaintext());
-                await ServeAsync(conn, tls, carry, snapshot, buffered, spliceFrom);
+                if (!await ServeAsync(conn, tls, carry, snapshot, buffered, spliceFrom))
+                {
+                    tls.Dispose();   // a body went out cut and the connection is aborted: no close_notify may follow it
+                    tls = null;
+                    return;
+                }
             }
 
             while (true)
@@ -194,7 +200,12 @@ for (int i = 0; i < threads.Length; i++)
                     }
                 }
 
-                await ServeAsync(conn, tls, carry, snapshot, buffered, spliceFrom);
+                if (!await ServeAsync(conn, tls, carry, snapshot, buffered, spliceFrom))
+                {
+                    tls?.Dispose();   // a body went out cut and the connection is aborted: no close_notify may follow it
+                    tls = null;
+                    return;
+                }
 
                 if (recv.IsClosed || (tls?.Closed ?? false)) return;
             }
@@ -243,7 +254,8 @@ static unsafe void Append(TlsSession? tls, in SpscRecvRing.Item item, Carry carr
 // One response per COMPLETE request in the carry, none for a partial one. Under kTLS the response
 // bytes go into the slab as plaintext and the kernel encrypts them on send, so both the slab and
 // buffer paths below are written exactly as they are for cleartext.
-static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, StaticAssets snapshot, bool buffered, long spliceFrom)
+// False once a body went out cut: the connection is aborted, and nothing may follow it.
+static async Task<bool> ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, StaticAssets snapshot, bool buffered, long spliceFrom)
 {
     int end;
     while ((end = carry.Span.IndexOf("\r\n\r\n"u8)) >= 0)
@@ -273,7 +285,10 @@ static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, S
                 }
                 else if (asset.Length >= spliceFrom)
                 {
-                    await SendSpliceAsync(conn, tls, asset);
+                    if (!await SendSpliceAsync(conn, tls, asset))
+                    {
+                        return false;
+                    }
                 }
                 else
                 {
@@ -288,6 +303,7 @@ static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, S
             await conn.FlushAsync();
         }
     }
+    return true;
 }
 
 
@@ -309,16 +325,29 @@ static async Task SendSlabAsync(TcpConnection conn, TlsSession? tls, AssetCache.
 // Splice path, for the large files: the header goes into the slab, and SendFileAsync sends it, then
 // the file from the page cache to the socket through a pipe, never through the process. Under kTLS
 // the kernel encrypts the pages as it takes them. The slab keeps its size whatever the file's.
-static async Task SendSpliceAsync(TcpConnection conn, TlsSession? tls, AssetCache.Asset asset)
+// False if the body went out cut.
+static async Task<bool> SendSpliceAsync(TcpConnection conn, TlsSession? tls, AssetCache.Asset asset)
 {
     Span<byte> header = stackalloc byte[256];
     Emit(conn, tls, header[..WriteHeader(header, asset.Path, asset.Length)]);
 
+    long sent = await conn.SendFileAsync(asset.Fd, 0, asset.Length);
+
+    // No pipe for it (-EAGAIN: its reactor has as many file sends in flight as it takes; -ENFILE, -EMFILE), and
+    // nothing sent, the header included: the slab path takes the file.
+    if (sent is -11 or -23 or -24)
+    {
+        int n = await conn.ReadFileAsync(asset.Fd, (int)asset.Length, fileOffset: 0);
+        conn.AdvanceWrite(n);
+        await conn.FlushAsync();
+    }
     // All of it, or the connection ends: a body cut short can't be told from the next response.
-    if (await conn.SendFileAsync(asset.Fd, 0, asset.Length) != asset.Length)
+    else if (sent != asset.Length)
     {
         conn.Abort();
+        return false;
     }
+    return true;
 }
 
 // Buffer path: read into a reader buffer, then move those bytes on. The copy into the slab stands in

@@ -21,7 +21,14 @@ public sealed unsafe partial class Reactor
     // pages and grows none, and sends go in smaller steps.
     internal const int PipeBytes = 256 << 10;
 
-    // 0, or the negative errno of the pipe that couldn't be made.
+    // The most a reactor makes, one per file send in flight: a splice into a full socket holds an io-wq worker, a kernel
+    // thread, for as long as the client takes, and each pipe 64 pages of the user's pipe budget.
+    internal const int MaxPipes = 32;
+
+    // Pooled or held by a send.
+    private int _pipesMade;
+
+    // 0; -EAGAIN while as many as the reactor makes are held; or the negative errno of the pipe that couldn't be made.
     internal int RentPipe(out SplicePipe pipe)
     {
         if (_pipes is not null && _pipes.TryPop(out pipe))
@@ -29,14 +36,20 @@ public sealed unsafe partial class Reactor
             return 0;
         }
 
+        pipe = default;
+        if (_pipesMade == MaxPipes)
+        {
+            return -EAGAIN;
+        }
+
         int* fds = stackalloc int[2];
         if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) < 0)
         {
-            pipe = default;
             return -Marshal.GetLastPInvokeError();
         }
         fcntl(fds[1], F_SETPIPE_SZ, PipeBytes);   // a pipe it refuses to grow takes the file in smaller steps
         pipe = new SplicePipe(fds[0], fds[1]);
+        _pipesMade++;
         return 0;
     }
 
@@ -48,6 +61,7 @@ public sealed unsafe partial class Reactor
             (_pipes ??= new Stack<SplicePipe>()).Push(pipe);
             return;
         }
+        _pipesMade--;
         close(pipe.Read);
         close(pipe.Write);
     }
