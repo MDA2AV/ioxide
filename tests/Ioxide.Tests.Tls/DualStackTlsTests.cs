@@ -11,8 +11,8 @@ using ioxide.tls;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// TLS on a listener bound to ::, which takes IPv4 clients as IPv4-mapped peers on an IPv6 socket. The kernel paths
-/// are the ones to watch: kTLS is programmed on that socket whatever family the peer came in on.
+/// TLS on a listener bound to :: under DualStack, which takes IPv4 clients as IPv4-mapped peers on an IPv6 socket. The
+/// kernel paths are the ones to watch: kTLS is programmed on that socket whatever family the peer came in on.
 /// </summary>
 internal static class DualStackTlsTests
 {
@@ -47,6 +47,7 @@ internal static class DualStackTlsTests
 
         int port = TestServer.StartConfigured(conn => Pipes(conn.Reactor, conn, backends), new ServerConfig
         {
+            DualStack = true,
             Tcp = new TcpOptions { Address = IPAddress.IPv6Any },
         }, r => TlsService.Start(r, options)).Port;
 
