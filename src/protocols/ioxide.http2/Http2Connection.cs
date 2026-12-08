@@ -192,6 +192,10 @@ public sealed partial class Http2Connection : IDisposable
     /// After a client's GOAWAY the stack ends its writing by completing the pipe's output once its own GOAWAY is out,
     /// unless the client has gone first. Over ioxide's own pipes that is a FIN after what was sent, over TLS behind a
     /// close_notify; a wrapper passes Complete through to ioxide's writer for it.
+    ///
+    /// <c>RunAsync</c> returns normally when the connection fails too: a protocol error (which a GOAWAY with its code
+    /// reports to the client first), a client's fatal alert, a reset. The failure is not passed to the pipe's output, so a
+    /// TLS pipe disposed after it ends with a close_notify, as after a clean end.
     /// </remarks>
     public Http2Connection(IDuplexPipe pipe, IRingHost host, Http2Options? options = null)
         : this(pipe, options)

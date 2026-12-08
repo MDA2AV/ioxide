@@ -102,6 +102,10 @@ for (int id = 0; id < threads.Length; id++)
                 if (item.HasBuffer) conn.ReturnBuffer(in item);
             }
 
+            // The client has hung up. The reactor ends a connection at its FIN, so an answer would reach
+            // no one: return before the origin is asked for one.
+            if (snapshot.IsClosed) return;
+
             try
             {
                 // The response owns its bytes - dispose it when done.
@@ -121,8 +125,6 @@ for (int id = 0; id < threads.Length; id++)
             }
 
             await conn.FlushAsync();
-
-            if (snapshot.IsClosed) return;
         }
     };
 

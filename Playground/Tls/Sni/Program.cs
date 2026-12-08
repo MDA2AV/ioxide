@@ -135,27 +135,57 @@ for (int i = 0; i < threads.Length; i++)
     {
         TlsSession? tls = null;
 
+        // Decrypted bytes waiting to be framed: TLS hands back records, not requests.
+        var carry = new Carry();
+
         try
         {
             // The certificate is chosen inside this handshake, from the name the client sent.
             // Nothing after it changes: the session reads and writes the same either way.
             tls = await conn.Reactor.GetService<TlsService>()!.AcceptAsync(conn);
 
+            // A request can ride in with the handshake's final flight - answer it before parking
+            // in ReadAsync, or the client waits on a response we never send.
+            carry.Append(tls.DrainPlaintext());
+            if (Answer(conn, tls, carry, response))
+            {
+                await conn.FlushAsync();
+            }
+
             while (true)
             {
                 RecvSnapshot snapshot = await conn.ReadAsync();
-                if (snapshot.IsClosed)
+
+                // Take what was read: a buffer left queued makes the next ReadAsync return at once.
+                while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
                 {
-                    return;
+                    if (item.HasBuffer)
+                    {
+                        Decrypt(tls, in item, carry);
+                        conn.ReturnBuffer(in item);
+                    }
                 }
 
-                tls.Write(conn, response);
-                await conn.FlushAsync();
+                if (Answer(conn, tls, carry, response))
+                {
+                    await conn.FlushAsync();
+                }
+
+                if (snapshot.IsClosed || tls.Closed)
+                {
+                    // close_notify, then the FIN. Only on this clean end: it tells the client every
+                    // answer came whole, so a connection that fails ends with the FIN alone.
+                    tls.ShutdownWrite();
+                    return;
+                }
             }
+        }
+        catch (Exception e)
+        {
+            Console.Error.WriteLine($"[tls-sni] connection failed: {e.Message}");
         }
         finally
         {
-            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
@@ -169,4 +199,51 @@ Console.WriteLine($"tls-sni on https://127.0.0.1:{port}/  default + {string.Join
 foreach (Thread t in threads)
 {
     t.Join();
+}
+
+// Decrypt takes a raw pointer (the buffer belongs to the ring); the pointer work stays out of the
+// async handler, which cannot contain unsafe code.
+static unsafe void Decrypt(TlsSession tls, in SpscRecvRing.Item item, Carry carry)
+    => carry.Append(tls.Decrypt(item.Ptr, item.Len));
+
+// One response per COMPLETE request in the carry, and none for a partial one. Returns whether
+// anything was written, so the caller flushes once for the batch rather than once per request.
+static bool Answer(TcpConnection conn, TlsSession tls, Carry carry, ReadOnlyMemory<byte> response)
+{
+    bool wrote = false;
+    int end;
+
+    while ((end = carry.Span.IndexOf("\r\n\r\n"u8)) >= 0)
+    {
+        carry.Consume(end + 4);
+        tls.Write(conn, response.Span);
+        wrote = true;
+    }
+
+    return wrote;
+}
+
+// Decrypted-but-unframed bytes: append at the end, consume from the front.
+sealed class Carry
+{
+    private byte[] _buf = new byte[8 * 1024];
+    private int _len;
+
+    public ReadOnlySpan<byte> Span => _buf.AsSpan(0, _len);
+
+    public void Append(ReadOnlySpan<byte> bytes)
+    {
+        if (_buf.Length - _len < bytes.Length)
+        {
+            Array.Resize(ref _buf, Math.Max(_buf.Length * 2, _len + bytes.Length));
+        }
+        bytes.CopyTo(_buf.AsSpan(_len));
+        _len += bytes.Length;
+    }
+
+    public void Consume(int count)
+    {
+        _buf.AsSpan(count, _len - count).CopyTo(_buf);
+        _len -= count;
+    }
 }

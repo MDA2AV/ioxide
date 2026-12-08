@@ -164,7 +164,13 @@ for (int i = 0; i < threads.Length; i++)
                     await conn.FlushAsync();
                 }
 
-                if (snapshot.IsClosed || tls.Closed) return;
+                if (snapshot.IsClosed || tls.Closed)
+                {
+                    // close_notify, then the FIN. Only on this clean end: it tells the client every
+                    // answer came whole, so a connection that fails ends with the FIN alone.
+                    tls.ShutdownWrite();
+                    return;
+                }
             }
         }
         catch (Exception e)
@@ -175,7 +181,6 @@ for (int i = 0; i < threads.Length; i++)
         }
         finally
         {
-            tls?.ShutdownWrite();   // close_notify, then the FIN
             tls?.Dispose();
         }
     };
