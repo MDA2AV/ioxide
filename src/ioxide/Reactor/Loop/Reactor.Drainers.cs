@@ -165,6 +165,7 @@ public sealed unsafe partial class Reactor
         {
             conn.DrainRecv();   // return leftover buffers to the shared ring
         }
+        conn.Tls?.Dispose();   // a TLS session its application never disposed: freed with its life, and nothing is sent
         close(conn.ClientFd);
         _freeSlots.Push(conn.Slot);   // past the cancel that names it: the next accept takes it
         conn.Clear();

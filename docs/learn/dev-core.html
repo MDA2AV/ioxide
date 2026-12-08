@@ -315,7 +315,8 @@ private void OnTimerTick()
     <p><code>Recycle</code> always runs on the connection's reactor: <code>MarkClosed</code> wakes any awaiters,
     an <code>ASYNC_CANCEL</code> is submitted for the connection's multishot recv by the tag it was armed
     under, leftover buffers return (shared) or
-    the per-connection ring unregisters (incremental), the fd closes, the slot goes back for the next
+    the per-connection ring unregisters (incremental), a TLS session its application never disposed is
+    disposed, the fd closes, the slot goes back for the next
     connection to come, and <code>Clear()</code> bumps
     the connection's own generation - invalidating every stale token and adapter at once - before the
     connection is pushed back to the pool (or freed if the pool is at <code>PoolMax</code>).</p>

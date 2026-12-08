@@ -316,6 +316,7 @@ public sealed unsafe class TlsSession : IDisposable
         _wbio = wbio;
         _conn = conn;
         _generation = conn.Generation;
+        conn.Tls = this;
     }
 
     internal void AttachHandle(GCHandle handle) => _handle = handle;
@@ -594,6 +595,11 @@ public sealed unsafe class TlsSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// Frees BoringSSL's state for the session and zeroes its secrets. It sends nothing: <see cref="ShutdownWrite"/> sends the
+    /// close_notify. A session its application doesn't dispose is disposed once its connection has ended, on the connection's
+    /// reactor: like the connection, it is not to be used after its handler's task has ended.
+    /// </summary>
     public void Dispose()
     {
         if (_disposed)
@@ -601,6 +607,11 @@ public sealed unsafe class TlsSession : IDisposable
             return;
         }
         _disposed = true;
+
+        if (_conn.Tls == this)
+        {
+            _conn.Tls = null;   // the connection's end has nothing left to dispose
+        }
 
         // The traffic secrets exist for the kTLS handoff; by teardown they are either programmed
         // into the kernel (and zeroed there) or were never needed. Do not leave them on the heap.

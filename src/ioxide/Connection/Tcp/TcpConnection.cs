@@ -40,6 +40,9 @@ public sealed unsafe partial class TcpConnection
     internal void ReleaseHeldRecvBuffers()
         => Interlocked.Exchange(ref BufferHolder, null)?.ReleaseHeldBuffers();
 
+    // The TLS session made for this life until it is disposed: recycle disposes one its application never did.
+    internal ioxide.tls.TlsSession? Tls;
+
     // When the parked read started waiting (TcpOptions.ReadTimeoutMs). Stale once it completes,
     // like FlushArmedMs - clearing it would cost the recv path a store.
     internal long ReadParkedMs;
