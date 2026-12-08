@@ -26,10 +26,11 @@ public sealed record ServerConfig
     public int OpSlots { get; init; } = 4096;
 
     /// <summary>
-    /// Bind listeners as dual-stack IPv6 (AF_INET6 on :: with IPV6_V6ONLY=0) so one socket accepts both
-    /// IPv6 and IPv4-mapped clients. When false (default) listeners are IPv4-only (AF_INET on 0.0.0.0).
-    /// Applies to TCP listeners, UDP sockets and the QUIC socket alike, except those given an address
-    /// (<see cref="TcpOptions.Address"/>, <see cref="UdpOptions.Address"/>, <see cref="QuicOptions.Address"/>).
+    /// Whether an IPv6 socket takes IPv4 clients too, as IPv4-mapped peers (IPV6_V6ONLY=0), so one socket serves both
+    /// families. With no address, true binds :: and false (default) binds 0.0.0.0, IPv4 only. A socket given an IPv6
+    /// address (<see cref="TcpOptions.Address"/>, <see cref="UdpOptions.Address"/>, <see cref="QuicOptions.Address"/>)
+    /// is IPv6 only when false, so :: refuses IPv4 and an IPv4-mapped address (::ffff:a.b.c.d) fails to bind; one given
+    /// an IPv4 address is IPv4 only either way. Applies to TCP listeners, UDP sockets and the QUIC socket alike.
     /// </summary>
     public bool DualStack { get; init; } = false;
 
