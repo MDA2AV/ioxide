@@ -12,9 +12,12 @@ using Playground.Shared;
 //  locked and nothing is cached in memory. This sample frames HTTP/1.1 around the bytes; the same
 //  file data can be handed to any protocol.
 //
-//  Two ways to move the bytes, selected by PLAYGROUND_FILE_BUFFERED:
+//  Three ways to move the bytes:
 //    - default: conn.ReadFileAsync reads the file STRAIGHT INTO the write slab, so the header and
 //      body leave in a single flush - no intermediate buffer, no copy.
+//    - from spliceFrom bytes up: conn.SendFileAsync splices the file from the page cache to the
+//      socket, so its bytes never enter the process at all. Each splice runs in a kernel worker,
+//      which a small file doesn't repay, so below the threshold the slab path serves.
 //    - buffered (=1): read into a reader buffer first, then copy those bytes into the slab.
 //
 //  PLAYGROUND_FILE_TLS picks the transport: none, ktls (kernel transmit) or openssl. Which paths
@@ -35,6 +38,7 @@ using Playground.Shared;
 //      PLAYGROUND_DIR=/srv/www dotnet run -c Release --project Playground/Clients/File
 //      curl http://127.0.0.1:8080/index.html
 //      PLAYGROUND_FILE_BUFFERED=1 dotnet run ...   # buffer path instead of the slab
+//      PLAYGROUND_FILE_SPLICE_FROM=0 dotnet run ...   # every file by splice
 //      sudo modprobe tls && PLAYGROUND_FILE_TLS=ktls dotnet run ...  # then curl -k https://:8443/
 //      kill -HUP <pid>        # reload the snapshot after a deploy
 //
@@ -56,6 +60,11 @@ string tlsMode = "none";
 // into the slab. Forced for openssl, which cannot use the slab path.
 bool buffered = false;
 
+// Files of at least this many bytes go out by splice (SendFileAsync) rather than through the slab.
+// Below about 40 KiB (16 KiB under kTLS) a splice's kernel worker costs more CPU than the copy it
+// saves, measured on loopback. long.MaxValue for never. Cleartext and kTLS only, as the slab path.
+long spliceFrom = 64 * 1024;
+
 int reactors = Environment.ProcessorCount;   // one ring per reactor, one reactor per core
 
 // A real PEM pair, or null to generate a self-signed localhost cert on first run.
@@ -63,7 +72,7 @@ string? certOverride = null;
 string? keyOverride  = null;
 Env.OverrideTlsCert(ref certOverride, ref keyOverride);
 
-Env.OverrideFile(ref dir, ref buffered, ref tlsMode);
+Env.OverrideFile(ref dir, ref buffered, ref tlsMode, ref spliceFrom);
 
 bool tlsOn = tlsMode is "ktls" or "openssl";
 bool ktls  = tlsMode == "ktls";
@@ -169,7 +178,7 @@ for (int i = 0; i < threads.Length; i++)
                 // A request can ride in with the handshake's final flight; serve it before parking
                 // in ReadAsync or the client waits on a response that never comes.
                 carry.Append(tls.DrainPlaintext());
-                await ServeAsync(conn, tls, carry, snapshot, buffered);
+                await ServeAsync(conn, tls, carry, snapshot, buffered, spliceFrom);
             }
 
             while (true)
@@ -185,7 +194,7 @@ for (int i = 0; i < threads.Length; i++)
                     }
                 }
 
-                await ServeAsync(conn, tls, carry, snapshot, buffered);
+                await ServeAsync(conn, tls, carry, snapshot, buffered, spliceFrom);
 
                 if (recv.IsClosed || (tls?.Closed ?? false)) return;
             }
@@ -217,7 +226,7 @@ using var reload = PosixSignalRegistration.Create(PosixSignal.SIGHUP, context =>
 
 Console.WriteLine($"[file] {config.ReactorCount} reactors on :{config.Tcp.Port} - "
                 + $"{assets.Count} files under {assets.RootDir} "
-                + $"({(buffered ? "buffer path" : "slab path")}, "
+                + $"({(buffered ? "buffer path" : spliceFrom == long.MaxValue ? "slab path" : $"slab path, splice from {spliceFrom} B")}, "
                 + $"tls={tlsMode}, nothing cached)");
 
 foreach (Thread thread in threads)
@@ -234,7 +243,7 @@ static unsafe void Append(TlsSession? tls, in SpscRecvRing.Item item, Carry carr
 // One response per COMPLETE request in the carry, none for a partial one. Under kTLS the response
 // bytes go into the slab as plaintext and the kernel encrypts them on send, so both the slab and
 // buffer paths below are written exactly as they are for cleartext.
-static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, StaticAssets snapshot, bool buffered)
+static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, StaticAssets snapshot, bool buffered, long spliceFrom)
 {
     int end;
     while ((end = carry.Span.IndexOf("\r\n\r\n"u8)) >= 0)
@@ -261,6 +270,10 @@ static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, S
                 if (buffered || tls is { KernelTx: false })
                 {
                     await SendBufferedAsync(conn, tls, asset);
+                }
+                else if (asset.Length >= spliceFrom)
+                {
+                    await SendSpliceAsync(conn, tls, asset);
                 }
                 else
                 {
@@ -291,6 +304,21 @@ static async Task SendSlabAsync(TcpConnection conn, TlsSession? tls, AssetCache.
     int n = await conn.ReadFileAsync(asset.Fd, (int)asset.Length, fileOffset: 0);
     conn.AdvanceWrite(n);
     await conn.FlushAsync();
+}
+
+// Splice path, for the large files: the header goes into the slab, and SendFileAsync sends it, then
+// the file from the page cache to the socket through a pipe, never through the process. Under kTLS
+// the kernel encrypts the pages as it takes them. The slab keeps its size whatever the file's.
+static async Task SendSpliceAsync(TcpConnection conn, TlsSession? tls, AssetCache.Asset asset)
+{
+    Span<byte> header = stackalloc byte[256];
+    Emit(conn, tls, header[..WriteHeader(header, asset.Path, asset.Length)]);
+
+    // All of it, or the connection ends: a body cut short can't be told from the next response.
+    if (await conn.SendFileAsync(asset.Fd, 0, asset.Length) != asset.Length)
+    {
+        conn.Abort();
+    }
 }
 
 // Buffer path: read into a reader buffer, then move those bytes on. The copy into the slab stands in

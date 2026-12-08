@@ -45,9 +45,9 @@ public sealed unsafe class TlsSession : IDisposable
     /// </summary>
     /// <remarks>
     /// This, not the option, is what a handler that writes plaintext to the connection itself - <c>Write</c>,
-    /// <c>GetSpan</c>, <c>ReadFileAsync</c>, a <see cref="TcpConnectionPipeWriter"/> - has to go by. Where it is false
-    /// those calls put cleartext on the wire: that is the raw API's risk, which the session and the dual pipe take off
-    /// the handler's hands.
+    /// <c>GetSpan</c>, <c>ReadFileAsync</c>, <c>SendFileAsync</c>, a <see cref="TcpConnectionPipeWriter"/> - has to go
+    /// by. Where it is false those calls put cleartext on the wire: that is the raw API's risk, which the session and the
+    /// dual pipe take off the handler's hands.
     /// </remarks>
     public bool KernelTx { get; private set; }
 

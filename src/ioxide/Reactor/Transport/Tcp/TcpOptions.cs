@@ -162,9 +162,10 @@ public sealed record TcpOptions
     /// <remarks>
     /// A connection moves as TCP has it, whatever protocol is on it, and the peer notices nothing: while a read of its
     /// handler's waits, everything received has been handed back and nothing is being sent. So what a handler may no longer
-    /// do is take it for granted that it resumes on the same reactor after a read, or after a flush or a file read that a
-    /// read waits beside (and an HTTP/2 request handler, whose connection reads beside it, after any wait on its request or
-    /// response); a file read asked for while the connection is between two reactors resumes on the one it is leaving:
+    /// do is take it for granted that it resumes on the same reactor after a read, or after a flush, a file read or a file
+    /// send that a read waits beside (and an HTTP/2 request handler, whose connection reads beside it, after any wait on its
+    /// request or response); a file read asked for while the connection is between two reactors resumes on the one it is
+    /// leaving:
     /// <list type="bullet">
     /// <item>What belongs to a reactor (a cache, a service, <see cref="TcpConnection.Reactor"/> as read before the move,
     /// which is the reactor the connection was accepted on) is taken from <see cref="Reactor.Current"/> afterwards, not

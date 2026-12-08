@@ -225,9 +225,9 @@ public sealed class TlsOptions
     /// <b>That decides what a handler may write.</b> Where the kernel produces the records, plaintext
     /// can go straight to the connection; where BoringSSL does, it has to be encrypted first.
     /// <see cref="TlsSession.Write"/> is correct either way and is what samples use. A handler that
-    /// writes to the connection itself (<c>connection.Write</c>, <c>GetSpan</c>, <c>ReadFileAsync</c>)
-    /// has to go by the session, not by this option: on a connection BoringSSL encrypts, those calls
-    /// put CLEARTEXT on the wire. A <see cref="TlsConnectionDualPipe"/> goes by the session itself.
+    /// writes to the connection itself (<c>connection.Write</c>, <c>GetSpan</c>, <c>ReadFileAsync</c>,
+    /// <c>SendFileAsync</c>) has to go by the session, not by this option: on a connection BoringSSL encrypts, those
+    /// calls put CLEARTEXT on the wire. A <see cref="TlsConnectionDualPipe"/> goes by the session itself.
     ///
     /// <b>An end made right after a large answer can cut its last record.</b> When the client reads slower than
     /// the server writes and the send buffer fills partway through a record, the kernel reports the record as sent

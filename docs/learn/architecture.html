@@ -192,8 +192,8 @@
       for it since the start) and arms a recv on the same descriptor. The handler resumes there, with that
       recv's completion.</li>
     </ol>
-    <p>So a handler may find itself on another reactor after a read, or after a flush or a file read that a
-    read waits beside (one asked for while the connection is between two reactors resumes on the one it is
+    <p>So a handler may find itself on another reactor after a read, or after a flush, a file read or a file send
+    that a read waits beside (a file read asked for while the connection is between two reactors resumes on the one it is
     leaving), and an HTTP/2 request handler after any wait on its request or response: take what belongs
     to a reactor from <code>Reactor.Current</code> then (<code>PgPool.Current</code>;
     <code>RingPool&lt;T&gt;.RentAsync()</code> rents from the pool of the reactor it runs on), or set
