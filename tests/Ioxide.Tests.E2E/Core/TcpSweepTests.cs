@@ -519,8 +519,8 @@ internal static class TcpSweepTests
         (string Name, ServerConfig Config, bool Skip)[] modes =
         [
             ("shared ring", Config(NoClocks), false),
-            // More buffers than queue entries: each delivery takes a buffer of its own here, so the default 16 could never
-            // fill the 64 entries.
+            // Each delivery takes a buffer of its own here. A ring per connection sizes its queue to its buffers, so what is
+            // queued can't overflow it: this checks the let-go's path.
             ("ring per connection", Config(NoClocks) with { Incremental = new IncrementalOptions { MaxConnections = 8, RecvSlots = 128 } },
                 !TestServer.KernelAtLeast(6, 12)),
         ];

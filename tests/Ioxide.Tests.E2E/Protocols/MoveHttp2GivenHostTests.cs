@@ -16,8 +16,8 @@ namespace Ioxide.Tests;
 /// connection needs no pinning: each read is completed, and goes on, on the reactor the connection is on. These are
 /// MoveHttp2OverPipesTests' cases that failed for a stack that stays on the reactor it began on, as one given no host does:
 /// uploads echoed under Moves.Shuffle with a recv queue of 64 (a diagnostic there, still), and PINGs and uploads sent while
-/// a reactor is busy, which pass there too since a half-full recv queue pauses the recv. Each overflowed the connection's
-/// recv queue with the host ignored.
+/// a reactor is busy, which pass there too since the recv pauses at RecvQueuePauseAt queued. Each overflowed the
+/// connection's recv queue with the host ignored.
 /// </summary>
 internal static class MoveHttp2GivenHostTests
 {

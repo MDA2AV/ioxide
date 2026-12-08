@@ -77,8 +77,8 @@ internal static class MoveHttp2OverPipesTests
         runner.Test($"move h2 ({stack}, over a pipe around ours, connection pinned): control: PINGs sent one by one while the reactor the stack is on is busy are all answered", () =>
             PingsWhileStackBusy(follows: false, pinned: true));
 
-        // Unpinned, the connection's reactor receives while the stack's is busy, whatever the protocol's windows: once half the
-        // connection's recv queue is full its recv pauses, and the client waits under TCP's flow control.
+        // Unpinned, the connection's reactor receives while the stack's is busy, whatever the protocol's windows: once
+        // RecvQueuePauseAt deliveries are queued its recv pauses, and the client waits under TCP's flow control.
         runner.Test($"move h2 ({stack}, over a pipe around ours): PINGs sent one by one while the reactor the stack began on is busy, its connection on another, are all answered", () =>
             PingsWhileStackBusy(follows: false, pinned: false));
 
@@ -97,8 +97,8 @@ internal static class MoveHttp2OverPipesTests
 
     /// <summary>
     /// Found by chance rather than by construction, so not in the suite: the echo under Moves.Shuffle with a recv queue of 64,
-    /// half of which is less than one batch of a fast upload's completions: the batch that pauses the recv overflows it. With
-    /// the default queue (128) it passes. A runner of one's own registers these to look at it.
+    /// whose 32 entries past the pause are fewer than one batch of a fast upload's completions: the batch that pauses the recv
+    /// overflows it. With the default queue (128) it passes. A runner of one's own registers these to look at it.
     /// </summary>
     public static void RegisterDiagnostics(Runner runner)
     {
@@ -269,9 +269,13 @@ internal static class MoveHttp2OverPipesTests
 
     // ---- the tests -----------------------------------------------------------------------------------------------------
 
+    // The recv pauses at half the queue and resumes at a quarter: a deep queue never pauses.
     private static void FlowControlUnderShuffle(Shape shape, bool moves, int queue)
     {
-        ServerConfig config = MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 64, RecvQueueEntries = queue });
+        ServerConfig config = MoveFleet.Shared(new TcpOptions
+        {
+            WriteSlabSize = 4096, PoolMax = 64, RecvQueueEntries = queue, RecvQueuePauseAt = queue / 2, RecvQueueResumeAt = queue / 4,
+        });
         using var fleet = ForeignFleet(3, pipe => Serve(pipe, shape), moves: moves, config: config);
         RequestsUnderShuffle(fleet, shape, moves, tls: false);
     }
@@ -711,8 +715,8 @@ internal static class MoveHttp2OverPipesTests
         }
     }
 
-    // A connection whose reactor isn't the busy one receives until half its recv queue is full, and then pauses its recv;
-    // on the busy one nothing is received.
+    // A connection whose reactor isn't the busy one receives until RecvQueuePauseAt deliveries are queued, and then pauses its
+    // recv; on the busy one nothing is received.
     private static void AwaitPausedUnlessHeld(TcpConnection conn, Reactor busy)
     {
         if (!ReferenceEquals(conn.Reactor, busy))

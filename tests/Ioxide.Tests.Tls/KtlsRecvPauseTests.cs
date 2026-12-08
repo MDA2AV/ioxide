@@ -8,14 +8,16 @@ using ioxide.utils;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// The receive queue's pause (TcpOptions.RecvQueueEntries) under kTLS receive, where the recv brings the kernel's plaintext:
-/// a record a message, each its own completion until the pause. And the client's close_notify, at which the kernel stops a
-/// recv with EIO, ending a recv whose cancel for the pause is out.
+/// The receive queue's pause (TcpOptions.RecvQueuePauseAt) under TLS: with BoringSSL, whose records wait in the queue until
+/// the handler reads its pipe, and under kTLS receive, where the recv brings the kernel's plaintext: a record a message,
+/// each its own completion until the pause. And the client's close_notify, at which the kernel stops a recv with EIO,
+/// ending a recv whose cancel for the pause is out.
 /// </summary>
 internal static class KtlsRecvPauseTests
 {
     private const int PauseNone = 0, PauseDown = 2;
-    private const int Message = 16, PauseAt = 64;   // half the default queue of 128
+    private const int Message = 16;
+    private static readonly int PauseAt = new TcpOptions().RecvQueuePauseAt;
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_recvPause")]
     private static extern ref int PauseOf(TcpConnection conn);
@@ -31,9 +33,30 @@ internal static class KtlsRecvPauseTests
 
     public static void Register(Runner runner, bool ktls)
     {
+        // BoringSSL decrypts as its pipe is read, so records wait in the receive queue while the handler doesn't read.
+        runner.Test("tls: a handler that stops reading its TLS pipe while its client sends small records pauses its connection's recv, and reads every byte in order once it reads", () =>
+        {
+            int sent = 2 * PauseAt + 16;
+            var gate = new TaskCompletionSource();
+            (Reactor reactor, RawTlsStream client, TcpConnection conn) = ConnectBoringSsl(gate.Task, sent * Message);
+            using (client)
+            {
+                long at = SendQueued(client, conn, PauseAt, 0);
+                AwaitPause(conn, PauseDown);
+                for (int i = 0; i < sent - PauseAt; i++)
+                {
+                    at = SendMessage(client, at);
+                }
+
+                Moves.On(reactor, () => gate.SetResult());
+                Assert.Equal($"{sent * Message} in order\n", ReadLine(client));
+                Assert.True(!conn.RecvOverflowed, "the queue overflowed");
+            }
+        });
+
         runner.Test("ktls rx: a handler that stops reading while its client sends small records pauses its connection's recv, and gets every byte in order once it reads", () =>
         {
-            const int sent = PauseAt + 16;
+            int sent = PauseAt + 16;
             var gate = new TaskCompletionSource();
             (Reactor reactor, RawTlsStream client, TcpConnection conn) = Connect(gate.Task, sent * Message);
             using (client)
@@ -50,7 +73,7 @@ internal static class KtlsRecvPauseTests
             }
         }, skip: !ktls);
 
-        // The message that takes the queue to half and the close_notify behind it come in one batch: the recv's completion,
+        // The message that takes the queue to the pause and the close_notify behind it come in one batch: the recv's completion,
         // whose pause sends its cancel, then its EIO, which ends it first. The close_notify ends the client's input, so the
         // recv is armed again all the same, to read the FIN.
         runner.Test("ktls rx: a client's close_notify that ends a recv whose cancel for the pause is out leaves no pause: the recv reads on to the FIN", () =>
@@ -132,6 +155,70 @@ internal static class KtlsRecvPauseTests
             {
                 session.ShutdownWrite();
                 session.Dispose();
+            }
+        }, new ServerConfig
+        {
+            RecvBufferSize = 4096,
+            RecvSlots = 256,
+            Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 8 },
+        }, r => TlsService.Start(r, options));
+
+        RawTlsStream client = RawTlsStream.Connect(port, ownRecords: true);
+        client.Socket.ReceiveTimeout = 10_000;
+        Assert.Equal("ready\n", ReadLine(client));
+        Assert.True(accepted.Task.Wait(10_000), "the handler never got past its handshake");
+        return (reactor, client, accepted.Task.Result);
+    }
+
+    // A server whose handler reads its TLS pipe, decrypted by BoringSSL: "ready" once its handshake is done, then nothing until
+    // the gate opens, then the stream to `total` bytes, and its answer.
+    private static (Reactor Reactor, RawTlsStream Client, TcpConnection Conn) ConnectBoringSsl(Task gate, long total)
+    {
+        (string certPath, string keyPath) = TestCert.Ensure();
+        var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath };
+        var accepted = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+        (int port, Reactor reactor, _) = TestServer.StartConfigured(async conn =>
+        {
+            TlsSession session;
+            try
+            {
+                session = await conn.Reactor.GetService<TlsService>()!.AcceptAsync(conn);
+            }
+            catch (IOException)
+            {
+                return;   // the harness probes the port with a raw TCP connection, which fails the handshake
+            }
+
+            var pipe = new TlsConnectionDualPipe(conn, session);
+            try
+            {
+                await pipe.Output.WriteAsync(Encoding.ASCII.GetBytes("ready\n"));
+                accepted.TrySetResult(conn);
+                await gate;
+
+                long received = 0;
+                bool inOrder = true;
+                while (inOrder && received < total)
+                {
+                    System.IO.Pipelines.ReadResult read = await pipe.Input.ReadAsync();
+                    foreach (ReadOnlyMemory<byte> segment in read.Buffer)
+                    {
+                        foreach (byte b in segment.Span)
+                        {
+                            inOrder &= b == StreamByte(received++);
+                        }
+                    }
+                    pipe.Input.AdvanceTo(read.Buffer.End);
+                    if (read.IsCompleted)
+                    {
+                        break;
+                    }
+                }
+                await pipe.Output.WriteAsync(Encoding.ASCII.GetBytes(inOrder ? $"{received} in order\n" : "out of order\n"));
+            }
+            finally
+            {
+                await pipe.DisposeAsync();
             }
         }, new ServerConfig
         {

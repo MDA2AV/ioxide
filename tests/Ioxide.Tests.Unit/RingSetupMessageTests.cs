@@ -48,6 +48,14 @@ internal static class RingSetupMessageTests
         [
             ("Tcp.RecvQueueEntries not a power of two", "config.Tcp.RecvQueueEntries",
                 new ServerConfig { Tcp = new TcpOptions { RecvQueueEntries = 48 } }),
+            ("Tcp.RecvQueueResumeAt of 0", "config.Tcp.RecvQueueResumeAt",
+                new ServerConfig { Tcp = new TcpOptions { RecvQueueResumeAt = 0 } }),
+            ("Tcp.RecvQueuePauseAt at RecvQueueResumeAt", "config.Tcp.RecvQueuePauseAt",
+                new ServerConfig { Tcp = new TcpOptions { RecvQueuePauseAt = 16, RecvQueueResumeAt = 16 } }),
+            ("Tcp.RecvQueuePauseAt at RecvQueueEntries", "config.Tcp.RecvQueuePauseAt",
+                new ServerConfig { Tcp = new TcpOptions { RecvQueueEntries = 64, RecvQueuePauseAt = 64 } }),
+            ("Tcp.RecvQueueEntries at the default RecvQueuePauseAt", "config.Tcp.RecvQueuePauseAt",
+                new ServerConfig { Tcp = new TcpOptions { RecvQueueEntries = 32 } }),
             ("Tcp.WriteSlabSize of 0", "config.Tcp.WriteSlabSize",
                 new ServerConfig { Tcp = new TcpOptions { WriteSlabSize = 0 } }),
             ("RecvSlots not a power of two", "config.RecvSlots",
@@ -78,12 +86,27 @@ internal static class RingSetupMessageTests
                 Assert.Throws<ArgumentException>(() => _ = new Reactor(0, config), $"'{property}'"));
         }
 
+        // 0 < RecvQueueResumeAt < RecvQueuePauseAt < RecvQueueEntries, each bound by one.
+        runner.Test("control: the receive queue's pause and resume one apart, and the pause one short of the entries, construct", () =>
+        {
+            _ = new Reactor(0, new ServerConfig { Tcp = new TcpOptions { RecvQueueEntries = 4, RecvQueuePauseAt = 2, RecvQueueResumeAt = 1 } });
+            _ = new Reactor(0, new ServerConfig { Tcp = new TcpOptions { RecvQueueEntries = 4, RecvQueuePauseAt = 3, RecvQueueResumeAt = 2 } });
+        });
+
+        // The three are the shared ring's: a ring per connection sizes its queue from its own RecvSlots, and pauses nothing.
+        runner.Test("control: with a ring per connection, the shared ring's receive queue settings aren't looked at", () =>
+            _ = new Reactor(0, new ServerConfig
+            {
+                Incremental = new IncrementalOptions(),
+                Tcp = new TcpOptions { RecvQueueEntries = 48, RecvQueuePauseAt = 0, RecvQueueResumeAt = 0 },
+            }));
+
         runner.Test("control: the largest sizes the kernel and the gid space take still construct", () =>
         {
             _ = new Reactor(0, new ServerConfig
             {
                 RecvSlots = 32_768,
-                Tcp = new TcpOptions { RecvQueueEntries = 1, WriteSlabSize = 1 },
+                Tcp = new TcpOptions { RecvQueueEntries = 4, RecvQueuePauseAt = 3, RecvQueueResumeAt = 1, WriteSlabSize = 1 },
                 Udp = new UdpOptions { RecvSlots = 32_768 },
             });
             _ = new Reactor(0, new ServerConfig

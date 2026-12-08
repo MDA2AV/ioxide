@@ -10,17 +10,20 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// A handler that falls behind its client slows the client down instead of losing the connection
-/// (TcpOptions.RecvQueueEntries): once the receive queue is half full the connection's recv is cancelled, and what the
-/// client sends waits in the kernel until the handler has read the queue down to a quarter. Each client here sends a stream
-/// of 16-byte messages, each its own completion until the pause: the next is sent once the server has queued the last.
-/// RecvPauseEndTests has the pause with the ends of a connection, moves and a ring per connection.
+/// (TcpOptions.RecvQueueEntries): once RecvQueuePauseAt deliveries are queued the connection's recv is cancelled, and what
+/// the client sends waits in the kernel until the handler has read the queue down to RecvQueueResumeAt. Each client here
+/// sends a stream of 16-byte messages, each its own completion until the pause: the next is sent once the server has queued
+/// the last. RecvPauseEndTests has the pause with the ends of a connection, moves and a ring per connection.
 /// </summary>
 internal static class RecvPauseTests
 {
     internal const int PauseNone = 0, PauseCancelling = 1, PauseDown = 2;
     internal const int Message = 16;
-    internal const int Entries = 128;   // TcpOptions.RecvQueueEntries by default
-    internal const int PauseAt = Entries / 2, ResumeAt = Entries / 4;
+
+    // TcpOptions' defaults, which every test here runs with but one: the queue, where the recv pauses and where it resumes.
+    internal static readonly int Entries = new TcpOptions().RecvQueueEntries;
+    internal static readonly int PauseAt = new TcpOptions().RecvQueuePauseAt;
+    internal static readonly int ResumeAt = new TcpOptions().RecvQueueResumeAt;
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_recvPause")]
     internal static extern ref int PauseOf(TcpConnection conn);
@@ -57,7 +60,7 @@ internal static class RecvPauseTests
     {
         runner.Test("recv pause: a handler that stops reading while its client sends twice its queue's entries in small messages keeps the connection, and gets every byte in order once it reads", () =>
         {
-            const int sent = 2 * Entries;
+            int sent = 2 * Entries;
             var gate = new TaskCompletionSource();
             using var server = new MoveFleet(1, conn => ReadStream(conn, gate.Task, sent * Message, (sent + 1) * Message), Config(), moves: false);
             PausePeer peer = PausePeer.Connect(server);
@@ -74,44 +77,54 @@ internal static class RecvPauseTests
             Assert.True(!peer.Conn.RecvOverflowed, "the queue overflowed");
         });
 
-        // The test's thread reads, so the resume is posted to the reactor.
-        runner.Test("recv pause: the recv pauses once the queue is half full, and a reader on another thread resumes it once it has the queue down to a quarter", () =>
+        // The test's thread reads, so the resume is posted to the reactor. With the defaults, and with a queue and its two
+        // points set otherwise.
+        foreach (TcpOptions tcp in new[]
         {
-            var end = new TaskCompletionSource();
-            using var server = new MoveFleet(1, _ => Idle(end.Task), Config(), moves: false);
-            try
+            new TcpOptions { WriteSlabSize = 4096, PoolMax = 8 },
+            new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 256, RecvQueuePauseAt = 100, RecvQueueResumeAt = 40 },
+        })
+        {
+            int entries = tcp.RecvQueueEntries, pauseAt = tcp.RecvQueuePauseAt, resumeAt = tcp.RecvQueueResumeAt;
+            string set = tcp.RecvQueuePauseAt == PauseAt ? "the defaults" : "set";
+            runner.Test($"recv pause: the recv pauses once RecvQueuePauseAt deliveries are queued, and a reader on another thread resumes it once it has the queue down to RecvQueueResumeAt ({set}: {pauseAt} and {resumeAt} of {entries})", () =>
             {
-                PausePeer peer = PausePeer.Connect(server);
-                peer.SendQueued(PauseAt - 1);
-                Assert.Equal(PauseNone, Pause(peer.Conn));
-                peer.SendQueued(1);
-                peer.AwaitPause(PauseDown);
-                peer.SendEach(ResumeAt);
-                peer.AwaitUnread(ResumeAt * Message);
-
-                var reader = new StreamReader(peer.Conn);
-                RecvSnapshot snapshot = peer.Conn.ReadAsync().AsTask().Result;   // at once: the queue holds half its entries
-                for (int queued = PauseAt; queued > ResumeAt + 1; queued--)
+                var end = new TaskCompletionSource();
+                using var server = new MoveFleet(1, _ => Idle(end.Task), Config(tcp), moves: false);
+                try
                 {
+                    PausePeer peer = PausePeer.Connect(server);
+                    peer.SendQueued(pauseAt - 1);
+                    Assert.Equal(PauseNone, Pause(peer.Conn));
+                    peer.SendQueued(1);
+                    peer.AwaitPause(PauseDown);
+                    peer.SendEach(resumeAt);
+                    peer.AwaitUnread(resumeAt * Message);
+
+                    var reader = new StreamReader(peer.Conn);
+                    RecvSnapshot snapshot = peer.Conn.ReadAsync().AsTask().Result;   // at once: the queue holds pauseAt
+                    for (int queued = pauseAt; queued > resumeAt + 1; queued--)
+                    {
+                        reader.Take(snapshot);
+                        Assert.True(Pause(peer.Conn) == PauseDown, $"resumed with {queued - 1} queued, past {resumeAt}");
+                    }
                     reader.Take(snapshot);
-                    Assert.True(Pause(peer.Conn) == PauseDown, $"resumed with {queued - 1} queued, past a quarter of {Entries}");
+                    Assert.True(Pause(peer.Conn) != PauseDown, $"not resumed with {resumeAt} queued");
+
+                    reader.ReadTo((pauseAt + resumeAt) * Message);
+                    Assert.Equal(0, PausePeer.Unread(peer.Conn));
                 }
-                reader.Take(snapshot);
-                Assert.True(Pause(peer.Conn) != PauseDown, $"not resumed with {ResumeAt} queued, a quarter of {Entries}");
+                finally
+                {
+                    end.TrySetResult();
+                }
+            });
+        }
 
-                reader.ReadTo((PauseAt + ResumeAt) * Message);
-                Assert.Equal(0, PausePeer.Unread(peer.Conn));
-            }
-            finally
-            {
-                end.TrySetResult();
-            }
-        });
-
-        // The reader resumes the recv at a quarter and takes nothing more, with a hundred 16-byte messages waiting in the kernel:
-        // the resumed recv's first batch brings them a buffer each. With a receive at the submit too, its three rounds of the
-        // kernel's completions would overflow the queue; two pass half, so the recv pauses again.
-        runner.Test("recv pause: a resumed recv's first batch, with plenty waiting, fits what the queue has left at a quarter", () =>
+        // The reader resumes the recv at RecvQueueResumeAt and takes nothing more, with a hundred 16-byte messages waiting in
+        // the kernel: the resumed recv's first batch brings them a buffer each, three rounds of the kernel's 33 completions,
+        // 99, which the queue has room for. They pass RecvQueuePauseAt, so the recv pauses again.
+        runner.Test("recv pause: a resumed recv's first batch, with plenty waiting, fits what the queue has left at RecvQueueResumeAt", () =>
         {
             const int waiting = 100;
             var end = new TaskCompletionSource();
@@ -143,8 +156,8 @@ internal static class RecvPauseTests
             }
         });
 
-        // Its takes saw the recv still being cancelled; the reactor, setting it down, saw the queue still past a quarter. Neither
-        // resumed it, and the reader then waits for more: its read resumes it.
+        // Its takes saw the recv still being cancelled; the reactor, setting it down, saw the queue still past RecvQueueResumeAt.
+        // Neither resumed it, and the reader then waits for more: its read resumes it.
         runner.Test("recv pause: a read that waits resumes a recv the pause left down, when the reactor looked at the queue before its reader's takes", () =>
         {
             var end = new TaskCompletionSource();
@@ -219,9 +232,9 @@ internal static class RecvPauseTests
             Assert.Equal($"in order: {(PauseAt + 4) * Message}\n", peer.ReadLine());
         });
 
-        // One batch brings twenty 16-byte completions; the first takes the queue to half, and the recv's cancel goes out
-        // behind the batch. The rest of it takes the other half.
-        runner.Test("recv pause: what the recv brings in the batch that takes the queue to half is queued too, and it stays down after its last completion", () =>
+        // One batch brings twenty 16-byte completions; the first takes the queue to RecvQueuePauseAt, and the recv's cancel goes
+        // out behind the batch. The rest of it is queued past that.
+        runner.Test("recv pause: what the recv brings in the batch that takes the queue to RecvQueuePauseAt is queued too, and it stays down after its last completion", () =>
         {
             const int burst = 20;
             var gate = new TaskCompletionSource();
@@ -246,8 +259,9 @@ internal static class RecvPauseTests
     // cancel then finds nothing, and the recv's own end is the pause's: it stays down, not parked to be armed again.
     private static void RegisterEndedFirst(Runner runner)
     {
-        // A ring of 64 buffers of 16 bytes: the message that takes the queue to half takes the last, and the next finds none.
-        runner.Test("recv pause: a recv being cancelled that runs out of buffers first stays down while the queue is past a quarter", () =>
+        // A ring of RecvQueuePauseAt buffers of 16 bytes: the message that takes the queue to the pause takes the last, and the
+        // next finds none.
+        runner.Test("recv pause: a recv being cancelled that runs out of buffers first stays down while the queue is past RecvQueueResumeAt", () =>
         {
             var gate = new TaskCompletionSource();
             using var server = new MoveFleet(1, conn => ReadStream(conn, gate.Task, (PauseAt + 1) * Message), Config(buffer: Message, slots: PauseAt), moves: false);
@@ -267,12 +281,13 @@ internal static class RecvPauseTests
             Assert.Equal($"in order: {(PauseAt + 1) * Message}\n", peer.ReadLine());
         });
 
-        // A ring of 64 buffers of 16 bytes, of which another connection holds 24: the 40th message takes the last, and the 41st
-        // finds none, with the queue past a quarter but short of half, so no pause has begun. Parked, the recv would be armed
-        // afresh with the queue there, and a fresh recv's first batch brings two rounds of completions.
-        runner.Test("recv pause: a recv that runs out of buffers with its queue past a quarter stays down for its reader to resume, though no pause had begun", () =>
+        // A ring of RecvQueuePauseAt buffers of 16 bytes, of which another connection holds 2: the 30th message takes the last,
+        // and the 31st finds none, with the queue past RecvQueueResumeAt but short of the pause, so no pause has begun. Parked,
+        // the recv would be armed afresh with the queue there, and a fresh recv's first batch can bring 99 completions, which
+        // overflow 128 from 30.
+        runner.Test("recv pause: a recv that runs out of buffers with its queue past RecvQueueResumeAt stays down for its reader to resume, though no pause had begun", () =>
         {
-            const int held = 24, queued = 40;
+            int queued = PauseAt - 2, held = PauseAt - queued;
             var gate = new TaskCompletionSource();
             var holding = new System.Collections.Concurrent.ConcurrentQueue<SpscRecvRing.Item>();
             int accepted = 0;
@@ -299,7 +314,7 @@ internal static class RecvPauseTests
 
         // Down for real, then set back to being cancelled, as when a full completion queue ends the recv before its cancel finds
         // it: the end, made here, is that recv's last completion.
-        runner.Test("recv pause: a recv being cancelled that a full completion queue ends first stays down while the queue is past a quarter", () =>
+        runner.Test("recv pause: a recv being cancelled that a full completion queue ends first stays down while the queue is past RecvQueueResumeAt", () =>
         {
             var gate = new TaskCompletionSource();
             using var server = new MoveFleet(1, conn => ReadStream(conn, gate.Task, (PauseAt + 4) * Message), Config(), moves: false);
@@ -319,6 +334,52 @@ internal static class RecvPauseTests
 
             Moves.On(server.A, () => gate.SetResult());
             Assert.Equal($"in order: {(PauseAt + 4) * Message}\n", peer.ReadLine());
+        });
+
+        // A ring of 256 buffers of 16 bytes, of which another connection holds all the queue doesn't: the recv runs out with the
+        // queue at RecvQueueResumeAt, which parks it to be armed again, and a hundred messages wait in the kernel by the time the
+        // other connection hands its buffers back. Armed then, its first batch can bring 99 completions, which the queue has
+        // room for at RecvQueueResumeAt.
+        runner.Test("recv pause: a recv parked for a buffer with its queue at RecvQueueResumeAt, armed again with plenty waiting, doesn't overflow the queue", () =>
+        {
+            const int slots = 256, waiting = 100;
+            int held = slots - ResumeAt;
+            var gate = new TaskCompletionSource();
+            var release = new TaskCompletionSource();
+            var holding = new System.Collections.Concurrent.ConcurrentQueue<SpscRecvRing.Item>();
+            int accepted = 0;
+            using var server = new MoveFleet(1, conn => Interlocked.Increment(ref accepted) == 1
+                    ? ReadStream(conn, gate.Task, (ResumeAt + 1 + waiting) * Message)
+                    : HoldThenHandBack(conn, holding, held, release.Task),
+                Config(buffer: Message, slots: slots), moves: false);
+            try
+            {
+                PausePeer peer = PausePeer.Connect(server);
+                peer.SendQueued(ResumeAt);
+
+                (Socket holder, _) = server.Connect();
+                holder.Send(new byte[held * Message]);
+                Assert.True(SpinWait.SpinUntil(() => holding.Count == held, 5_000), $"the other connection holds {holding.Count} buffers, not {held}");
+
+                peer.SendEach(1);   // no buffer left for it
+                Assert.True(SpinWait.SpinUntil(() => On(server.A, () => LineOf(server.A).Contains(NameOf(peer.Conn))), 5_000),
+                    $"its recv never ran out of buffers: {Queued(peer.Conn)} queued, the pause at {Pause(peer.Conn)}");
+                peer.SendAtOnce(waiting * Message);
+                peer.AwaitUnread((1 + waiting) * Message);
+
+                Moves.On(server.A, () => release.SetResult());   // the buffers come back on the reactor, and the recv is armed again
+                Assert.True(SpinWait.SpinUntil(() => (PausePeer.Unread(peer.Conn) < (1 + waiting) * Message && Pause(peer.Conn) == PauseDown)
+                    || peer.Conn.IsClosed, 5_000), $"the recv armed again never paused: the pause at {Pause(peer.Conn)}, {Queued(peer.Conn)} queued");
+                Assert.True(!peer.Conn.RecvOverflowed, "the recv armed again overflowed the queue in its first batch");
+
+                Moves.On(server.A, () => gate.SetResult());
+                Assert.Equal($"in order: {(ResumeAt + 1 + waiting) * Message}\n", peer.ReadLine());
+                GC.KeepAlive(holder);
+            }
+            finally
+            {
+                release.TrySetResult();
+            }
         });
     }
 
@@ -422,6 +483,33 @@ internal static class RecvPauseTests
                 }
                 return;
             }
+        }
+    }
+
+    // Takes `count` buffers and keeps them until `release` completes, then hands them back where it runs. Its recv can't tell
+    // it when: with the ring empty, even its client's FIN finds no buffer.
+    private static async Task HoldThenHandBack(TcpConnection conn, System.Collections.Concurrent.ConcurrentQueue<SpscRecvRing.Item> held,
+        int count, Task release)
+    {
+        while (held.Count < count)
+        {
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
+            {
+                if (item.HasBuffer)
+                {
+                    held.Enqueue(item);
+                }
+            }
+            if (snapshot.IsClosed)
+            {
+                break;
+            }
+        }
+        await release;
+        while (held.TryDequeue(out SpscRecvRing.Item item))
+        {
+            conn.ReturnBuffer(in item);
         }
     }
 

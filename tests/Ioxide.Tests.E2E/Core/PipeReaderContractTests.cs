@@ -432,7 +432,7 @@ internal static class PipeReaderContractTests
             {
                 RecvBufferSize = 64,
                 RecvSlots = 256,
-                Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 8 },
+                Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 8, RecvQueuePauseAt = 4, RecvQueueResumeAt = 2 },
             });
 
             using var client = new TcpClient();
