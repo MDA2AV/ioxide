@@ -57,6 +57,29 @@ internal static partial class Http3SampleTests
                 Assert.Equal(0, sample.Exits(15_000));
                 Assert.True(sample.Output.Contains("drain complete, exiting", StringComparison.Ordinal), "it ended without draining");
             });
+
+            runner.Sample($"{label}: a connection that ended leaves the list SIGTERM drains, which holds only those still open", () =>
+            {
+                // One reactor reads every datagram in the order sent: the closes before the next connection's first.
+                int tcpPort = Sample.FreePort();
+                int quicPort = Sample.FreePort();
+                Sample sample = Sample.Start(name, ("PLAYGROUND_PORT", tcpPort.ToString()), ("PLAYGROUND_QUIC_PORT", quicPort.ToString()),
+                    ("PLAYGROUND_REACTORS", "1")).BoundUdp(quicPort, sockets: 1).ListeningTcp(tcpPort, listeners: 1);
+
+                for (int i = 0; i < 3; i++)
+                {
+                    using H3TestClient ended = Connect(quicPort);
+                    Assert.Equal((200, "Hello, World!"), ended.Get("/", 10_000));
+                    ended.Close();
+                }
+                using H3TestClient open = Connect(quicPort);
+                Assert.Equal((200, "Hello, World!"), open.Get("/", 10_000));
+
+                sample.Signal(15);   // SIGTERM
+                Assert.Equal(0, sample.Exits(15_000));
+                Assert.True(sample.Output.Contains("draining 1 connection(s)", StringComparison.Ordinal),
+                    $"SIGTERM didn't find the one connection still open: {DrainLine(sample.Output)}");
+            });
         }
 
         runner.Sample("http3/sni: each name gets its own certificate, and a name not in the table gets the default", () =>
@@ -135,6 +158,9 @@ internal static partial class Http3SampleTests
             });
         }
     }
+
+    private static string DrainLine(string output)
+        => output.Split('\n').FirstOrDefault(line => line.Contains("SIGTERM", StringComparison.Ordinal))?.Trim() ?? "no drain line";
 
     [GeneratedRegex(@"\((\d+) round trips")]
     private static partial Regex RoundTrips();

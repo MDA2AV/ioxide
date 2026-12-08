@@ -138,9 +138,12 @@ public sealed unsafe class RawTlsStream : Stream
 
     /// <summary>
     /// As <see cref="Connect"/>, but the client's last handshake flight, its Finished, goes out in one write with
-    /// <paramref name="after"/>, as a client's first records pipelined with it do. Reads go over the socket from then on.
+    /// <paramref name="request"/> in a record of its own, then <paramref name="after"/>, as a client's first records
+    /// pipelined with it do; less the last <paramref name="holdBack"/> bytes, which <see cref="SendHeld"/> sends. Reads go
+    /// over the socket from then on.
     /// </summary>
-    public static RawTlsStream ConnectWithFinished(int port, ReadOnlySpan<byte> after)
+    public static RawTlsStream ConnectWithFinished(int port, ReadOnlySpan<byte> after, ReadOnlySpan<byte> request = default,
+        string? alpn = null, int holdBack = 0)
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         socket.Connect(IPAddress.Loopback, port);
@@ -152,6 +155,14 @@ public sealed unsafe class RawTlsStream : Stream
             nint rbio = BIO_new(BIO_s_mem());
             nint wbio = BIO_new(BIO_s_mem());
             SSL_set_bio(ssl, rbio, wbio);   // ssl owns both BIOs now
+            if (alpn is not null)
+            {
+                byte[] protos = [(byte)alpn.Length, .. System.Text.Encoding.ASCII.GetBytes(alpn)];
+                fixed (byte* p = protos)
+                {
+                    SSL_set_alpn_protos(ssl, p, (uint)protos.Length);
+                }
+            }
 
             byte[] buffer = new byte[16 * 1024];
             ERR_clear_error();
@@ -184,7 +195,14 @@ public sealed unsafe class RawTlsStream : Stream
             {
                 throw new IOException("the server sent more than its handshake ahead of the client's Finished");
             }
-            SendPending(socket, wbio, after);
+            fixed (byte* p = request)
+            {
+                if (!request.IsEmpty && SSL_write(ssl, p, request.Length) != request.Length)
+                {
+                    throw new IOException("the request could not be sealed behind the Finished");
+                }
+            }
+            stream._held = SendPending(socket, wbio, after, holdBack);
             if (SSL_set_fd(ssl, (int)socket.Handle) != 1)   // frees the memory BIOs
             {
                 throw new IOException("SSL_set_fd failed");
@@ -198,8 +216,8 @@ public sealed unsafe class RawTlsStream : Stream
         }
     }
 
-    // What the client's BIO holds, then extra, in one write.
-    private static void SendPending(Socket socket, nint wbio, ReadOnlySpan<byte> extra)
+    // What the client's BIO holds, then extra, in one write, less the last holdBack bytes, which it hands back.
+    private static byte[] SendPending(Socket socket, nint wbio, ReadOnlySpan<byte> extra, int holdBack = 0)
     {
         int pending = (int)BIO_ctrl_pending(wbio);
         byte[] bytes = new byte[pending + extra.Length];
@@ -211,8 +229,14 @@ public sealed unsafe class RawTlsStream : Stream
             }
         }
         extra.CopyTo(bytes.AsSpan(pending));
-        socket.Send(bytes);
+        socket.Send(bytes.AsSpan(0, bytes.Length - holdBack));
+        return bytes[^holdBack..];
     }
+
+    private byte[] _held = [];
+
+    /// <summary>Sends what <see cref="ConnectWithFinished"/> held back.</summary>
+    public void SendHeld() => _socket.Send(_held);
 
     // The client's application traffic secrets, by SSL, for the streams that make their own records.
     private static readonly ConcurrentDictionary<nint, byte[]> ClientSecrets = new();

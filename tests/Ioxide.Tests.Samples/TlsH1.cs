@@ -15,8 +15,9 @@ internal static class TlsH1
     /// <param name="check">What the answer to GET <paramref name="path"/> has to be.</param>
     /// <param name="perRequest">The sample frames requests, so two in one record draw two answers.</param>
     /// <param name="ktls">The sample asks for kernel TLS, which needs the tls module.</param>
+    /// <param name="kernelRx">The sample asks for kernel TLS receive too, which ends a connection on the client's alert itself.</param>
     public static void Register(Runner runner, string label, string sample, Func<int> start, string path, Action<Response> check,
-        bool perRequest = true, bool ktls = false)
+        bool perRequest = true, bool ktls = false, bool kernelRx = false)
     {
         string what = perRequest ? "each request, two in one record and one cut across two records too," : "a request, and the next,";
         runner.Sample($"{label}: answers {what} and the client's close_notify ends the connection with the server's close_notify, then its FIN", () =>
@@ -46,6 +47,21 @@ internal static class TlsH1
             TlsEnd.Of(client, http).IsClean();
         });
 
+        runner.Sample($"{label}: a request that comes in one read with the client's Finished is answered", () =>
+        {
+            if (ktls)
+            {
+                SampleRunner.NeedsKtls(sample);
+            }
+            using RawTlsStream client = RawTlsStream.ConnectWithFinished(start(), after: default, request: Http1.Request(path), alpn: "http/1.1");
+            client.Socket.ReceiveTimeout = 10_000;
+            var http = new Http1(client);
+
+            Response? answer = http.Read();
+            Assert.True(answer is not null, $"the request that came with the Finished went unanswered ({Ended(client)})");
+            check(answer!);
+        });
+
         runner.Sample($"{label}: a request that comes in one read with the client's close_notify is answered, then the server's close_notify and its FIN end the connection", () =>
         {
             using RawTlsStream client = Connect(sample, start, ktls);
@@ -72,6 +88,29 @@ internal static class TlsH1
             var http = new Http1(client);
 
             http.Send(path);
+            check(http.Next());
+
+            client.SendFatalAlert(80);   // internal_error
+            TlsEnd.Of(client, http).IsFinAlone();
+        });
+
+        if (!kernelRx)
+        {
+            return;
+        }
+
+        // Kernel receive ends a connection on the client's alert before the handler sees it; one the handoff left on
+        // BoringSSL fails in the handler, which is the sample's own ending.
+        runner.Sample($"{label}: a connection left on BoringSSL receive, its first record cut by the Finished's segment and finished 1.6 s later, that then fails ends with the FIN alone", () =>
+        {
+            SampleRunner.NeedsKtls(sample);
+            byte[] request = Http1.Request(path);
+            using RawTlsStream client = RawTlsStream.ConnectWithFinished(start(), after: default, request: request, alpn: "http/1.1",
+                holdBack: request.Length / 2);
+            client.Socket.ReceiveTimeout = 10_000;
+            Thread.Sleep(1_600);   // past the receive handoff's bound: it waits about a second for the rest of a cut record
+            client.SendHeld();
+            var http = new Http1(client);
             check(http.Next());
 
             client.SendFatalAlert(80);   // internal_error

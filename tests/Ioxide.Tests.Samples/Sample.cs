@@ -103,6 +103,8 @@ internal sealed class Sample : IDisposable
             Running.Add(sample);
             Covered.Add(name);
         }
+
+        TestServer.Own(sample);   // the runner kills it as the test ends, one it calls hung included
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
         return sample;
@@ -193,7 +195,10 @@ internal sealed class Sample : IDisposable
     {
         lock (RunningLock)
         {
-            Running.Remove(this);
+            if (!Running.Remove(this))
+            {
+                return;   // killed already
+            }
         }
         try
         {

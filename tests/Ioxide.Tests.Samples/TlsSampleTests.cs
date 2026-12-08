@@ -12,10 +12,10 @@ internal static class TlsSampleTests
     {
         TlsH1.Register(runner, "tls/openssl", "Tls/OpenSsl", () => Sample.OnTcp("Tls/OpenSsl"), "/", TlsH1.Ok(8 * 1024));
         TlsH1.Register(runner, "tls/ktls-tx", "Tls/KtlsTx", () => Sample.OnTcp("Tls/KtlsTx"), "/", TlsH1.Ok(8 * 1024), ktls: true);
-        TlsH1.Register(runner, "tls/ktls", "Tls/Ktls", () => Sample.OnTcp("Tls/Ktls"), "/", TlsH1.Ok(8 * 1024), ktls: true);
+        TlsH1.Register(runner, "tls/ktls", "Tls/Ktls", () => Sample.OnTcp("Tls/Ktls"), "/", TlsH1.Ok(8 * 1024), ktls: true, kernelRx: true);
         TlsH1.Register(runner, "tls/sni", "Tls/Sni", () => Sample.OnTcp("Tls/Sni"), "/", TlsH1.Ok(8 * 1024));
         TlsH1.Register(runner, "tls/openssl-pipes", "Tls/OpenSslPipes", () => Sample.OnTcp("Tls/OpenSslPipes"), "/", TlsH1.Ok(8 * 1024));
-        TlsH1.Register(runner, "tls/ktls-pipes", "Tls/KtlsPipes", () => Sample.OnTcp("Tls/KtlsPipes"), "/", TlsH1.Ok(8 * 1024), ktls: true);
+        TlsH1.Register(runner, "tls/ktls-pipes", "Tls/KtlsPipes", () => Sample.OnTcp("Tls/KtlsPipes"), "/", TlsH1.Ok(8 * 1024), ktls: true, kernelRx: true);
         TlsH1.Register(runner, "tls/multiport (tls door)", "Tls/MultiPort", MultiPortTls, "/", TlsH1.Ok("multiport-ok\n"));
 
         TlsH1.Register(runner, "tls/mtls-openssl-pipes (no client certificate)", "Tls/MtlsOpenSslPipes", () => Sample.OnTcp("Tls/MtlsOpenSslPipes", ClientCa), "/", Forbidden);

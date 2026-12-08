@@ -68,7 +68,8 @@ internal static class Http2SampleTests
                 Assert.Equal(200, status);
                 Assert.Equal("ok", body);
             });
-            TlsH1.Register(runner, $"http2/tls (http/1.1, {mode})", "Http2/Tls", () => Sample.OnTcp("Http2/Tls", env), "/", TlsH1.Ok("ok"), ktls: ktls);
+            TlsH1.Register(runner, $"http2/tls (http/1.1, {mode})", "Http2/Tls", () => Sample.OnTcp("Http2/Tls", env), "/", TlsH1.Ok("ok"), ktls: ktls,
+                kernelRx: env.Contains(("PLAYGROUND_KTLS_RX", "1")));
         }
 
         runner.Sample("http2/sni: each name gets its certificate and :authority its site, and a client that sends no name gets the default", () =>
