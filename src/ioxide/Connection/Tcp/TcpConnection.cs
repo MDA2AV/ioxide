@@ -140,6 +140,12 @@ public sealed unsafe partial class TcpConnection
 
         Volatile.Write(ref _closed, 1);
 
+        // Nobody reads the queue now: a recv the pause left down is armed again, to read up to the peer's FIN.
+        if (Volatile.Read(ref _recvPause) == PauseDown)
+        {
+            PostResume();
+        }
+
         DeliverRead();   // after the store: the read it wakes, or the next one, sees closed = true
         ReleaseFlush();
     }
@@ -444,6 +450,7 @@ public sealed unsafe partial class TcpConnection
         Volatile.Write(ref _pending, 0);
         Volatile.Write(ref _closed, 0);
         Volatile.Write(ref _inputEnded, 0);
+        Volatile.Write(ref _recvPause, PauseNone);
         KernelRx = false;
         Volatile.Write(ref _recvOverflowed, 0);
         Volatile.Write(ref _flushArmed, 0);

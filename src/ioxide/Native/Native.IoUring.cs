@@ -41,6 +41,7 @@ public static unsafe partial class Native {
     // Multishot / buffer-ring goodies.
     public const ushort IORING_ACCEPT_MULTISHOT = 1 << 0;
     public const ushort IORING_RECV_MULTISHOT   = 1 << 1;
+    public const ushort IORING_RECVSEND_POLL_FIRST = 1 << 0;   // a recv waits for the socket's poll before it receives
     public const byte   IOSQE_BUFFER_SELECT     = 1 << 5;
     public const uint   IORING_CQE_F_BUFFER     = 1u << 0;
     public const uint   IORING_CQE_F_MORE       = 1u << 1;

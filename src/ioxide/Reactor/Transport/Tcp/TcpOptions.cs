@@ -74,11 +74,18 @@ public sealed record TcpOptions
 
     // Per-connection SPSC recv queue depth (power of two), about 24 bytes a slot. Each queued delivery
     // holds one of the reactor's recv buffers until the handler reads it, so in shared mode one connection
-    // can hold this many of RecvSlots. Overflow drops the delivery that did not fit and closes the
-    // connection, which its readers report as an error (TcpConnection.RecvOverflowed). The queue is
-    // sized up front for every connection, pooled ones included, so the default stays small; raise it
-    // for a handler that lets its peer get further ahead.
-    public int RecvQueueEntries { get; init; } = 64;
+    // can hold this many of RecvSlots. A handler that falls behind slows its peer down: once the queue is
+    // half full the connection's recv is cancelled, and what the peer sends waits in the socket, under
+    // TCP's flow control, until the handler has read the queue down to a quarter and the recv is armed
+    // again. What the cancelled recv still brings takes the other half; one that brings more overflows
+    // it, which drops the delivery that did not fit and closes the connection, reported by its readers
+    // as an error (TcpConnection.RecvOverflowed). One batch of a fast peer's completions can be 60 or
+    // more, so with fewer entries than the default the other half can be too small for it. In incremental
+    // mode the connection's own ring bounds the queue, at an item per buffer: a ring of fewer buffers
+    // than half the queue runs out first, and its recv waits for a buffer instead. The queue is sized up
+    // front for every connection, pooled ones included; raise it for a handler that lets its peer get
+    // further ahead.
+    public int RecvQueueEntries { get; init; } = 128;
 
     /// <summary>
     /// Close a connection whose read has waited this long for the peer. 0 disables. To end one for its handler sooner,
@@ -181,12 +188,12 @@ public sealed record TcpOptions
     /// through (<see cref="IRingHostedPipe"/>), or when it is given the connection's host
     /// (<c>new Http2Connection(pipe, conn.RingHost)</c>). Given none, a stack stays on the reactor it began on, the busy
     /// one a move leaves, so its connection is pinned: each read is completed on the connection's reactor and goes on on
-    /// the stack's, and a peer that sends faster than that reactor reads fills the connection's recv queue
-    /// (<see cref="RecvQueueEntries"/>), which resets it with all its streams. Such a stack also ends with the reactor it
-    /// began on. Given the connection or one of ioxide's two pipes, the stacks follow their connection. After a client's
-    /// GOAWAY such a stack completes the pipe's output once its own GOAWAY is out, unless the client has gone first; over
-    /// ioxide's pipes that is a FIN after what was sent, over TLS behind a close_notify, and a wrapper passes Complete
-    /// through to ioxide's writer for it.</item>
+    /// the stack's, and a peer that sends faster than that reactor reads fills half the connection's recv queue
+    /// (<see cref="RecvQueueEntries"/>), which pauses its recv: the peer is slowed down to the stack's pace. Such a stack
+    /// also ends with the reactor it began on. Given the connection or one of ioxide's two pipes, the stacks follow their
+    /// connection. After a client's GOAWAY such a stack completes the pipe's output once its own GOAWAY is out, unless the
+    /// client has gone first; over ioxide's pipes that is a FIN after what was sent, over TLS behind a close_notify, and a
+    /// wrapper passes Complete through to ioxide's writer for it.</item>
     /// </list>
     /// A TLS handshake stays where it is.
     ///

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks.Sources;
 using ioxide.utils;
 
@@ -64,6 +65,65 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     }
 
     private readonly SpscRecvRing _recv;   // sized by TcpOptions.RecvQueueEntries
+
+    // The recv pauses once the queue holds half its entries, and resumes once the reader has it down to a quarter.
+    internal bool RecvQueueHalfFull => _recv.Count * 2 >= _recv.Capacity;
+    internal bool RecvQueueDrained => _recv.Count * 4 <= _recv.Capacity;
+
+    // Where the recv is in a pause. The reactor pauses it (Reactor.PauseRecv, ParkUnlessPaused); a reader's takes and its
+    // park resume it (ResumeIfDrained).
+    private int _recvPause;
+    internal const int PauseNone       = 0;
+    internal const int PauseCancelling = 1;   // its cancel is out: what the recv brings until its last completion is queued
+    internal const int PauseDown       = 2;   // no recv armed: what the peer sends waits in the kernel
+    internal const int PauseResuming   = 3;   // its resume is posted to the reactor
+
+    internal int PauseState => Volatile.Read(ref _recvPause);
+
+    // Reactor thread.
+    internal void BeginPause() => Volatile.Write(ref _recvPause, PauseCancelling);
+
+    // Reactor thread, with no recv armed: exchanged, so the queue read after it sees a reader's take that read the state
+    // before this.
+    internal void PauseDownNow() => Interlocked.Exchange(ref _recvPause, PauseDown);
+
+    // The resume of a recv the pause left down, armed on the spot: false when a reader or the reactor took it first.
+    internal bool TakeResume() => Interlocked.CompareExchange(ref _recvPause, PauseNone, PauseDown) == PauseDown;
+
+    // The resume of a recv the pause left down, posted to the reactor, whose next pass arms it (Reactor.ResumeRecv), past
+    // the batch whatever thread this is: false when another took it first.
+    internal bool PostResume()
+    {
+        if (Interlocked.CompareExchange(ref _recvPause, PauseResuming, PauseDown) != PauseDown)
+        {
+            return false;
+        }
+        _reactor.ScheduleOnReactor(s_resumeRecv, this);   // a paused connection doesn't move
+        return true;
+    }
+
+    // A reader's side of the resume, once its takes have the queue down to a quarter.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ResumeIfDrained()
+    {
+        if (RecvQueueDrained)
+        {
+            PostResume();
+        }
+    }
+
+    // A post can outlive its life: it then finds this life's state, and resumes a recv only if this life has posted for it
+    // too, on this reactor; that post then finds nothing to do.
+    private static readonly Action<object?> s_resumeRecv = static state =>
+    {
+        var conn = (TcpConnection)state!;
+        Reactor reactor = conn._reactor;
+        if (reactor.OnReactorThread
+            && Interlocked.CompareExchange(ref conn._recvPause, PauseNone, PauseResuming) == PauseResuming)
+        {
+            reactor.ResumeRecv(conn);
+        }
+    };
 
     /// <summary>
     /// Whether this connection has been torn down. A writer needs this: once it is true nothing
@@ -145,6 +205,13 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
         {
             Volatile.Write(ref _readWaiter, null);
             return Serve(out snapshot);
+        }
+
+        // This read waits for more, so a recv the pause left down is armed again. Read past the claim's fence, as the
+        // reactor reads the queue past setting the recv down: one of the two sees the other's.
+        if (Volatile.Read(ref _recvPause) == PauseDown)
+        {
+            ResumeIfDrained();
         }
 
         listener.OnParking();   // its value task, ready before the park: the completion can follow at once
@@ -231,7 +298,16 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     /// the id is yours.
     /// </remarks>
     public bool TryGetItem(in RecvSnapshot snap, out SpscRecvRing.Item item)
-        => IncrementalMode ? _recv.TryTakeUntil(snap.Tail, out item) : _recv.TryDequeueUntil(snap.Tail, out item);
+    {
+        bool taken = IncrementalMode ? _recv.TryTakeUntil(snap.Tail, out item) : _recv.TryDequeueUntil(snap.Tail, out item);
+
+        // Unfenced: a take that misses the reactor's setting the recv down is caught by a later one, or by the park.
+        if (Volatile.Read(ref _recvPause) == PauseDown)
+        {
+            ResumeIfDrained();
+        }
+        return taken;
+    }
 
     /// <summary>
     /// Drain the snapshot into one array of memory views - the multi-item way to reconstruct a

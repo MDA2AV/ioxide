@@ -26,6 +26,9 @@ public sealed unsafe class SpscRecvRing
     private long _tail;
     private long _head;
 
+    /// <summary>Items queued and not taken yet, as either side sees them.</summary>
+    internal int Count => (int)(Volatile.Read(ref _tail) - Volatile.Read(ref _head));
+
     public SpscRecvRing(int capacityPow2)
     {
         if (capacityPow2 <= 0 || (capacityPow2 & (capacityPow2 - 1)) != 0)

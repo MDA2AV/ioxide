@@ -195,9 +195,17 @@ int    low  = (int)(uint)cqe.user_data;   // recv and send: the connection's slo
       <code>-EIO</code> stops at a record that isn't application data, which the reactor reads: the client's
       <code>close_notify</code> ends its input only, and the recv waits in the same line to see the FIN.
       A stale generation → return the
-      buffer, drop the CQE. Otherwise <code>Connection.Complete</code> enqueues the slice; if its
-      recv queue overflows, cancel the multishot and tear down rather than zombify. Re-arm the
-      multishot when the kernel ended it (<code>F_MORE</code> clear).</li>
+      buffer, drop the CQE. Otherwise <code>Connection.Complete</code> enqueues the slice. A slice
+      that leaves the queue half full pauses the recv: the multishot is cancelled, what it still
+      brings until its last completion takes the other half, and it stays down until the reader has
+      taken the queue down to a quarter, which arms it again past the batch (<code>TryGetItem</code>,
+      or a read that waits); one that ends for its handler is armed again to read the peer's FIN. If
+      the queue overflows all the same, cancel the multishot and tear down rather than zombify.
+      Re-arm the multishot when the kernel ended it (<code>F_MORE</code> clear), unless its queue is
+      past a quarter, which leaves it to the pause. A resumed recv is armed from a post to the
+      reactor, and waits for the socket's poll first (<code>IORING_RECVSEND_POLL_FIRST</code>): with
+      data waiting, its first batch is then two rounds of the kernel's 32 or so completions, not
+      three, which a queue at a quarter has room for.</li>
       <li><b>send</b> - generation-checked; advance <code>WriteHead</code>; a short send (rare under
       MSG_WAITALL) resubmits the remainder; a full ack runs <code>CompleteFlush</code>, resuming the
       handler inline. Error → cancel recv + tear down.</li>
@@ -375,8 +383,10 @@ internal void Clear()
     produces (one recv CQE = one enqueue); the handler consumes. Power-of-two capacity, lock-free via
     a volatile tail/head. <code>SnapshotTail</code> lets a reader capture "everything received so far"
     and drain exactly up to it with <code>TryDequeueUntil</code> / <code>CountUntil</code>, which is
-    what <code>RecvSnapshot</code> carries. Overflow (the handler falling too far behind) is reported
-    to the reactor, which tears the connection down rather than dropping data silently.</p>
+    what <code>RecvSnapshot</code> carries. The reactor pauses the connection's recv once the queue is
+    half full, and the reader's takes resume it at a quarter; an overflow all the same (the handler
+    falling too far behind within one batch) is reported to the reactor, which tears the connection
+    down rather than dropping data silently.</p>
 
     <h2>Mpsc &middot; <span class="dim">Utils/Mpsc.cs</span></h2>
     <p>A bounded lock-free multi-producer/single-consumer queue - Vyukov's bounded MPMC specialized to
