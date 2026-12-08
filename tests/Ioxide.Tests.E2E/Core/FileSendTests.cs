@@ -13,15 +13,18 @@ namespace Ioxide.Tests;
 /// <summary>
 /// A file sent with <see cref="TcpConnection.SendFileAsync"/> over plain TCP: whole and in order between what is written
 /// before it and after it, and never through the write buffer; to clients that read slowly, while the reactor serves
-/// others; ended cleanly by a client's reset, an abort, the send clock and a reactor's stop, with no descriptor left open
-/// and no pipe that held bytes given to the next file; the results it documents and what it refuses while it runs; asked
-/// for on another thread; and a connection that doesn't move while it runs.
+/// others, and through steps a send timeout cuts short; ended cleanly by a client's reset (before the file starts too),
+/// an abort, a socket that refuses it, the send clock and a reactor's stop, with no descriptor left open and no pipe that
+/// held bytes given to the next file; a clock restarted by each step, so a long download to a client that reads goes on;
+/// the results it documents and what it refuses while it runs; its pipes, one per send, at most a reactor's cap of them,
+/// and none inherited; asked for on another thread, its reactor stopped or not; and a connection that doesn't move while
+/// it runs.
 /// </summary>
 /// <remarks>Under kTLS: the TLS suite's FileSendKtlsTests.</remarks>
 internal static class FileSendTests
 {
     private const int Slab = 4096;
-    private const int EPIPE = 32, EBADF = 9, EINVAL = 22;
+    private const int EPIPE = 32, EBADF = 9, EINVAL = 22, EAGAIN = 11;
 
     // TcpConnection.FileSend's step while the pipe goes into the socket: a client that doesn't read holds it there, in the
     // splice's kernel worker, with the pipe still holding bytes.
@@ -37,6 +40,446 @@ internal static class FileSendTests
         RegisterEnds(runner);
         RegisterContract(runner);
         RegisterMove(runner);
+        RegisterCutShort(runner);
+        RegisterRefused(runner);
+        RegisterPipes(runner);
+        RegisterClockAndStop(runner);
+    }
+
+    // TcpConnection.FileSend's step while it waits on the ring for room in the socket.
+    private const int Waiting = 4;
+
+    private static void RegisterCutShort(Runner runner)
+    {
+        runner.Test("file send: a splice that the socket's send timeout cuts short, or that finds no room at all, waits on the ring for room and goes on, and the file arrives whole", () =>
+        {
+            byte[] content = Pattern(1024 * 1024 + 33, 17);
+            using SafeFileHandle file = FileOf(content);
+            var started = new TaskCompletionSource<(TcpConnection, int)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var noted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            int port = TestServer.StartConfigured(async conn =>
+            {
+                if (!await Requested(conn))
+                {
+                    return;
+                }
+
+                TcpSockets.SetSendBuffer(conn.ClientFd, SmallSendBuffer);
+                Assert.True(setsockopt(conn.ClientFd, SOL_SOCKET, SO_SNDTIMEO, [0, 20_000], 16) == 0, "SO_SNDTIMEO");
+                int filled = FillSocket(conn.ClientFd);   // the socket is full when the file starts
+                ValueTask<long> send = conn.SendFileAsync(Fd(file), 0, content.Length);
+                started.TrySetResult((conn, filled));
+                noted.TrySetResult($"sent {await send}");
+                await Drain(conn);
+            }, Config()).Port;
+
+            using Socket client = Connect(port, receiveBuffer: 4096);
+            client.ReceiveTimeout = 10_000;
+            client.Send("go\n"u8);
+            Assert.True(started.Task.Wait(10_000), "the send never started");
+            (TcpConnection conn, int filled) = started.Task.Result;
+
+            // No room at all: the first splice into the socket moves nothing, and the send waits on the ring.
+            Assert.True(SpinWait.SpinUntil(() => StepOf(conn) == Waiting, 10_000), $"the send never waited on the ring: step {StepOf(conn)}");
+
+            // Room for a part of the step: that part goes, the rest of the step waits on the ring again.
+            byte[] filler = ReadExactly(client, filled, chunk: 4096);
+            Assert.True(SpinWait.SpinUntil(() => SentOf(conn) > 0 && StepOf(conn) == Waiting, 10_000),
+                $"no step was cut short: step {StepOf(conn)}, {SentOf(conn)} bytes sent");
+
+            byte[] body = ReadExactly(client, content.Length, chunk: 4096);
+            Assert.True(noted.Task.Wait(10_000), "the send never completed");
+            Assert.Equal($"sent {content.Length}", noted.Task.Result);
+            Assert.True(filler.All(b => b == Filler), "what filled the socket came back changed");
+            AssertSame(content, body);
+        });
+    }
+
+    private static void RegisterRefused(Runner runner)
+    {
+        runner.Test("file send: a client that resets while what was written before the file still goes out ends the send before the file starts: its caller hears -EPIPE, nothing of the file is read, and the connection's next life is served whole", () =>
+        {
+            byte[] head = Pattern(2 * 1024 * 1024, 25);   // more than the socket and the client hold: its flush waits for the client
+            byte[] content = Pattern(1024 * 1024 + 3, 26);
+            using SafeFileHandle file = FileOf(content);
+            var sending = new BlockingCollection<TcpConnection>();
+            var results = new BlockingCollection<string>();
+
+            (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async conn =>
+            {
+                if (!await Requested(conn))
+                {
+                    return;
+                }
+
+                TcpSockets.SetSendBuffer(conn.ClientFd, SmallSendBuffer);
+                conn.Write(head);
+                ValueTask<long> send = conn.SendFileAsync(Fd(file), 0, content.Length);
+                sending.Add(conn);
+                results.Add($"sent {await send}");
+                await Drain(conn);
+            }, Config());
+
+            TcpConnection conn;
+            using (Socket resetting = Connect(port, receiveBuffer: 4096))
+            {
+                resetting.Send("go\n"u8);
+                Assert.True(sending.TryTake(out conn!, 10_000), "the send never started");
+                Assert.True(SpinWait.SpinUntil(() => StepOf(conn) == 1 && FlushArmedOf(conn) == 2, 10_000),
+                    $"the flush before the file never reached the kernel: step {StepOf(conn)}, flush {FlushArmedOf(conn)}");
+                resetting.LingerState = new LingerOption(true, 0);
+            }
+
+            Assert.True(results.TryTake(out string? first, 10_000), "the send never ended");
+            Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(reactor) == 0, 10_000), $"the connection was never let go: {Moves.LiveOn(reactor)} live");
+            Assert.Equal($"sent {-EPIPE}, step 0, file read to 0, 1 pipe kept",
+                $"{first}, step {StepOf(conn)}, file read to {OffsetOf(conn)}, {PipesOn(reactor)} pipe kept");
+
+            using Socket next = Connect(port);
+            next.Send("go\n"u8);
+            byte[] got = ReadExactly(next, head.Length + content.Length);
+            Assert.True(results.TryTake(out string? second, 10_000), "the next send never ended");
+            Assert.Equal($"sent {content.Length}", second);
+            AssertSame([.. head, .. content], got);
+        });
+
+        runner.Test("file send: a socket that stops taking the file's bytes, its receive side still open, ends the connection as a failed send does: the caller hears -EPIPE and the read waiting beside it ends", () =>
+        {
+            byte[] content = Pattern(2 * 1024 * 1024 + 19, 18);
+            using SafeFileHandle file = FileOf(content);
+            var started = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var noted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            int port = TestServer.StartConfigured(async conn =>
+            {
+                if (!await Requested(conn))
+                {
+                    return;
+                }
+
+                try
+                {
+                    TcpSockets.SetSendBuffer(conn.ClientFd, SmallSendBuffer);
+                    conn.Write("head\n"u8);
+                    ValueTask<long> send = conn.SendFileAsync(Fd(file), 0, content.Length);
+                    started.TrySetResult(conn);
+                    noted.TrySetResult($"sent {await send}");
+                    await Drain(conn);   // sends nothing more: only the connection's end wakes it
+                }
+                finally
+                {
+                    ended.TrySetResult();
+                }
+            }, Config()).Port;
+
+            using Socket client = Connect(port, receiveBuffer: 4096);
+            client.Send("go\n"u8);
+            Assert.True(started.Task.Wait(10_000), "the send never started");
+            TcpConnection conn = started.Task.Result;
+            Assert.True(SpinWait.SpinUntil(() => StepOf(conn) == Writing, 10_000), "the send never got to the socket");
+
+            // The socket refuses the rest of the file, as one whose sending side fails does; nothing reaches its receive side.
+            Assert.True(shutdown(conn.ClientFd, SHUT_WR) == 0, "shutdown");
+
+            Assert.True(noted.Task.Wait(10_000), "the send never ended");
+            Assert.Equal($"sent {-EPIPE}", noted.Task.Result);
+            Assert.True(ended.Task.Wait(10_000), "the read waiting beside the send never ended: the connection was left open");
+        });
+    }
+
+    private static void RegisterPipes(Runner runner)
+    {
+        runner.Test("file send: a send that needs no pipe, after one that had one, gives none back: two sends at once then each splice through a pipe of their own", () =>
+        {
+            byte[] content = Pattern(2 * 1024 * 1024 + 29, 23);
+            using SafeFileHandle file = FileOf(content);
+            FileServer server = Serve(_ => Fd(file), SmallSendBuffer);
+
+            using (Socket first = Connect(server.Port))
+            {
+                foreach (int count in new[] { 1000, 0 })
+                {
+                    Ask(first, "f", 0, count);
+                    (byte[] body, long result) = Answer(first, count);
+                    Assert.Equal((long)count, result);
+                    AssertSame(content.AsSpan(0, count).ToArray(), body);
+                    server.TakeSending(1);
+                    server.TakeResult();
+                }
+            }
+            int kept = PipesOn(server.Reactor);
+
+            using Socket a = Connect(server.Port, receiveBuffer: 4096);
+            using Socket b = Connect(server.Port, receiveBuffer: 4096);
+            a.ReceiveTimeout = b.ReceiveTimeout = 10_000;
+            Ask(a, "f", 0, content.Length);
+            TcpConnection sending = server.TakeSending(1)[0];
+            Assert.True(SpinWait.SpinUntil(() => StepOf(sending) == Writing, 10_000), "the first send never got to its socket");
+            Ask(b, "f", 0, content.Length);
+            server.TakeSending(1);
+
+            var noted = new List<string>();
+            foreach (Socket client in new[] { a, b })
+            {
+                try
+                {
+                    (byte[] body, long result) = Answer(client, content.Length, chunk: 64 * 1024);
+                    noted.Add($"{result}{(body.AsSpan().SequenceEqual(content) ? "" : " (other bytes)")}");
+                }
+                catch (Exception e)
+                {
+                    noted.Add($"cut short ({e.Message})");
+                }
+            }
+            Assert.Equal($"kept 1 | {content.Length} | {content.Length}", $"kept {kept} | {string.Join(" | ", noted)}");
+        });
+
+        runner.Test("file send: with no descriptor left for its pipe it answers -EMFILE, and the connection serves on", () =>
+        {
+            byte[] content = Pattern(5000, 22);
+            using SafeFileHandle file = FileOf(content);
+            FileServer server = Serve(_ => Fd(file));   // a reactor of its own, which keeps no pipe yet
+            using Socket client = Connect(server.Port);
+
+            // Served through no pipe: the connection is the server's before the limit drops.
+            Ask(client, "f", 0, 0);
+            Assert.Equal(0L, Answer(client, 0).Result);
+            server.TakeSending(1);
+            server.TakeResult();
+
+            ulong[] limit = new ulong[2];
+            Assert.True(getrlimit(RLIMIT_NOFILE, limit) == 0, "getrlimit");
+            ulong soft = limit[0];
+            long refused;
+            try
+            {
+                // The lowest number free is the limit: no descriptor can be made.
+                int probe = Native.open("/dev/null", Native.O_RDONLY | Native.O_CLOEXEC, 0);
+                Native.close(probe);
+                limit[0] = (ulong)probe;
+                Assert.True(setrlimit(RLIMIT_NOFILE, limit) == 0, "setrlimit");
+                Ask(client, "f", 0, content.Length);
+                refused = Answer(client, 0).Result;
+            }
+            finally
+            {
+                limit[0] = soft;
+                setrlimit(RLIMIT_NOFILE, limit);
+            }
+            server.TakeSending(1);
+            server.TakeResult();
+            Assert.Equal((long)-EMFILE, refused);
+
+            Ask(client, "f", 0, content.Length);
+            (byte[] body, long result) = Answer(client, content.Length);
+            Assert.Equal((long)content.Length, result);
+            AssertSame(content, body);
+        });
+
+        runner.Test("file send: a child process inherits none of the pipes a reactor keeps for file sends", () =>
+        {
+            byte[] content = Pattern(100_000, 21);
+            using SafeFileHandle file = FileOf(content);
+            FileServer server = Serve(_ => Fd(file));
+            WholeFile(server, content);   // the reactor keeps the pipe it sent through
+
+            string[] kept = PipeFdsOn(server.Reactor).Select(ExecInheritance.Target).ToArray();
+            Assert.True(kept.Length == 2 && kept.All(t => t.StartsWith("pipe:[", StringComparison.Ordinal)),
+                $"the reactor keeps {string.Join(", ", kept)}, so nothing was tested");
+
+            // The control: a pipe made without close-on-exec is inherited, so a leak would be seen.
+            int[] plain = new int[2];
+            Assert.True(pipe2(plain, 0) == 0, "pipe2");
+            string control = ExecInheritance.Target(plain[0]);
+            HashSet<string> held;
+            try
+            {
+                held = ExecInheritance.HeldByChild();
+            }
+            finally
+            {
+                Native.close(plain[0]);
+                Native.close(plain[1]);
+            }
+            Assert.True(held.Contains(control), "control: the child did not inherit a plain pipe, so a leak would go unseen");
+            Assert.True(!kept.Any(held.Contains), "the child inherited the reactor's pipe");
+        });
+    }
+
+    private static void RegisterClockAndStop(Runner runner)
+    {
+        runner.Test("file send: a client that reads steadily gets the whole file, however long the whole takes: TcpOptions.SendTimeoutMs runs from the file's last progress", () =>
+        {
+            byte[] content = Pattern(4 * 1024 * 1024 + 41, 24);
+            using SafeFileHandle file = FileOf(content);
+            // The kernel's own timeout off on the socket, so the sweep's clock alone could end it.
+            FileServer server = Serve(_ => Fd(file), SmallSendBuffer, sendTimeoutMs: 1000, kernelTimeoutOff: true);
+
+            // 64 KiB every 50 ms: the file takes some three times the send clock, and no wait for the client nears it.
+            using Socket client = Connect(server.Port, receiveBuffer: 4096);
+            Ask(client, "f", 0, content.Length);
+            Assert.Equal("head\n", Encoding.ASCII.GetString(ReadExactly(client, 5)));
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            byte[] body = new byte[content.Length];
+            for (int at = 0; at < body.Length;)
+            {
+                int n = Math.Min(64 * 1024, body.Length - at);
+                ReadExactly(client, n).CopyTo(body, at);
+                at += n;
+                Thread.Sleep(50);
+            }
+            long took = watch.ElapsedMilliseconds;
+
+            Assert.True(took > 2000, $"the file took {took} ms, not past the send clock, so nothing was tested");
+            Assert.Equal((long)content.Length, server.TakeResult());
+            AssertSame(content, body);
+        });
+
+        runner.Test("file send: with nothing written before it, its send clock starts with the file, not at the connection's last send", () =>
+        {
+            byte[] content = Pattern(2 * 1024 * 1024 + 23, 19);
+            using SafeFileHandle file = FileOf(content);
+            var started = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var noted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            int port = TestServer.StartConfigured(async conn =>
+            {
+                if (!await Requested(conn))
+                {
+                    return;
+                }
+
+                TcpSockets.SetSendBuffer(conn.ClientFd, SmallSendBuffer);
+                ValueTask<long> send = conn.SendFileAsync(Fd(file), 0, content.Length);   // the connection's first send
+                started.TrySetResult(conn);
+                noted.TrySetResult($"sent {await send}");
+                await Drain(conn);
+            }, Config(2000)).Port;   // a clock shorter than any host has been up: judged from 0, the send is cut
+
+            using Socket client = Connect(port, receiveBuffer: 4096);
+            client.Send("go\n"u8);
+            Assert.True(started.Task.Wait(10_000), "the send never started");
+            TcpConnection conn = started.Task.Result;
+
+            // The sweep looks at the send while the client reads nothing: it judges it by the file's clock, or cuts it.
+            Assert.True(SpinWait.SpinUntil(() => FlushSeenMsOf(conn) != 0 || noted.Task.IsCompleted, 10_000), "no sweep looked at the send");
+
+            byte[] got = ReadExactly(client, content.Length);
+            Assert.True(noted.Task.Wait(10_000), "the send never completed");
+            Assert.Equal($"sent {content.Length}", noted.Task.Result);
+            AssertSame(content, got);
+        });
+
+        runner.Test("file send: asked for on another thread once the connection's reactor has stopped, it answers -EPIPE", () =>
+        {
+            byte[] content = Pattern(1000, 20);
+            using SafeFileHandle file = FileOf(content);
+            var accepted = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
+            {
+                if (await Requested(conn))
+                {
+                    accepted.TrySetResult(conn);
+                    await Drain(conn);
+                }
+            }, Config());
+
+            using Socket client = Connect(port);
+            client.Send("go\n"u8);
+            Assert.True(accepted.Task.Wait(10_000), "the connection never reached its handler");
+            reactor.Stop();
+            Assert.True(thread.Join(10_000), "the reactor never stopped");
+
+            Task<long> send = accepted.Task.Result.SendFileAsync(Fd(file), 0, content.Length).AsTask();
+            string outcome;
+            try
+            {
+                outcome = send.Wait(10_000) ? $"answered {send.Result}" : "never answered";
+            }
+            catch (AggregateException e)
+            {
+                outcome = $"threw {e.InnerException?.GetType().Name}";
+            }
+            Assert.Equal($"answered {-EPIPE}", outcome);
+        });
+    }
+
+    private const int EMFILE = 24;
+    private const int SOL_SOCKET = 1, SO_SNDTIMEO = 21, SHUT_WR = 1, RLIMIT_NOFILE = 7;
+    private const int MSG_DONTWAIT = 0x40, MSG_EOR = 0x80, MSG_NOSIGNAL = 0x4000;
+    private const byte Filler = 0xA5;
+
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    private static extern int setsockopt(int fd, int level, int name, long[] timeval, int length);
+
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    private static extern nint send(int fd, byte[] buffer, nint length, int flags);
+
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    private static extern int shutdown(int fd, int how);
+
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    private static extern int getrlimit(int resource, ulong[] limit);
+
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    private static extern int setrlimit(int resource, ulong[] limit);
+
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    private static extern int pipe2(int[] fds, int flags);
+
+    // Nonblocking sends straight to the socket until it takes no more: the bytes sent. Each ends a record (MSG_EOR), so
+    // the next send can't add to the last segment either: one finds no room at all.
+    private static int FillSocket(int fd)
+    {
+        byte[] filler = new byte[64 * 1024];
+        Array.Fill(filler, Filler);
+        int total = 0;
+        nint sent;
+        while ((sent = send(fd, filler, filler.Length, MSG_DONTWAIT | MSG_NOSIGNAL | MSG_EOR)) > 0)
+        {
+            total += (int)sent;
+        }
+        return total;
+    }
+
+    // The file's bytes a connection's file send has put in its socket so far.
+    private static long SentOf(TcpConnection conn)
+    {
+        object? send = typeof(TcpConnection).GetField("_fileSend", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(conn);
+        return send is null ? 0 : (long)send.GetType().GetField("_sent", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(send)!;
+    }
+
+    // Where a connection's file send reads its file next: the offset asked for, until a step reads it.
+    private static long OffsetOf(TcpConnection conn)
+    {
+        object? send = typeof(TcpConnection).GetField("_fileSend", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(conn);
+        return send is null ? 0 : (long)send.GetType().GetField("_offset", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(send)!;
+    }
+
+    // 0 no flush, 1 armed, 2 with the kernel.
+    private static int FlushArmedOf(TcpConnection conn)
+        => (int)typeof(TcpConnection).GetField("_flushArmed", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(conn)!;
+
+    // When a sweep last saw the connection sending, 0 for never.
+    private static long FlushSeenMsOf(TcpConnection conn)
+        => (long)typeof(TcpConnection).GetField("FlushSeenMs", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(conn)!;
+
+    // The descriptors of the pipes a reactor keeps for the next file send.
+    private static int[] PipeFdsOn(Reactor reactor)
+    {
+        var fds = new List<int>();
+        if (typeof(Reactor).GetField("_pipes", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(reactor) is IEnumerable pipes)
+        {
+            foreach (object pipe in pipes)
+            {
+                fds.Add((int)pipe.GetType().GetProperty("Read")!.GetValue(pipe)!);
+                fds.Add((int)pipe.GetType().GetProperty("Write")!.GetValue(pipe)!);
+            }
+        }
+        return [.. fds];
     }
 
     private static void RegisterWhole(Runner runner)
@@ -178,6 +621,60 @@ internal static class FileSendTests
                     Assert.Equal((long)content.Length, result);
                     AssertSame(content, body);
                 }
+            }
+            finally
+            {
+                foreach (Socket client in slow)
+                {
+                    client.Dispose();
+                }
+            }
+        });
+
+        runner.Test("file send: clients that don't read hold at most as many io-wq workers as a reactor has file sends in flight: the send past them is answered -EAGAIN at once, nothing sent, and a pipe a reset gives up is taken by the next", () =>
+        {
+            byte[] content = Pattern(4 * 1024 * 1024 + 21, 18);
+            using SafeFileHandle file = FileOf(content);
+            FileServer server = Serve(_ => Fd(file), SmallSendBuffer);
+            int most = MaxPipes();
+            int blockedBefore = BlockedWorkers();
+
+            Socket[] slow = [.. Enumerable.Range(0, most).Select(_ => Connect(server.Port, receiveBuffer: 4096))];
+            try
+            {
+                foreach (Socket client in slow)
+                {
+                    Ask(client, "f", 0, content.Length);
+                }
+                TcpConnection[] sending = server.TakeSending(most);
+                Assert.True(SpinWait.SpinUntil(() => sending.All(conn => StepOf(conn) == Writing)
+                        && BlockedWorkers() - blockedBefore >= most, 10_000),
+                    $"not every send waits in a worker: steps {string.Join(" ", sending.Select(StepOf))}, {BlockedWorkers() - blockedBefore} workers");
+
+                // One more that doesn't read either: its send gets no pipe, so no worker, and is answered at once.
+                using Socket past = Connect(server.Port, receiveBuffer: 4096);
+                Ask(past, "f", 0, content.Length);
+                server.TakeSending(1);
+                bool answered = server.Results.TryTake(out long result, 5_000);
+                string staged = answered && server.Staged.TryTake(out int bytes, 0) ? $"{bytes} bytes staged" : "?";
+                Assert.Equal($"answered {-EAGAIN}, 5 bytes staged, {most} workers wait",
+                    $"{(answered ? $"answered {result}" : "unanswered")}, {staged}, {BlockedWorkers() - blockedBefore} workers wait");
+
+                // Its head, still staged at the answer, went out with the tail.
+                (byte[] none, long told) = Answer(past, 0);
+                Assert.Equal($"0 bytes, {-EAGAIN}", $"{none.Length} bytes, {told}");
+
+                // A reset closes the pipe that held its bytes, and the next send makes one in its place.
+                slow[0].LingerState = new LingerOption(true, 0);
+                slow[0].Dispose();
+                Assert.Equal((long)-EPIPE, server.TakeResult());
+                Assert.True(SpinWait.SpinUntil(() => StepOf(sending[0]) == 0, 10_000), "the reset send never ended");
+                Ask(past, "f", 0, 1000);
+                server.TakeSending(1);
+                Assert.Equal(1000L, server.TakeResult());
+                (byte[] first, long sent) = Answer(past, 1000);
+                Assert.Equal(1000L, sent);
+                AssertSame(content.AsSpan(0, 1000).ToArray(), first);
             }
             finally
             {
@@ -502,6 +999,9 @@ internal static class FileSendTests
         public readonly BlockingCollection<TcpConnection> Sending = new();
         public readonly BlockingCollection<long> Results = new();
 
+        // What was still staged as each send answered: its "head\n" where nothing went out.
+        public readonly BlockingCollection<int> Staged = new();
+
         // The next connections to start a send.
         public TcpConnection[] TakeSending(int count)
         {
@@ -547,6 +1047,7 @@ internal static class FileSendTests
                     ValueTask<long> send = conn.SendFileAsync(fdOf(words[0]), long.Parse(words[1]), long.Parse(words[2]));
                     server.Sending.Add(conn);
                     long result = await send;
+                    server.Staged.Add(StagedOf(conn));
                     server.Results.Add(result);
                     conn.Write(Encoding.ASCII.GetBytes($"tail {result}\n"));
                     await conn.FlushAsync();
@@ -750,6 +1251,36 @@ internal static class FileSendTests
     {
         object? send = typeof(TcpConnection).GetField("_fileSend", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(conn);
         return send is null ? 0 : (int)send.GetType().GetField("_step", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(send)!;
+    }
+
+    // Written and not sent.
+    private static int StagedOf(TcpConnection conn)
+        => (int)typeof(TcpConnection).GetField("WriteTail", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(conn)!;
+
+    // As many file sends as a reactor has in flight (Reactor.MaxPipes).
+    private static int MaxPipes()
+        => (int?)typeof(Reactor).GetField("MaxPipes", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) ?? 32;
+
+    // The process's io-wq workers waiting in a socket's send for room, a splice's into a client that doesn't read.
+    private static int BlockedWorkers()
+    {
+        int count = 0;
+        foreach (string task in Directory.EnumerateDirectories("/proc/self/task"))
+        {
+            try
+            {
+                if (File.ReadAllText(Path.Combine(task, "comm")).StartsWith("iou-wrk-", StringComparison.Ordinal)
+                    && File.ReadAllText(Path.Combine(task, "wchan")) == "wait_woken")
+                {
+                    count++;
+                }
+            }
+            catch (IOException)
+            {
+                // a worker that exited meanwhile
+            }
+        }
+        return count;
     }
 
     // The empty pipes a reactor keeps for the next file send.

@@ -14,7 +14,9 @@ namespace Ioxide.Tests;
 /// <summary>
 /// A file sent with <see cref="TcpConnection.SendFileAsync"/> where the kernel makes the records, sending and both ways: it
 /// encrypts the file's pages as the splice hands them to the socket, so the client decrypts it whole and in order between
-/// what the session wrote before and after it, also reading slowly, and a client that resets in the middle ends cleanly.
+/// what the session wrote before and after it, also reading slowly; a client that resets in the middle ends cleanly, a
+/// send ended while a step waits in its pipe gives that pipe to no other file, and a TLS pipe's cancel that cuts the file,
+/// or comes before it, ends with the FIN alone.
 /// </summary>
 /// <remarks>Over plain TCP, and what the send refuses and returns: the E2E suite's FileSendTests.</remarks>
 internal static class FileSendKtlsTests
@@ -23,6 +25,9 @@ internal static class FileSendKtlsTests
 
     // TcpConnection.FileSend's step while the pipe goes into the socket: a client that doesn't read holds it there.
     private const int Writing = 3;
+
+    // Its step while what was written before the file goes out.
+    private const int Head = 1;
 
     private const int SmallSendBuffer = 16 * 1024;
 
@@ -90,7 +95,123 @@ internal static class FileSendKtlsTests
                 AssertSame(content, body);
                 Assert.True(server.Faults.IsEmpty, string.Join(" | ", server.Faults));
             }, skip: !ktls);
+
+            runner.Test($"file send ({mode}): a TLS pipe's cancel in the middle of a file ends it with the FIN alone, as no close_notify may certify a file cut short", () =>
+            {
+                byte[] content = Pattern(4 * 1024 * 1024 + 7, 4);
+                using SafeFileHandle file = FileOf(content);
+                FileServer server = Serve(rx, Fd(file), SmallSendBuffer);
+
+                using RawTlsStream client = RawTlsStream.Connect(server.Port, receiveBuffer: 4096);
+                client.Write(Encoding.ASCII.GetBytes($"{content.Length}\n"));
+                TcpConnection conn = server.TakeSending();
+                Assert.True(SpinWait.SpinUntil(() => StepOf(conn) == Writing, 10_000), "the send never got to the socket");
+
+                // What a TLS pipe's cancel does (TlsDecryptingPipeReader.CancelPendingRead): a close_notify after what was
+                // flushed, then the end, which cuts the file at the step in flight.
+                typeof(TlsSession).GetMethod("CancelEnd", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(server.TakeSession(), null);
+                Assert.Equal((long)-EPIPE, server.TakeResult());
+
+                long got = 0;
+                byte[] buffer = new byte[64 * 1024];
+                for (int n; (n = client.Read(buffer)) > 0;)
+                {
+                    got += n;
+                }
+                string seen = $"{(got < 5 + content.Length ? "a file cut short" : "the whole file")}, then "
+                    + (client.CloseNotify ? "a close_notify" : client.BareEof ? "the FIN alone" : "?");
+                Assert.True(seen == "a file cut short, then the FIN alone", $"{seen} ({got} of {5 + content.Length} bytes)");
+            }, skip: !ktls);
+
+            runner.Test($"file send ({mode}): a TLS pipe's cancel while what was written before the file still goes out sends that whole, then the FIN alone, as the file never went", () =>
+            {
+                byte[] content = Pattern(1024 * 1024 + 9, 5);
+                byte[] head = Pattern(2 * 1024 * 1024, 6);   // more than the socket and the client hold: its flush waits for the client
+                using SafeFileHandle file = FileOf(content);
+                FileServer server = Serve(rx, Fd(file), SmallSendBuffer, head);
+
+                using RawTlsStream client = RawTlsStream.Connect(server.Port, receiveBuffer: 4096);
+                client.Write(Encoding.ASCII.GetBytes($"{content.Length}\n"));
+                TcpConnection conn = server.TakeSending();
+                Assert.True(SpinWait.SpinUntil(() => StepOf(conn) == Head, 10_000), $"the send's head never waited: step {StepOf(conn)}");
+
+                typeof(TlsSession).GetMethod("CancelEnd", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(server.TakeSession(), null);
+                Assert.Equal((long)-EPIPE, server.TakeResult());
+
+                long got = 0;
+                byte[] buffer = new byte[64 * 1024];
+                for (int n; (n = client.Read(buffer)) > 0;)
+                {
+                    got += n;
+                }
+                string seen = $"{(got == head.Length ? "the head whole" : $"{got} of the head's {head.Length} bytes")}, then "
+                    + (client.CloseNotify ? "a close_notify" : client.BareEof ? "the FIN alone" : "?");
+                Assert.Equal("the head whole, then the FIN alone", seen);
+            }, skip: !ktls);
+
+            runner.Test($"file send ({mode}): a file send ended while it waits on the ring for room, its pipe holding a step, closes that pipe, and the next file arrives whole", () =>
+            {
+                byte[] content = Pattern(1024 * 1024 + 7, 4);
+                using SafeFileHandle file = FileOf(content);
+                FileServer server = Serve(rx, Fd(file), SmallSendBuffer);
+                server.FillNext = 1;   // the first send finds its socket full, and a send timeout on it
+
+                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { ReceiveBufferSize = 4096 };
+                TcpConnection conn;
+                using (SslStream resetting = Connect(server.Port, socket))
+                {
+                    Ask(resetting, content.Length);
+                    conn = server.TakeSending();
+                    Assert.True(SpinWait.SpinUntil(() => StepOf(conn) == Waiting && InPipeOf(conn) > 0, 10_000),
+                        $"the send never waited on the ring with bytes in its pipe: step {StepOf(conn)}, {InPipeOf(conn)} bytes in the pipe");
+
+                    // Ended first, so no splice follows the wait: under kTLS one into the reset socket can report the whole step
+                    // taken, and leave the pipe empty. The client's reset then ends the wait.
+                    conn.Abort();
+                    Assert.True(SpinWait.SpinUntil(() => conn.IsClosed, 10_000), "the abort never ended the connection");
+                    socket.LingerState = new LingerOption(true, 0);
+                }
+
+                Assert.Equal((long)-EPIPE, server.TakeResult());
+                Assert.True(SpinWait.SpinUntil(() => StepOf(conn) == 0, 10_000), "the send never ended");
+
+                using SslStream next = Connect(server.Port);
+                Ask(next, content.Length);
+                server.TakeSending();
+                (byte[] body, long result) = Answer(next, content.Length);
+                Assert.Equal((long)content.Length, result);
+                AssertSame(content, body);
+                Assert.True(server.Faults.IsEmpty, string.Join(" | ", server.Faults));
+            }, skip: !ktls);
         }
+    }
+
+    // TcpConnection.FileSend's step while it waits on the ring for room in the socket.
+    private const int Waiting = 4;
+
+    private const int SOL_SOCKET = 1, SO_SNDTIMEO = 21, MSG_DONTWAIT = 0x40, MSG_NOSIGNAL = 0x4000;
+
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    private static extern int setsockopt(int fd, int level, int name, long[] timeval, int length);
+
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    private static extern nint send(int fd, byte[] buffer, nint length, int flags);
+
+    // A send timeout on the socket, then nonblocking sends straight to it until it takes no more: the kernel makes records
+    // of those too, and a splice into the socket then gives up after the timeout and waits on the ring.
+    private static void FillWithTimeout(int fd)
+    {
+        Assert.True(setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, [0, 20_000], 16) == 0, "SO_SNDTIMEO");
+        byte[] filler = new byte[64 * 1024];
+        while (send(fd, filler, filler.Length, MSG_DONTWAIT | MSG_NOSIGNAL) > 0)
+        {
+        }
+    }
+
+    private static int InPipeOf(TcpConnection conn)
+    {
+        object? send = typeof(TcpConnection).GetField("_fileSend", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(conn);
+        return send is null ? 0 : (int)send.GetType().GetField("_inPipe", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(send)!;
     }
 
     // Each request "<count>\n" is answered through the session with "head\n", the file's first count bytes by SendFileAsync,
@@ -100,7 +221,17 @@ internal static class FileSendKtlsTests
         public int Port;
         public readonly BlockingCollection<TcpConnection> Sending = new();
         public readonly BlockingCollection<long> Results = new();
+        public readonly BlockingCollection<TlsSession> Sessions = new();
         public readonly ConcurrentQueue<string> Faults = new();
+
+        public TlsSession TakeSession()
+        {
+            Assert.True(Sessions.TryTake(out TlsSession? session, 10_000), "no session");
+            return session!;
+        }
+
+        // 1: the next send goes out alone behind its head, into a socket filled and given a send timeout.
+        public int FillNext;
 
         public TcpConnection TakeSending()
         {
@@ -115,7 +246,7 @@ internal static class FileSendKtlsTests
         }
     }
 
-    private static FileServer Serve(bool rx, int fd, int sendBuffer = 0)
+    private static FileServer Serve(bool rx, int fd, int sendBuffer = 0, byte[]? head = null)
     {
         (string cert, string key) = TestCert.Ensure();
         var options = new TlsOptions { CertificatePath = cert, KeyPath = key, KernelTx = true, KernelRx = rx };
@@ -144,6 +275,7 @@ internal static class FileSendKtlsTests
                 {
                     TcpSockets.SetSendBuffer(conn.ClientFd, sendBuffer);
                 }
+                server.Sessions.Add(session);
 
                 var line = new StringBuilder();
                 List<string> requests = Lines(line, session.DrainPlaintext());
@@ -151,7 +283,12 @@ internal static class FileSendKtlsTests
                 {
                     foreach (string request in requests)
                     {
-                        session.Write(conn, "head\n"u8);
+                        session.Write(conn, head is null ? "head\n"u8 : head);
+                        if (Interlocked.Exchange(ref server.FillNext, 0) == 1)
+                        {
+                            await conn.FlushAsync();
+                            FillWithTimeout(conn.ClientFd);
+                        }
                         ValueTask<long> send = conn.SendFileAsync(fd, 0, long.Parse(request));
                         server.Sending.Add(conn);
                         long result = await send;
