@@ -12,16 +12,13 @@ namespace ioxide;
 /// </summary>
 public sealed unsafe partial class Reactor
 {
-    // A multishot recv posts 32 completions or so before it lets others run, and in the enter that arms it, with data
-    // waiting, three such rounds: at the submit, then twice from the kernel's task work. pollFirst skips the first, for a
-    // recv the pause left down, which has data waiting: two rounds fit what a queue at a quarter has left.
-    private void SubmitRecvMultishot(TcpConnection conn, ushort gen, ushort bgid, bool pollFirst = false)
+    private void SubmitRecvMultishot(TcpConnection conn, ushort gen, ushort bgid)
     {
         IoUringSqe* sqe = GetSqeOrFlush();
         Unsafe.InitBlockUnaligned(sqe, 0, 64);
         sqe->opcode    = IORING_OP_RECV;
         sqe->flags     = IOSQE_BUFFER_SELECT;
-        sqe->ioprio    = pollFirst ? (ushort)(IORING_RECV_MULTISHOT | IORING_RECVSEND_POLL_FIRST) : IORING_RECV_MULTISHOT;
+        sqe->ioprio    = IORING_RECV_MULTISHOT;
         sqe->fd        = conn.ClientFd;
         sqe->buf_index = bgid;
         sqe->user_data = Tag(KindTcpRecv, gen, conn.Slot);
@@ -224,7 +221,7 @@ public sealed unsafe partial class Reactor
                 CloseFromRecvOverflow(conn, gen);
                 return;
             }
-            if (conn.RecvQueueHalfFull)
+            if (conn.RecvQueued >= _recvQueuePauseAt)
             {
                 PauseRecv(conn, gen, armed: (flags & IORING_CQE_F_MORE) != 0);
             }
@@ -268,10 +265,10 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    // Once a completion leaves the queue half full the recv pauses: what the peer sends waits in the kernel, and TCP slows
-    // the peer down. One still armed is cancelled, and what it brings until its last completion takes the other half; one
-    // that ended with this completion is down already. Not one a move is cancelling, nor one ended for its handler, whose
-    // recv reads on to the peer's FIN.
+    // Shared ring: once a completion leaves RecvQueuePauseAt deliveries queued the recv pauses: what the peer sends waits in
+    // the kernel, and TCP slows the peer down. One still armed is cancelled, and what it brings until its last completion is
+    // queued too, in the entries left past the pause; one that ended with this completion is down already. Not one a move
+    // is cancelling, nor one ended for its handler, whose recv reads on to the peer's FIN.
     private void PauseRecv(TcpConnection conn, ushort gen, bool armed)
     {
         if (conn.PauseState != TcpConnection.PauseNone || conn.MoveState != TcpConnection.MoveNone || conn.IsClosed)
@@ -287,14 +284,16 @@ public sealed unsafe partial class Reactor
     }
 
     // A recv that ended short of an error, on a connection that stays, is parked: RearmStarvedRecvs arms it again past this
-    // batch. Unless its connection is read and its queue is past a quarter, whatever ended it: then it stays down for the
-    // pause, and the reader resumes it; armed again with more queued, its first batch could overflow the queue
-    // (SubmitRecvMultishot). One the pause cancelled is resumed here if it needn't stay down. Set down before the queue is
-    // read, as a reader takes before it reads the state: one of the two sees the other's.
+    // batch. On the shared ring, unless its connection is read and its queue is past RecvQueueResumeAt, whatever ended it:
+    // then it stays down for the pause, and the reader resumes it. A recv armed with data waiting can bring 99 completions
+    // in its first batch, which the options leave room for at RecvQueueResumeAt (TcpOptions.RecvQueueEntries). One the
+    // pause cancelled is resumed here if it needn't stay down. Set down before the queue is read, as a reader takes before
+    // it reads the state: one of the two sees the other's. A ring per connection pauses nothing: its queue holds a delivery
+    // per buffer at most, and is sized for them.
     private void ParkUnlessPaused(TcpConnection conn, ushort gen, bool ringEmpty)
     {
         bool read = !conn.IsClosed && !conn.InputEnded;
-        if (conn.PauseState == TcpConnection.PauseCancelling || (read && !conn.RecvQueueDrained))
+        if (!_incremental && (conn.PauseState == TcpConnection.PauseCancelling || (read && !conn.RecvQueueDrained)))
         {
             conn.PauseDownNow();
             if (!read || conn.RecvQueueDrained)
@@ -322,7 +321,9 @@ public sealed unsafe partial class Reactor
             return;
         }
         conn.ReadParkedMs = NowMs;   // the wait was ours, as for a parked recv
-        SubmitRecvMultishot(conn, gen, _incremental ? conn.Bgid : BgId, pollFirst: true);
+        // Not polled first (IORING_RECVSEND_POLL_FIRST), for all its smaller first batch: on a kernel without the fix for
+        // multishot recv's lost hang-up, 6.14 among them, such a recv misses a reset that came behind the data it finds.
+        SubmitRecvMultishot(conn, gen, BgId);   // the shared ring's: a ring per connection pauses nothing
     }
 
     // Incremental mode: per-connection IOU_PBUF_RING_INC ring - the kernel keeps appending into
@@ -352,15 +353,6 @@ public sealed unsafe partial class Reactor
             if (res == -ECANCELED && conn is { MoveState: TcpConnection.MoveCancelling, SweepClosed: false })
             {
                 RecvOver(conn);
-                return;
-            }
-
-            // So too the recv the pause cancelled, unless a teardown cancelled it as well: the sweep's, an overflow's or a
-            // failed send's.
-            if (res == -ECANCELED
-                && conn is { PauseState: TcpConnection.PauseCancelling, SweepClosed: false, CloseAfterSend: false })
-            {
-                ParkUnlessPaused(conn, gen, ringEmpty: false);
                 return;
             }
 
@@ -406,13 +398,6 @@ public sealed unsafe partial class Reactor
                 CloseFromRecvOverflow(conn, gen);
                 return;
             }
-
-            // The queue holds an item per buffer of the connection's ring at most, so it gets to half only with a ring of
-            // half its entries or more: a smaller ring runs out first, which parks the recv instead (-ENOBUFS).
-            if (conn.RecvQueueHalfFull)
-            {
-                PauseRecv(conn, gen, more);
-            }
         }
 
         if (!more)
@@ -440,9 +425,11 @@ public sealed unsafe partial class Reactor
             int clientFd = res;
             _acceptPauseReported = false;
 
+            // A ring per connection holds a delivery per buffer at most in its queue (TryExtendRecv), sized for them.
             TcpConnection conn = _pool.TryPop(out var pooled)
                 ? pooled.SetFd(clientFd)
-                : new TcpConnection(this, clientFd, _tcp.WriteSlabSize, _tcp.RecvQueueEntries,
+                : new TcpConnection(this, clientFd, _tcp.WriteSlabSize,
+                                 _incremental ? _connBufRingEntries : _tcp.RecvQueueEntries,
                                  _incremental ? WriteOverflowStrategy.Grow : _tcp.WriteOverflow);
 
             ushort bgid;

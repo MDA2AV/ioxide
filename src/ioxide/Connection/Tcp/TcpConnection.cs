@@ -113,7 +113,7 @@ public sealed unsafe partial class TcpConnection
     // Reactor thread only: torn down while the kernel had a send; the reactor lets go when it completes.
     internal bool CloseAfterSend;
 
-    public TcpConnection(Reactor reactor, int fd, int writeSlabSize = 1024 * 16, int recvQueueEntries = 64, WriteOverflowStrategy overflow = WriteOverflowStrategy.Grow)
+    public TcpConnection(Reactor reactor, int fd, int writeSlabSize = 1024 * 16, int recvQueueEntries = 128, WriteOverflowStrategy overflow = WriteOverflowStrategy.Grow)
     {
         _reactor = reactor;
         ClientFd = fd;

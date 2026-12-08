@@ -142,12 +142,12 @@ public sealed unsafe partial class Reactor
         return false;   // its handler is at work, or a send is in flight
     }
 
-    // Past the batch, so armed now, unless its queue is past a quarter: then it stays down for the pause, as a recv that
-    // ended does (ParkUnlessPaused), and its reader resumes it.
+    // Past the batch, so armed now, unless on the shared ring its queue is past RecvQueueResumeAt: then it stays down for
+    // the pause, as a recv that ended does (ParkUnlessPaused), and its reader resumes it.
     private void StayHere(TcpConnection conn)
     {
         EndMove(conn);
-        if (!conn.RecvQueueDrained && !conn.IsClosed && !conn.InputEnded)
+        if (!_incremental && !conn.RecvQueueDrained && !conn.IsClosed && !conn.InputEnded)
         {
             conn.PauseDownNow();
             if (!conn.RecvQueueDrained || !conn.TakeResume())
@@ -155,7 +155,7 @@ public sealed unsafe partial class Reactor
                 return;
             }
         }
-        SubmitRecvMultishot(conn, (ushort)conn.TagGen, _incremental ? conn.Bgid : BgId, pollFirst: true);
+        SubmitRecvMultishot(conn, (ushort)conn.TagGen, _incremental ? conn.Bgid : BgId);
     }
 
     // The move is off, for whatever reason; its recv is someone else's business.

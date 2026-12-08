@@ -82,7 +82,11 @@ public sealed record IncrementalOptions
     /// </summary>
     public int MaxConnections { get; init; } = 4096;
 
-    /// <summary>Buffers per connection ring.</summary>
+    /// <summary>
+    /// Buffers per connection ring, and entries of the connection's receive queue, which holds a delivery per buffer at most:
+    /// once its handler holds them all the recv waits for a buffer. <see cref="TcpOptions.RecvQueueEntries"/> is the shared
+    /// ring's.
+    /// </summary>
     public int RecvSlots { get; init; } = 16;
 
     /// <summary>Bytes per buffer - the kernel appends into it across recvs.</summary>

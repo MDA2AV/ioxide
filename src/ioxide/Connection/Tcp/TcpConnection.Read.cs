@@ -64,11 +64,13 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
         DeliverRead();   // after the store: the read it wakes, or the next one, sees the end
     }
 
-    private readonly SpscRecvRing _recv;   // sized by TcpOptions.RecvQueueEntries
+    private readonly SpscRecvRing _recv;   // sized by TcpOptions.RecvQueueEntries, or IncrementalOptions.RecvSlots
 
-    // The recv pauses once the queue holds half its entries, and resumes once the reader has it down to a quarter.
-    internal bool RecvQueueHalfFull => _recv.Count * 2 >= _recv.Capacity;
-    internal bool RecvQueueDrained => _recv.Count * 4 <= _recv.Capacity;
+    // Shared ring: the recv pauses once TcpOptions.RecvQueuePauseAt deliveries are queued (Reactor.PauseRecv), and resumes
+    // once the reader has the queue down to RecvQueueResumeAt. A ring per connection pauses nothing: its queue holds a
+    // delivery per buffer of the ring at most (TryExtendRecv), and is sized for them.
+    internal int RecvQueued => _recv.Count;
+    internal bool RecvQueueDrained => _recv.Count <= _reactor.RecvQueueResumeAt;
 
     // Where the recv is in a pause. The reactor pauses it (Reactor.PauseRecv, ParkUnlessPaused); a reader's takes and its
     // park resume it (ResumeIfDrained).
@@ -102,7 +104,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
         return true;
     }
 
-    // A reader's side of the resume, once its takes have the queue down to a quarter.
+    // A reader's side of the resume, once its takes have the queue down to RecvQueueResumeAt.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void ResumeIfDrained()
     {
