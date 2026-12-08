@@ -25,6 +25,8 @@ internal static class Program
         LetGoBufferTests.Register(runner);
         StarvedRecvTests.Register(runner);
         StarvedRecvEdgeTests.Register(runner);
+        RecvPauseTests.Register(runner);
+        RecvPauseEndTests.Register(runner);
         LetGoHandlerStyleTests.Register(runner);
         SendInFlightRecycleTests.Register(runner);
         TcpSweepTests.Register(runner);

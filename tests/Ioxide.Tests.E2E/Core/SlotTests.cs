@@ -118,7 +118,9 @@ internal static class SlotTests
             }
         });
 
-        runner.Test("slots: the cancel behind a full recv queue reaches its own connection's recv", () =>
+        // The pause's: once the queue is half full the recv is cancelled, and what the client sends from then on stays unread.
+        // Missed, the recv would go on until the queue overflowed.
+        runner.Test("slots: the cancel that pauses a recv behind a half-full queue reaches its own connection's recv", () =>
         {
             var holding = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -137,12 +139,12 @@ internal static class SlotTests
             TcpConnection conn = holding.Task.Result;
             try
             {
-                for (int i = 0; i < 1_000 && !conn.IsClosed; i++)
+                for (int i = 0; i < 1_000 && Unread(conn.ClientFd) == 0 && !conn.IsClosed; i++)
                 {
                     client.Send("x"u8);
                     Thread.Sleep(2);
                 }
-                Assert.True(conn.IsClosed, "the recv queue never filled");
+                Assert.True(!conn.IsClosed && !conn.RecvOverflowed, $"the recv queue overflowed: closed {conn.IsClosed}");
                 AssertLeftUnread(client, conn.ClientFd);
             }
             finally
