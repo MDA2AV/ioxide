@@ -47,6 +47,7 @@ internal static class Program
         TlsIncrementalTests.Register(runner);
         WriterContractTests.Register(runner);
         SessionLifetimeTests.Register(runner);
+        SessionEndTests.Register(runner, ktls);
         TlsPipeValidityTests.Register(runner);
         AnchorSourceTests.Register(runner);
         RotationIntegrityTests.Register(runner);

@@ -244,7 +244,7 @@ internal static class SessionLifetimeTests
     {
         if (reuse.Parked is { } parked)
         {
-            // Disposed only now, while its connection already serves the second client.
+            // Disposed by the handler only now, while its connection already serves the second client; its end disposed it.
             reuse.Parked = null;
             reuse.Reused.TrySetResult((ReferenceEquals(connection, reuse.First), reuse.FirstFd, connection.ClientFd));
             parked.Dispose();
