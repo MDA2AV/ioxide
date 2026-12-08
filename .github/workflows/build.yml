@@ -117,6 +117,9 @@ jobs:
       - name: Pack ioxide.pg
         run: dotnet pack src/clients/ioxide.pg/ioxide.pg.csproj --configuration Release --no-build --output ./artifacts
 
+      - name: Pack ioxide.redis.stackexchange
+        run: dotnet pack src/clients/ioxide.redis.stackexchange/ioxide.redis.stackexchange.csproj --configuration Release --no-build --output ./artifacts
+
       - name: Pack ioxide.timer
         run: dotnet pack src/clients/ioxide.timer/ioxide.timer.csproj --configuration Release --no-build --output ./artifacts
 
