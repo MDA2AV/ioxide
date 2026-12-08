@@ -331,7 +331,7 @@ internal static class CoreTests
                     RecvBufferSize = 64, RecvSlots = 256,
                     Tcp = new TcpOptions
                     {
-                        WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 8,
+                        WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 8, RecvQueuePauseAt = 4, RecvQueueResumeAt = 2,
                     },
                 });
 
@@ -427,7 +427,7 @@ internal static class CoreTests
                 new ServerConfig
                 {
                     RecvBufferSize = 64, RecvSlots = 16,
-                    Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 8 },
+                    Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 8, RecvQueuePauseAt = 4, RecvQueueResumeAt = 2 },
                 });
 
             const int rounds = 200_000;

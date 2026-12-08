@@ -81,7 +81,7 @@ var config = new ServerConfig
         PoolMax          = 1024,                        // max pooled connection objects per reactor
         WriteOverflow    = WriteOverflowStrategy.Grow,  // grow the slab; Segmented chains the connection's own segments
         ZeroCopySend     = false,                       // plain SEND; SEND_ZC only wins for large responses
-        RecvQueueEntries = 64,                          // per-connection SPSC recv queue depth (power of two)
+        RecvQueueEntries = 128,                         // per-connection SPSC recv queue depth (power of two)
         ReadTimeoutMs    = 60_000,                      // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                      // close a connection whose flush takes this long to go out; 0 = off
     },

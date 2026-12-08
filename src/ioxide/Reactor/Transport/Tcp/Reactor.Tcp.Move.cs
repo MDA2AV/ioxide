@@ -58,7 +58,7 @@ public sealed unsafe partial class Reactor
 
     /// <summary>
     /// Begins moving a connection, whose recv is armed, to another reactor. False when it stays: it is no fleet's, pinned,
-    /// over or moving already, or the other reactor is stopping or has no room for it.
+    /// over, moving already or paused, or the other reactor is stopping or has no room for it.
     /// </summary>
     internal bool StartMove(TcpConnection conn, Reactor target)
     {
@@ -68,8 +68,9 @@ public sealed unsafe partial class Reactor
             return false;
         }
 
-        // Its recv is parked, for a buffer or past a full completion queue, so there is none to cancel.
-        if (_recvStarved.Count > 0 && _recvStarved.Contains(NameOf(conn)))
+        // Its recv is parked, for a buffer or past a full completion queue, so there is none to cancel; or the pause has it,
+        // cancelled or down.
+        if (conn.PauseState != TcpConnection.PauseNone || (_recvStarved.Count > 0 && _recvStarved.Contains(NameOf(conn))))
         {
             return false;
         }
@@ -141,9 +142,19 @@ public sealed unsafe partial class Reactor
         return false;   // its handler is at work, or a send is in flight
     }
 
+    // Past the batch, so armed now, unless on the shared ring its queue is past RecvQueueResumeAt: then it stays down for
+    // the pause, as a recv that ended does (ParkUnlessPaused), and its reader resumes it.
     private void StayHere(TcpConnection conn)
     {
         EndMove(conn);
+        if (!_incremental && !conn.RecvQueueDrained && !conn.IsClosed && !conn.InputEnded)
+        {
+            conn.PauseDownNow();
+            if (!conn.RecvQueueDrained || !conn.TakeResume())
+            {
+                return;
+            }
+        }
         SubmitRecvMultishot(conn, (ushort)conn.TagGen, _incremental ? conn.Bgid : BgId);
     }
 

@@ -423,7 +423,7 @@ internal static class KtlsControlRecordTests
     {
         RecvBufferSize = 4096,
         RecvSlots = 256,
-        Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 64, RecvQueueEntries = 8 },
+        Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 64, RecvQueueEntries = 8, RecvQueuePauseAt = 4, RecvQueueResumeAt = 2 },
     };
 
     private static readonly ServerConfig OwnRings = new()

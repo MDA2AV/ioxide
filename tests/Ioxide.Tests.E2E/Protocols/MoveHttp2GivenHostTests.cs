@@ -14,9 +14,10 @@ namespace Ioxide.Tests;
 /// The managed stack over a pipe of another kind than ioxide's, given the connection's host (#685), on connections that
 /// move (TcpOptions.Rebalance). Given <c>conn.RingHost</c>, it follows its connection as over ioxide's pipes, so the
 /// connection needs no pinning: each read is completed, and goes on, on the reactor the connection is on. These are
-/// MoveHttp2OverPipesTests' cases that fail for a stack that stays on the reactor it began on, as one given no host does
-/// (Pending there): uploads echoed under Moves.Shuffle with the default recv queue, and PINGs and uploads sent while a
-/// reactor is busy. Each overflowed the connection's recv queue with the host ignored.
+/// MoveHttp2OverPipesTests' cases that failed for a stack that stays on the reactor it began on, as one given no host does:
+/// uploads echoed under Moves.Shuffle with a recv queue of 64 (a diagnostic there, still), and PINGs and uploads sent while
+/// a reactor is busy, which pass there too since the recv pauses at RecvQueuePauseAt queued. Each overflowed the
+/// connection's recv queue with the host ignored.
 /// </summary>
 internal static class MoveHttp2GivenHostTests
 {
@@ -31,9 +32,9 @@ internal static class MoveHttp2GivenHostTests
         runner.Test("move h2 (http2, over a pipe around ours, given the connection's host): requests are dispatched on the reactor the connection is on, wherever it goes",
             FollowsGivenHost);
 
-        runner.Test("move h2 (http2, over a pipe around ours, given the connection's host): uploads echoed from the thread pool come back whole while the connection is moved all the time (the default recv queue)",
+        runner.Test("move h2 (http2, over a pipe around ours, given the connection's host): uploads echoed from the thread pool come back whole while the connection is moved all the time (a recv queue of 64)",
             () => EchoUnderShuffle(fromPool: false));
-        runner.Test("move h2 (http2, over a pipe around ours, given the connection's host, begun on the thread pool): uploads echoed from the thread pool come back whole while the connection is moved all the time (the default recv queue)",
+        runner.Test("move h2 (http2, over a pipe around ours, given the connection's host, begun on the thread pool): uploads echoed from the thread pool come back whole while the connection is moved all the time (a recv queue of 64)",
             () => EchoUnderShuffle(fromPool: true));
 
         runner.Test("move h2 (http2, over a pipe around ours, given the connection's host): PINGs sent one by one while the reactor the stack began on is busy, its connection on another, are all answered",
@@ -165,8 +166,8 @@ internal static class MoveHttp2GivenHostTests
         }
     }
 
-    // Uploads echoed back from the thread pool while Moves.Shuffle moves the connection every millisecond, with the
-    // default recv queue of 64: a stack on a reactor other than its connection's overflows it.
+    // Uploads echoed back from the thread pool while Moves.Shuffle moves the connection every millisecond, with a recv
+    // queue of 64: a stack on a reactor other than its connection's overflows it.
     private static void EchoUnderShuffle(bool fromPool)
     {
         ServerConfig config = MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 64, RecvQueueEntries = 64 });

@@ -360,10 +360,10 @@ public sealed partial class Http2Connection : IDisposable
 
             // After our GOAWAY, what the client sends, credit for what it reads above all, is read and dropped until the
             // output is completed (_writeDead, as EndTurn completes it). Left unread, over ioxide's pipes it would fill the
-            // connection's receive queue (RecvQueueEntries), whose overflow closes the connection with the answers' tail
-            // still to be sent. The completion ends the loop at the client's next frame, or its close: over ioxide's pipes
-            // the handler then returns, and the reactor drops what the client sends from there and closes the connection
-            // ReadTimeoutMs after the FIN, unless the client closes first (the release).
+            // connection's receive queue to its pause (RecvQueuePauseAt), which pauses its recv, and the credit for the
+            // answers' tail would never be read. The completion ends the loop at the client's next frame, or its close:
+            // over ioxide's pipes the handler then returns, and the reactor drops what the client sends from there and
+            // closes the connection ReadTimeoutMs after the FIN, unless the client closes first (the release).
             while (_readToClose && !ended && !_disposed && !_writeDead)
             {
                 ReadResult read = await _pipe.Input.ReadAsync();

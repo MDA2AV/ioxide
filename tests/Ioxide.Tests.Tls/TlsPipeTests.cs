@@ -319,7 +319,7 @@ internal static class TlsPipeTests
             {
                 RecvBufferSize = 64,
                 RecvSlots = 256,
-                Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 8, RecvQueueEntries = 16 },
+                Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 8, RecvQueueEntries = 16, RecvQueuePauseAt = 8, RecvQueueResumeAt = 4 },
             }, r => TlsService.Start(r, options)).Port;
 
             using var client = new TcpClient();

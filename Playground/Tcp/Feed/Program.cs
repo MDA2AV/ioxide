@@ -50,7 +50,7 @@ var config = new ServerConfig
         PoolMax          = 1024,                           // pooled connection objects kept per reactor
         WriteOverflow    = WriteOverflowStrategy.Grow,     // Grow = realloc one slab; Segmented = chain + vectored SENDMSG
         ZeroCopySend     = false,                          // SEND_ZC: kernel copies less, wins on large writes
-        RecvQueueEntries = 64,                             // per-connection recv completion queue depth
+        RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 0,                              // off: a subscriber sends nothing after its request
         SendTimeoutMs    = 5_000,                          // close a client whose flush takes this long; the feed flushes one client at a time
     },

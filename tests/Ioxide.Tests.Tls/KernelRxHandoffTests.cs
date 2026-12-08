@@ -74,7 +74,7 @@ internal static class KernelRxHandoffTests
             {
                 RecvBufferSize = RecvBufferSize,
                 RecvSlots = 256,
-                Tcp = new TcpOptions { RecvQueueEntries = 4 },
+                Tcp = new TcpOptions { RecvQueueEntries = 4, RecvQueuePauseAt = 2, RecvQueueResumeAt = 1 },
             });
             Assert.True(outcome.Intact, "the request did not arrive as sent: " + outcome);
             Assert.True(outcome.KernelRx, "the handshake did not hand the read side to the kernel: " + outcome);

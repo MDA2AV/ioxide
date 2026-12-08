@@ -193,8 +193,8 @@ internal static class TlsMoveKtlsTests
     }
 
     // One message at a time, each read back before the next is sent: a handler that crosses to the thread pool for every
-    // read and flush is slower than a client can send, and one that falls more than TcpOptions.RecvQueueEntries receives
-    // behind has its connection closed, moves or none.
+    // read and flush is slower than a client can send, and one that falls TcpOptions.RecvQueuePauseAt receives behind has
+    // its recv paused, and isn't moved while it is.
     private static void EchoInTurn(int port, int id, int total)
     {
         using SslStream client = Authenticate(Moves.Connect(port, 30_000));

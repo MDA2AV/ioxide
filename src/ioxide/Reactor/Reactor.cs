@@ -91,6 +91,12 @@ public sealed unsafe partial class Reactor
     // one slot never share a generation (#416).
     private int _tcpGeneration;
 
+    // Shared ring: where a connection's recv pauses (TcpOptions.RecvQueuePauseAt), and where it is armed again, which its
+    // reader looks at too (RecvQueueResumeAt).
+    private readonly int _recvQueuePauseAt;
+    private readonly int _recvQueueResumeAt;
+    internal int RecvQueueResumeAt => _recvQueueResumeAt;
+
     // Incremental-mode sizing (see Reactor.Incremental.cs).
     private readonly int  _maxConnections;       // one bgid per active connection
     private readonly int  _connBufRingEntries;
@@ -124,7 +130,6 @@ public sealed unsafe partial class Reactor
 
         // Here rather than at first use, which for most of these is the first accept, inside CQE
         // dispatch, where a bad value ends or hangs the reactor (#102).
-        ThrowUnlessPow2(_tcp.RecvQueueEntries, "config.Tcp.RecvQueueEntries");
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_tcp.WriteSlabSize, "config.Tcp.WriteSlabSize");
         if (config.Incremental is { } incremental)
         {
@@ -139,6 +144,13 @@ public sealed unsafe partial class Reactor
             ThrowUnlessPow2(config.RecvSlots, "config.RecvSlots");
             ArgumentOutOfRangeException.ThrowIfGreaterThan(config.RecvSlots, MaxBufRingEntries, "config.RecvSlots");
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.RecvBufferSize, "config.RecvBufferSize");
+
+            // The shared ring's receive queue; a ring per connection sizes its own. The recv pauses at RecvQueuePauseAt
+            // queued and is armed again at RecvQueueResumeAt: 0 < resume < pause < entries.
+            ThrowUnlessPow2(_tcp.RecvQueueEntries, "config.Tcp.RecvQueueEntries");
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_tcp.RecvQueueResumeAt, "config.Tcp.RecvQueueResumeAt");
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_tcp.RecvQueuePauseAt, _tcp.RecvQueueResumeAt, "config.Tcp.RecvQueuePauseAt");
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(_tcp.RecvQueuePauseAt, _tcp.RecvQueueEntries, "config.Tcp.RecvQueuePauseAt");
         }
 
         // The UDP ring rounds this up to a power of two, which past 32768 is more than the kernel takes.
@@ -165,6 +177,8 @@ public sealed unsafe partial class Reactor
         _sendOpFlags = _tcp.SendWaitAll ? MSG_WAITALL : 0;
         _readTimeoutMs = _tcp.ReadTimeoutMs;
         _sendTimeoutMs = _tcp.SendTimeoutMs;
+        _recvQueuePauseAt = _tcp.RecvQueuePauseAt;
+        _recvQueueResumeAt = _tcp.RecvQueueResumeAt;
     }
 
     private static void ThrowUnlessPow2(int value, string paramName)

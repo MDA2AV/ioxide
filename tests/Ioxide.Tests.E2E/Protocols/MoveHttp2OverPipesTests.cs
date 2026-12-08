@@ -44,7 +44,7 @@ internal static class MoveHttp2OverPipesTests
         foreach (Shape shape in Enum.GetValues<Shape>())
         {
             // A recv queue no peer can fill here (RecvQueueEntries 4096): what else crosses between the stack's reactor and
-            // the connection's. With the default 64, the managed stack's echo fails: see the reproduction below.
+            // the connection's. With a queue of 64, the managed stack's echo fails: see the reproduction below.
             runner.Test($"move h2 ({stack}, over a pipe around ours): {Describe(shape)} while the connection is moved all the time (a deep recv queue)", () =>
                 FlowControlUnderShuffle(shape, moves: true, queue: 4096));
         }
@@ -76,10 +76,11 @@ internal static class MoveHttp2OverPipesTests
             PingsWhileStackBusy(follows: true, pinned: false));
         runner.Test($"move h2 ({stack}, over a pipe around ours, connection pinned): control: PINGs sent one by one while the reactor the stack is on is busy are all answered", () =>
             PingsWhileStackBusy(follows: false, pinned: true));
-        runner.Pending($"move h2 ({stack}, over a pipe around ours): PINGs sent one by one while the reactor the stack began on is busy, its connection on another, are all answered", () =>
-            PingsWhileStackBusy(follows: false, pinned: false),
-            because: "an unpinned stack over a pipe of another kind: past 64 deliveries the connection's recv queue overflows while the stack's reactor is busy, whatever the protocol's windows; such a connection is pinned (TcpOptions.Rebalance)",
-            failsWith: "the connection's recv queue overflowed: True");
+
+        // Unpinned, the connection's reactor receives while the stack's is busy, whatever the protocol's windows: once
+        // RecvQueuePauseAt deliveries are queued its recv pauses, and the client waits under TCP's flow control.
+        runner.Test($"move h2 ({stack}, over a pipe around ours): PINGs sent one by one while the reactor the stack began on is busy, its connection on another, are all answered", () =>
+            PingsWhileStackBusy(follows: false, pinned: false));
 
         // While the reactor the stack runs on is busy, uploads go on arriving. The controls: the stack follows the connection
         // (ioxide's pipe), or the connection is pinned to the stack's reactor; either way the busy reactor's thread is the one
@@ -88,20 +89,21 @@ internal static class MoveHttp2OverPipesTests
             UploadsWhileStackBusy(foreign: false, pinned: false));
         runner.Test($"move h2 ({stack}, over a pipe around ours, connection pinned): control: uploads sent while the reactor the stack is on is busy all arrive", () =>
             UploadsWhileStackBusy(foreign: true, pinned: true));
-        runner.Pending($"move h2 ({stack}, over a pipe around ours): uploads sent while the reactor the stack began on is busy, its connection on another, all arrive", () =>
-            UploadsWhileStackBusy(foreign: true, pinned: false),
-            because: "an unpinned stack over a pipe of another kind reads through a hop to its reactor; the connection's reactor goes on receiving into its 64-entry recv queue, which overflows and resets the connection; such a connection is pinned (TcpOptions.Rebalance)",
-            failsWith: "the connection's recv queue overflowed: True");
+
+        // Unpinned, the stack reads through a hop to its reactor, and the connection's goes on receiving until the pause.
+        runner.Test($"move h2 ({stack}, over a pipe around ours): uploads sent while the reactor the stack began on is busy, its connection on another, all arrive", () =>
+            UploadsWhileStackBusy(foreign: true, pinned: false));
     }
 
     /// <summary>
-    /// What the pending ones show, found by chance rather than by construction, so not in the suite: the echo under Moves.Shuffle
-    /// with the default recv queue (64). A runner of one's own registers these to look at it.
+    /// Found by chance rather than by construction, so not in the suite: the echo under Moves.Shuffle with a recv queue of 64,
+    /// whose 32 entries past the pause are fewer than one batch of a fast upload's completions: the batch that pauses the recv
+    /// overflows it. With the default queue (128) it passes. A runner of one's own registers these to look at it.
     /// </summary>
     public static void RegisterDiagnostics(Runner runner)
     {
         const string stack = "http2";
-        runner.Test($"move h2 diagnostic ({stack}, over a pipe around ours): {Describe(Shape.Echo)} while the connection is moved all the time (the default recv queue)", () =>
+        runner.Test($"move h2 diagnostic ({stack}, over a pipe around ours): {Describe(Shape.Echo)} while the connection is moved all the time (a recv queue of 64)", () =>
             FlowControlUnderShuffle(Shape.Echo, moves: true, queue: 64));
     }
 
@@ -267,9 +269,13 @@ internal static class MoveHttp2OverPipesTests
 
     // ---- the tests -----------------------------------------------------------------------------------------------------
 
+    // The recv pauses at half the queue and resumes at a quarter: a deep queue never pauses.
     private static void FlowControlUnderShuffle(Shape shape, bool moves, int queue)
     {
-        ServerConfig config = MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 64, RecvQueueEntries = queue });
+        ServerConfig config = MoveFleet.Shared(new TcpOptions
+        {
+            WriteSlabSize = 4096, PoolMax = 64, RecvQueueEntries = queue, RecvQueuePauseAt = queue / 2, RecvQueueResumeAt = queue / 4,
+        });
         using var fleet = ForeignFleet(3, pipe => Serve(pipe, shape), moves: moves, config: config);
         RequestsUnderShuffle(fleet, shape, moves, tls: false);
     }
@@ -633,7 +639,7 @@ internal static class MoveHttp2OverPipesTests
     // PINGs written one at a time, a millisecond apart, so each is a delivery of its own, while the stack's reactor is busy.
     private static void PingsWhileStackBusy(bool follows, bool pinned)
     {
-        const int pings = 300;   // three times the queue's 64 deliveries even if the kernel merges two writes in three
+        const int pings = 300;   // more than the queue's 128 deliveries even if the kernel merges two writes in three
         Reactor? beganOn = null;
         bool overflowed = false;
         MoveFleet fleet = follows
@@ -687,6 +693,7 @@ internal static class MoveHttp2OverPipesTests
                     client.Send(Ping(i));
                     Thread.Sleep(1);
                 }
+                AwaitPausedUnlessHeld(conn, busy);
             }
 
             var answered = new HashSet<long>();
@@ -705,6 +712,17 @@ internal static class MoveHttp2OverPipesTests
             overflowed |= conn.RecvOverflowed;
             Console.WriteLine($"   {answered.Count} of {pings} PINGs answered; the connection is on reactor {conn.Reactor.ShardIndex}, the stack's busy one is {busy.ShardIndex}; recv queue overflowed: {overflowed}");
             Assert.True(answered.Count == pings, $"{pings - answered.Count} of {pings} PINGs went unanswered; the connection's recv queue overflowed: {overflowed}");
+        }
+    }
+
+    // A connection whose reactor isn't the busy one receives until RecvQueuePauseAt deliveries are queued, and then pauses its
+    // recv; on the busy one nothing is received.
+    private static void AwaitPausedUnlessHeld(TcpConnection conn, Reactor busy)
+    {
+        if (!ReferenceEquals(conn.Reactor, busy))
+        {
+            Assert.True(SpinWait.SpinUntil(() => RecvPauseTests.Pause(conn) == RecvPauseTests.PauseDown, 10_000),
+                $"the connection's recv never paused while the stack's reactor was busy: {RecvPauseTests.Queued(conn)} queued");
         }
     }
 
@@ -767,6 +785,7 @@ internal static class MoveHttp2OverPipesTests
                     return await response.Content.ReadAsStringAsync();
                 })).ToArray();
                 Thread.Sleep(500);
+                AwaitPausedUnlessHeld(conn, busy);
             }
 
             bool finished = Task.WaitAll(uploads.Select(u => u.ContinueWith(_ => { })).ToArray(), 20_000);

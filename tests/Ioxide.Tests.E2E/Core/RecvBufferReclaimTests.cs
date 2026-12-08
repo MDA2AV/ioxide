@@ -31,7 +31,7 @@ internal static class RecvBufferReclaimTests
     {
         RecvBufferSize = 1024,
         RecvSlots = RecvSlots,
-        Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 64, RecvQueueEntries = 16 },
+        Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 64, RecvQueueEntries = 16, RecvQueuePauseAt = 8, RecvQueueResumeAt = 4 },
     };
 
     /// <summary>

@@ -127,8 +127,13 @@
     later can count for the slot's tenant then, whose 16 bits are the same.</p>
     <p>Teardown also submits an <code>ASYNC_CANCEL</code> for the connection's multishot recv
     (matched by exact user_data), so a dead connection can't keep consuming buffers or race the
-    slot's next tenant. If a connection's recv queue overflows - the handler isn't draining - the
-    reactor cancels and tears it down rather than leaving it zombied.</p>
+    slot's next tenant. On the shared ring, a connection whose handler isn't draining its recv queue
+    has its recv cancelled once <code>Tcp.RecvQueuePauseAt</code> slices are queued: what the peer
+    sends waits in the kernel, and TCP slows the peer down, until the handler has read the queue down
+    to <code>Tcp.RecvQueueResumeAt</code> and the recv is armed again. If the queue overflows all the
+    same, the reactor cancels and tears it down rather than leaving it zombied. A ring per connection
+    bounds its queue instead: a slice per buffer at most, in a queue of the ring's size, so its recv
+    waits for a buffer once the handler holds them all.</p>
     <p>Client ops (<code>kind = client</code>) skip the connection table entirely: the low 32 bits
     index a slot table holding the <a href="clients.html">submission's completion object</a>.</p>
 
@@ -212,7 +217,8 @@
     (<code>new Http2Connection(pipe, conn.RingHost)</code>), and otherwise
     a stack stays on the reactor it began on, so that connection is pinned: after a move every read
     would be completed on the connection's reactor and go on on the stack's, and a peer sending faster than
-    that reactor reads fills the connection's recv queue, which resets it. After a client's GOAWAY such a
+    that reactor reads fills the connection's recv queue to <code>Tcp.RecvQueuePauseAt</code>, which
+    pauses its recv until the stack catches up. After a client's GOAWAY such a
     stack completes the pipe's output once its own GOAWAY is out, unless the client has gone first; over
     ioxide's pipes that is a FIN after what was sent, over TLS behind a close_notify, and a wrapper passes
     Complete through to ioxide's writer for it.</p>
@@ -236,7 +242,7 @@
       <tr><td><code>RecvSlots</code></td><td>4096</td><td>shared mode: buffers per reactor (power of two)</td></tr>
       <tr><td><code>Incremental</code></td><td>null</td><td>per-connection buffer rings (kernel 6.12+); null = shared ring</td></tr>
       <tr><td><code>Incremental.MaxConnections</code></td><td>4096</td><td>incremental: one buffer-group id per live connection</td></tr>
-      <tr><td><code>Incremental.RecvSlots</code></td><td>16</td><td>incremental: buffers per connection ring</td></tr>
+      <tr><td><code>Incremental.RecvSlots</code></td><td>16</td><td>incremental: buffers per connection ring, and entries of its connection's slice queue, which holds a slice per buffer at most</td></tr>
       <tr><td><code>Incremental.RecvBufferSize</code></td><td>4 KB</td><td>incremental: bytes per buffer (kernel appends into it)</td></tr>
       <tr><td><code>Tcp.Port</code></td><td>8080</td><td>SO_REUSEPORT listener port (every reactor binds it)</td></tr>
       <tr><td><code>Tcp.Address</code></td><td>null</td><td>the address every TCP port binds; null = every interface</td></tr>
@@ -244,7 +250,9 @@
       <tr><td><code>Tcp.ListenBacklog</code></td><td>1024</td><td>accept-queue depth per listener</td></tr>
       <tr><td><code>Tcp.WriteSlabSize</code></td><td>16 KB</td><td>per-connection write buffer</td></tr>
       <tr><td><code>Tcp.PoolMax</code></td><td>1024</td><td>pooled connection objects per reactor (bounds native memory)</td></tr>
-      <tr><td><code>Tcp.RecvQueueEntries</code></td><td>64</td><td>per-connection slice queue depth; each queued slice holds a recv buffer; overflow closes the connection and readers see an error</td></tr>
+      <tr><td><code>Tcp.RecvQueueEntries</code></td><td>128</td><td>shared mode: per-connection slice queue depth; each queued slice holds a recv buffer; overflow closes the connection and readers see an error</td></tr>
+      <tr><td><code>Tcp.RecvQueuePauseAt</code></td><td>32</td><td>shared mode: slices queued at which a connection's recv pauses, and what its peer sends waits in the kernel; a recv can bring about 99 more in a batch, so leave about 100 entries past it</td></tr>
+      <tr><td><code>Tcp.RecvQueueResumeAt</code></td><td>16</td><td>shared mode: slices queued at or under which the paused recv is armed again, as the handler reads; past it, a recv that ended stays down too</td></tr>
       <tr><td><code>Tcp.Rebalance</code></td><td>false</td><td>a busy reactor gives <a href="#rebalance">connections to one that is not</a></td></tr>
       <tr><td><code>Tcp.RebalanceIntervalMs</code></td><td>60000</td><td>how often the reactors look at their loads together, with <code>Tcp.Rebalance</code>; at least three ticks</td></tr>
       <tr><td><code>Udp.Ports</code></td><td>[]</td><td>raw UDP sockets; datagrams reach <code>Reactor.OnDatagram</code></td></tr>
@@ -267,7 +275,7 @@
       <tr><td><code>IOX-CORE-004</code></td><td>a callback run as the reactor stops threw</td></tr>
       <tr><td><code>IOX-CORE-005</code></td><td>a ring pool: disposing what a renter on a stopped reactor gave back threw</td></tr>
       <tr><th colspan="2">TCP</th></tr>
-      <tr><td><code>IOX-TCP-001</code></td><td>the receive queue overflowed: the handler fell behind and <code>Tcp.RecvQueueEntries</code> slices were queued. The next is dropped and the connection closed; a pipe reader's read fails, and a raw read ends closed with <code>RecvOverflowed</code> set</td></tr>
+      <tr><td><code>IOX-TCP-001</code></td><td>the receive queue overflowed: the handler fell behind, its recv paused at <code>Tcp.RecvQueuePauseAt</code>, and what the recv still brought in that batch filled the rest of <code>Tcp.RecvQueueEntries</code>. The next slice is dropped and the connection closed; a pipe reader's read fails, and a raw read ends closed with <code>RecvOverflowed</code> set</td></tr>
       <tr><td><code>IOX-TCP-002</code></td><td>a connection handler threw; the connection ends as if it had returned</td></tr>
       <tr><td><code>IOX-TCP-003</code></td><td>releasing a connection after its handler ended threw</td></tr>
       <tr><td><code>IOX-TCP-004</code></td><td>accept failed for want of descriptors or memory (EMFILE, ENFILE, ENOBUFS, ENOMEM): the listener pauses and is tried again every tick</td></tr>
