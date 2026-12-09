@@ -9,9 +9,9 @@ using ioxide.ngtcp2;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// TcpOptions.Address, UdpOptions.Address and QuicOptions.Address: where a reactor's sockets bind. Checked against /proc
-/// and against traffic, not against what the reactor says, since a socket on the wildcard answers a test on loopback
-/// just as well.
+/// TcpOptions.Address, UdpOptions.Address and QuicOptions.Address: where a reactor's sockets bind, and which families
+/// they take under ServerConfig.DualStack. Checked against /proc and against traffic, not against what the reactor
+/// says, since a socket on the wildcard answers a test on loopback just as well.
 /// </summary>
 internal static class ListenerAddressTests
 {
@@ -19,6 +19,7 @@ internal static class ListenerAddressTests
     private const string V4Any = "tcp 00000000";
     private const string V6Loopback = "tcp6 00000000000000000000000001000000";
     private const string V6Any = "tcp6 00000000000000000000000000000000";
+    private const string V6MappedLoopback = "tcp6 0000000000000000FFFF00000100007F";
     private const string UdpV4Loopback = "udp 0100007F";
     private const string UdpV4Any = "udp 00000000";
     private const string UdpV6Loopback = "udp6 00000000000000000000000001000000";
@@ -79,12 +80,32 @@ internal static class ListenerAddressTests
             });
         });
 
-        runner.Test("tcp: a listener given :: takes both families", () =>
+        runner.Test("tcp: a listener given :: without DualStack takes IPv6 only", () =>
         {
             Listening(new TcpOptions { Address = IPAddress.IPv6Any }, dualStack: false, port =>
             {
                 Assert.Equal(V6Any, string.Join(", ", Rows(port)));
                 Assert.Equal(200, Get(IPAddress.IPv6Loopback, port));
+                Assert.True(!Accepts(IPAddress.Loopback, port), "IPv4 loopback was accepted");
+            });
+        }, skip: NoIpv6);
+
+        runner.Test("tcp: a listener given :: under DualStack takes both families", () =>
+        {
+            Listening(new TcpOptions { Address = IPAddress.IPv6Any }, dualStack: true, port =>
+            {
+                Assert.Equal(V6Any, string.Join(", ", Rows(port)));
+                Assert.Equal(200, Get(IPAddress.IPv6Loopback, port));
+                Assert.Equal(200, Get(IPAddress.Loopback, port));
+            });
+        }, skip: NoIpv6);
+
+        // A mapped address carries IPv4 alone, so it binds whatever DualStack says.
+        runner.Test("tcp: an IPv4-mapped address without DualStack serves IPv4 on that address", () =>
+        {
+            Listening(new TcpOptions { Address = IPAddress.Loopback.MapToIPv6() }, dualStack: false, port =>
+            {
+                Assert.Equal(V6MappedLoopback, string.Join(", ", Rows(port)));
                 Assert.Equal(200, Get(IPAddress.Loopback, port));
             });
         }, skip: NoIpv6);
@@ -182,10 +203,21 @@ internal static class ListenerAddressTests
             });
         }, skip: NoIpv6);
 
-        runner.Test("udp: a socket given :: takes both families", () =>
+        runner.Test("udp: a socket given :: without DualStack takes IPv6 only", () =>
         {
             int port = TestServer.NextPort();
             Datagrams(new UdpOptions { Ports = [(ushort)port], Address = IPAddress.IPv6Any }, quic: null, dualStack: false, () =>
+            {
+                Assert.Equal(UdpV6Any, string.Join(", ", Rows(port, "udp")));
+                Assert.Equal("ping", Echo(IPAddress.IPv6Loopback, port));
+                Assert.True(Echo(IPAddress.Loopback, port, 500) is null, "IPv4 loopback was answered");
+            });
+        }, skip: NoIpv6);
+
+        runner.Test("udp: a socket given :: under DualStack takes both families", () =>
+        {
+            int port = TestServer.NextPort();
+            Datagrams(new UdpOptions { Ports = [(ushort)port], Address = IPAddress.IPv6Any }, quic: null, dualStack: true, () =>
             {
                 Assert.Equal(UdpV6Any, string.Join(", ", Rows(port, "udp")));
                 Assert.Equal("ping", Echo(IPAddress.IPv6Loopback, port));
@@ -212,6 +244,17 @@ internal static class ListenerAddressTests
                 Assert.Equal("ping", Echo(IPAddress.Loopback, port));
             });
         });
+
+        runner.Test("udp: control: no address under DualStack is every interface of both families", () =>
+        {
+            int port = TestServer.NextPort();
+            Datagrams(new UdpOptions { Ports = [(ushort)port] }, quic: null, dualStack: true, () =>
+            {
+                Assert.Equal(UdpV6Any, string.Join(", ", Rows(port, "udp")));
+                Assert.Equal("ping", Echo(IPAddress.IPv6Loopback, port));
+                Assert.Equal("ping", Echo(IPAddress.Loopback, port));
+            });
+        }, skip: NoIpv6);
 
         runner.Test("udp: every port binds the same address", () =>
         {
@@ -279,10 +322,42 @@ internal static class ListenerAddressTests
             });
         }, skip: NoIpv6);
 
-        runner.Test("quic: a socket given :: serves both families", () =>
+        runner.Test("quic: a socket given :: without DualStack serves IPv6 only", () =>
         {
             int port = TestServer.NextPort();
             Datagrams(new UdpOptions(), Quic(port, IPAddress.IPv6Any), dualStack: false, () =>
+            {
+                Assert.Equal(UdpV6Any, string.Join(", ", Rows(port, "udp")));
+                Assert.Equal(200, H3Get(IPAddress.IPv6Loopback, port));
+                Assert.True(!H3Handshakes(IPAddress.Loopback, port), "IPv4 loopback was answered");
+            });
+        }, skip: NoIpv6);
+
+        runner.Test("quic: a socket given :: under DualStack serves both families", () =>
+        {
+            int port = TestServer.NextPort();
+            Datagrams(new UdpOptions(), Quic(port, IPAddress.IPv6Any), dualStack: true, () =>
+            {
+                Assert.Equal(UdpV6Any, string.Join(", ", Rows(port, "udp")));
+                Assert.Equal(200, H3Get(IPAddress.IPv6Loopback, port));
+                Assert.Equal(200, H3Get(IPAddress.Loopback, port));
+            });
+        }, skip: NoIpv6);
+
+        runner.Test("quic: control: no address is every IPv4 interface", () =>
+        {
+            int port = TestServer.NextPort();
+            Datagrams(new UdpOptions(), Quic(port, address: null), dualStack: false, () =>
+            {
+                Assert.Equal(UdpV4Any, string.Join(", ", Rows(port, "udp")));
+                Assert.Equal(200, H3Get(IPAddress.Loopback, port));
+            });
+        });
+
+        runner.Test("quic: control: no address under DualStack serves both families", () =>
+        {
+            int port = TestServer.NextPort();
+            Datagrams(new UdpOptions(), Quic(port, address: null), dualStack: true, () =>
             {
                 Assert.Equal(UdpV6Any, string.Join(", ", Rows(port, "udp")));
                 Assert.Equal(200, H3Get(IPAddress.IPv6Loopback, port));
@@ -366,7 +441,7 @@ internal static class ListenerAddressTests
         }
     }
 
-    private static QuicOptions Quic(int port, IPAddress address)
+    private static QuicOptions Quic(int port, IPAddress? address)
     {
         (string certPath, string keyPath) = TestCert.Ensure();
         QuicEngine engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8, alpn: ["h3"]));

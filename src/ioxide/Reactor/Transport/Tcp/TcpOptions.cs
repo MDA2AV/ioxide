@@ -40,8 +40,8 @@ public sealed record TcpOptions
 
     /// <summary>
     /// The address the listeners bind, for <see cref="Port"/> and <see cref="ExtraPorts"/> alike. Null, the default, is
-    /// every interface: 0.0.0.0, or :: under <see cref="ServerConfig.DualStack"/>. An address decides the family itself
-    /// and DualStack doesn't apply; :: also takes IPv4-mapped peers.
+    /// every interface: 0.0.0.0, or :: under <see cref="ServerConfig.DualStack"/>. An address decides the family
+    /// itself; an IPv6 one takes IPv4-mapped peers too only under DualStack, so without it :: is IPv6 only.
     /// </summary>
     public IPAddress? Address { get; init; }
 

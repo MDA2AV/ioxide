@@ -16,8 +16,8 @@ public sealed record UdpOptions
     /// <summary>
     /// The address the sockets for <see cref="Ports"/> bind, as <see cref="TcpOptions.Address"/> is for TCP. Null, the
     /// default, is every interface: 0.0.0.0, or :: under <see cref="ServerConfig.DualStack"/>. An address decides the
-    /// family itself and DualStack doesn't apply; :: also takes IPv4-mapped peers. A port that is also the QUIC port
-    /// is QUIC's socket, and binds <see cref="QuicOptions.Address"/>.
+    /// family itself; an IPv6 one takes IPv4-mapped peers too only under DualStack, so without it :: is IPv6 only. A
+    /// port that is also the QUIC port is QUIC's socket, and binds <see cref="QuicOptions.Address"/>.
     /// </summary>
     public IPAddress? Address { get; init; }
 
