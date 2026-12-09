@@ -51,6 +51,25 @@ internal static class SessionEndTests
                 AssertDisposed(life.Session, "the connection");
             }, skip);
 
+            runner.Test($"lifetime ({mode}): a session used after its connection's end throws ObjectDisposedException, and what its handshake captured stays readable", () =>
+            {
+                var lives = new BlockingCollection<Life>();
+                (int port, Reactor reactor, _) = Start(tx, rx, lives, Raw);
+                using (RawTlsStream client = Connect(port))
+                {
+                    Assert.Equal("ok\n", Exchange(client, "hi\n"));
+                }
+                Life life = Take(lives, tx, rx);
+                AwaitEnd(reactor);
+                AssertDisposed(life.Session, "the connection");
+
+                Assert.Throws<ObjectDisposedException>(() => _ = life.Session.NegotiatedProtocolVersion);
+                Assert.Throws<ObjectDisposedException>(() => _ = life.Session.NegotiatedCipherSuiteId);
+                Assert.Throws<ObjectDisposedException>(() => DecryptOne(life.Session));
+                Assert.Throws<ObjectDisposedException>(() => life.Session.Write(life.Conn, "late"u8));
+                Assert.Equal(tx, life.Session.KernelTx);
+            }, skip);
+
             // An exception escapes the handler before the code that disposes its pipe runs.
             runner.Test($"lifetime ({mode}): a TLS pipe its handler drops, faulting, without disposing it leaves its session to the connection's end, which disposes it", () =>
             {
@@ -326,6 +345,12 @@ internal static class SessionEndTests
             $"the reactor still holds {Moves.LiveOn(reactor)} connections: one never ended");
 
     private static bool Disposed(TlsSession session) => Volatile.Read(ref DisposedOf(session));
+
+    private static unsafe void DecryptOne(TlsSession session)
+    {
+        byte* record = stackalloc byte[16];
+        session.Decrypt(record, 16);
+    }
 
     private static void AssertDisposed(TlsSession session, string whose)
     {

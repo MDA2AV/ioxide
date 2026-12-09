@@ -196,7 +196,14 @@ public sealed unsafe class TlsSession : IDisposable
     /// The protocol version this handshake settled on, as BoringSSL's wire value (0x0303 = TLS 1.2,
     /// 0x0304 = TLS 1.3), or 0 before the handshake completes.
     /// </summary>
-    public int NegotiatedProtocolVersion => BoringSsl.SSL_version(_ssl);
+    public int NegotiatedProtocolVersion
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return BoringSsl.SSL_version(_ssl);
+        }
+    }
 
     /// <summary>
     /// The negotiated ciphersuite's IANA id, or 0 if there is none yet. The numbering is the same
@@ -206,6 +213,7 @@ public sealed unsafe class TlsSession : IDisposable
     {
         get
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             nint cipher = BoringSsl.SSL_get_current_cipher(_ssl);
             return cipher == 0 ? (ushort)0 : (ushort)BoringSsl.SSL_CIPHER_get_protocol_id(cipher);
         }
@@ -329,6 +337,8 @@ public sealed unsafe class TlsSession : IDisposable
     /// </summary>
     public ReadOnlySpan<byte> Decrypt(byte* ciphertext, int length)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
         // With kTLS RX the kernel already decrypted this; recv handed us plaintext. Feeding it to
         // BoringSSL would be feeding plaintext to a record parser.
         if (KernelRx)
@@ -453,6 +463,8 @@ public sealed unsafe class TlsSession : IDisposable
     /// </remarks>
     public void Write(TcpConnection connection, ReadOnlySpan<byte> plaintext)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
         // Empty is a no-op either way. It must not reach SSL_write: zero-length is an error there,
         // not a no-op, and a fixed over an empty span hands it a null pointer to boot.
         if (plaintext.IsEmpty)
@@ -598,7 +610,9 @@ public sealed unsafe class TlsSession : IDisposable
     /// <summary>
     /// Frees BoringSSL's state for the session and zeroes its secrets. It sends nothing: <see cref="ShutdownWrite"/> sends the
     /// close_notify. A session its application doesn't dispose is disposed once its connection has ended, on the connection's
-    /// reactor: like the connection, it is not to be used after its handler's task has ended.
+    /// reactor: like the connection, it is not to be used after its handler's task has ended. After it, <see cref="Decrypt"/>,
+    /// <see cref="Write"/>, <see cref="NegotiatedProtocolVersion"/> and <see cref="NegotiatedCipherSuiteId"/> throw
+    /// <see cref="ObjectDisposedException"/>; what the handshake captured stays readable.
     /// </summary>
     public void Dispose()
     {
