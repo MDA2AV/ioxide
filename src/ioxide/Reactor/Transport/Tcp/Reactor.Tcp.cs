@@ -870,8 +870,9 @@ public sealed unsafe partial class Reactor
         int rc;
         if (IsIpv6(address, dualStack))
         {
-            // Under DualStack, :: with IPV6_V6ONLY=0 also takes IPv4-mapped peers, so one socket serves both families.
-            int v6only = dualStack ? 0 : 1;
+            // Under DualStack, :: with IPV6_V6ONLY=0 also takes IPv4-mapped peers, so one socket serves both families. A
+            // mapped address carries IPv4 alone, and an IPv6-only socket can't bind one.
+            int v6only = dualStack || address is { IsIPv4MappedToIPv6: true } ? 0 : 1;
             setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(int));
 
             sockaddr_in6 addr6 = default;

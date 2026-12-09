@@ -29,8 +29,8 @@ public sealed record ServerConfig
     /// Whether an IPv6 socket takes IPv4 clients too, as IPv4-mapped peers (IPV6_V6ONLY=0), so one socket serves both
     /// families. With no address, true binds :: and false (default) binds 0.0.0.0, IPv4 only. A socket given an IPv6
     /// address (<see cref="TcpOptions.Address"/>, <see cref="UdpOptions.Address"/>, <see cref="QuicOptions.Address"/>)
-    /// is IPv6 only when false, so :: refuses IPv4 and an IPv4-mapped address (::ffff:a.b.c.d) fails to bind; one given
-    /// an IPv4 address is IPv4 only either way. Applies to TCP listeners, UDP sockets and the QUIC socket alike.
+    /// is IPv6 only when false, so :: refuses IPv4. One given an IPv4 or an IPv4-mapped address (::ffff:a.b.c.d) is IPv4
+    /// only either way. Applies to TCP listeners, UDP sockets and the QUIC socket alike.
     /// </summary>
     public bool DualStack { get; init; } = false;
 

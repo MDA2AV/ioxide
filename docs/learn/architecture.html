@@ -237,7 +237,7 @@
       <tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
       <tr><td><code>ReactorCount</code></td><td>12</td><td>reactors = threads; run one per core</td></tr>
       <tr><td><code>RingEntries</code></td><td>8192</td><td>io_uring SQ/CQ depth</td></tr>
-      <tr><td><code>DualStack</code></td><td>false</td><td>IPv6 sockets take IPv4 too, as IPv4-mapped peers: with no address, TCP, UDP and QUIC bind <code>::</code> instead of 0.0.0.0. A socket given an IPv6 address (<code>Tcp.Address</code>, <code>Udp.Address</code>, <code>Quic.Address</code>) is IPv6 only without it, so <code>::</code> refuses IPv4; an IPv4 address is IPv4 only either way</td></tr>
+      <tr><td><code>DualStack</code></td><td>false</td><td>IPv6 sockets take IPv4 too, as IPv4-mapped peers: with no address, TCP, UDP and QUIC bind <code>::</code> instead of 0.0.0.0. A socket given an IPv6 address (<code>Tcp.Address</code>, <code>Udp.Address</code>, <code>Quic.Address</code>) is IPv6 only without it, so <code>::</code> refuses IPv4; an IPv4 or IPv4-mapped address is IPv4 only either way</td></tr>
       <tr><td><code>RecvBufferSize</code></td><td>32 KB</td><td>shared mode: bytes per recv buffer</td></tr>
       <tr><td><code>RecvSlots</code></td><td>4096</td><td>shared mode: buffers per reactor (power of two)</td></tr>
       <tr><td><code>Incremental</code></td><td>null</td><td>per-connection buffer rings (kernel 6.12+); null = shared ring</td></tr>

@@ -19,6 +19,7 @@ internal static class ListenerAddressTests
     private const string V4Any = "tcp 00000000";
     private const string V6Loopback = "tcp6 00000000000000000000000001000000";
     private const string V6Any = "tcp6 00000000000000000000000000000000";
+    private const string V6MappedLoopback = "tcp6 0000000000000000FFFF00000100007F";
     private const string UdpV4Loopback = "udp 0100007F";
     private const string UdpV4Any = "udp 00000000";
     private const string UdpV6Loopback = "udp6 00000000000000000000000001000000";
@@ -99,25 +100,14 @@ internal static class ListenerAddressTests
             });
         }, skip: NoIpv6);
 
-        // An IPv6-only socket can't bind an IPv4-mapped address: the kernel refuses it rather than take IPv4 there.
-        runner.Test("tcp: an IPv4-mapped address without DualStack stops the reactor, naming it", () =>
+        // A mapped address carries IPv4 alone, so it binds whatever DualStack says.
+        runner.Test("tcp: an IPv4-mapped address without DualStack serves IPv4 on that address", () =>
         {
-            var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
-            int port = TestServer.NextPort();
-            IPAddress mapped = IPAddress.Loopback.MapToIPv6();
-            var reactor = new Reactor(0, new ServerConfig { Tcp = new TcpOptions { Port = (ushort)port, Address = mapped } })
+            Listening(new TcpOptions { Address = IPAddress.Loopback.MapToIPv6() }, dualStack: false, port =>
             {
-                TcpHandle = Handlers.Raw,
-                OnFault = (_, e) => failed.TrySetResult(e),
-            };
-
-            var thread = new Thread(reactor.Run) { IsBackground = true };
-            thread.Start();
-
-            Assert.True(failed.Task.Wait(5_000), "no fault was reported");
-            string message = failed.Task.Result.Message;
-            Assert.True(message.Contains("tcp bind failed") && message.Contains(mapped.ToString()), message);
-            Assert.True(thread.Join(5_000), "the reactor did not stop");
+                Assert.Equal(V6MappedLoopback, string.Join(", ", Rows(port)));
+                Assert.Equal(200, Get(IPAddress.Loopback, port));
+            });
         }, skip: NoIpv6);
 
         runner.Test("tcp: an address decides the family, whatever DualStack says", () =>
