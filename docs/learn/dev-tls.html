@@ -177,7 +177,9 @@ if (kernel)
     cut answer isn't certified whole. An end without one still sends what BoringSSL made itself: the fatal alert a client
     record that failed to decrypt left. <code>Dispose</code> sends nothing: it zeroes
     any remaining secrets, then <code>SSL_free</code>s (which frees both BIOs) and releases the
-    ex_data handle.</p>
+    ex_data handle. The connection holds the session made for its current life until its
+    <code>Dispose</code>, so one its application never disposes, as after an exception, is disposed
+    when the reactor recycles the connection, sending nothing.</p>
 
     <h2>Ktls &middot; <span class="dim">Ktls.cs</span></h2>
     <p>The kernel-TLS transmit offload. <code>Attach</code> puts the ULP on the socket with
