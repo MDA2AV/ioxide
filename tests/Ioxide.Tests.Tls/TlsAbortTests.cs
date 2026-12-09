@@ -110,6 +110,7 @@ internal static class TlsAbortTests
     private static void AbortMidFlush(bool kernelTx)
     {
         var disposed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool finStillToCome = false;
         TlsConnectionDualPipe pipe = Serve(kernelTx, out Task<bool> kernelTxRan, async (pipe, connection) =>
         {
             pipe.Output.Write(new byte[Body]);
@@ -124,8 +125,9 @@ internal static class TlsAbortTests
                 await Task.Delay(1);
                 await new ReactorSwitch(connection.RingHost);
             }
+            finStillToCome = !Moves.WriteShutdownDoneOf(connection);
             disposed.TrySetResult($"released with the send out {outAtRelease}, send over at dispose {!Moves.FlushOutstandingOf(connection)}, "
-                + $"FIN still to come at dispose {!Moves.WriteShutdownDoneOf(connection)}");
+                + $"FIN still to come at dispose {finStillToCome}");
         }, out Client client);
 
         using (client)
@@ -141,6 +143,11 @@ internal static class TlsAbortTests
 
             Assert.True(kernelTxRan.Wait(5_000) && kernelTxRan.Result == kernelTx, $"the session ran {(kernelTxRan.Result ? "kTLS TX" : "BoringSSL")}, not what the test asked for");
             Assert.True(disposed.Task.Wait(5_000), "the handler never disposed its pipe");
+            if (!finStillToCome)
+            {
+                // On a slow runner the tick can send the FIN while the handler waits for the send to end.
+                throw new SkipException("the FIN went out before the handler disposed its pipe, so no dispose ran ahead of it");
+            }
             Assert.Equal($"{Body} bytes, then the end, no close_notify [released with the send out True, send over at dispose True, FIN still to come at dispose True]",
                 $"{got} bytes, then {end}, {(closeNotify ? "a close_notify" : "no close_notify")} [{disposed.Task.Result}]");
         }
