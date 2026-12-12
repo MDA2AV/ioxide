@@ -181,9 +181,7 @@ public sealed unsafe partial class Reactor : IRingHost
     }
 
     /// <summary>
-    /// Completes after <paramref name="nanoseconds"/>, on this reactor. Shares the slot table and
-    /// completion routing with the fd ops, but not their submission: a timeout carries a deadline
-    /// where they carry a buffer, so it fills its own SQE rather than putting a branch in theirs.
+    /// Completes after <paramref name="nanoseconds"/>, on this reactor.
     /// </summary>
     public void SubmitTimeout(long nanoseconds, IRingCompletion completion)
     {
@@ -232,8 +230,7 @@ public sealed unsafe partial class Reactor : IRingHost
 
     /// <summary>
     /// The SQ has one issuer, so a caller on any other thread queues the op and wakes the reactor
-    /// to submit it on its own. Kept out of the submitters - the thread test stays there, this is
-    /// the cold half and is marked so it does not get inlined back into a path that never runs it.
+    /// to submit it on its own. The submitters' cold half, kept out of line.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void HandOff(byte opcode, int fd, nint buffer, int length, long offset, IRingCompletion completion)
@@ -268,9 +265,8 @@ public sealed unsafe partial class Reactor : IRingHost
     // A completion is its client's code, and so is the continuation it resumes inline. One that throws is reported, as a
     // post that throws is, and whatever called it goes on: the dispatch, with the rest of its batch, where the throw would
     // end the reactor and every connection on it; a stop, which it would make a fault; the thread pool, where it would end
-    // the process. Out of line on purpose, reached from the dispatchers by a tail jump: inlined there, the chain it inlines
-    // (a RingOpSource down to the awaiting state machine) made them save more registers on every completion, a receive's
-    // included. The JIT of .NET 10 and 11 inlines no method with a catch anyway; this keeps it so if a later one does.
+    // the process. Out of line on purpose: inlined into the dispatchers, the chain it inlines (a RingOpSource down to the
+    // awaiting state machine) made them save more registers on every completion, a receive's included.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void CompleteClientOp(IRingCompletion completion, int result)
     {
