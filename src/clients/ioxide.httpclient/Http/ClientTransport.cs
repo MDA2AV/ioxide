@@ -109,7 +109,7 @@ internal static class ClientTransport
     // was opened to. An address alone gives nothing to check.
     private static string? ServerNameFor(TlsClientContext? tls, string name)
     {
-        if (tls is null || tls.Options.ServerName is { } configured)
+        if (tls is null || tls.Options.ServerName is not null)
         {
             return tls?.Options.ServerName;
         }
