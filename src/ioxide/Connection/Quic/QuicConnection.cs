@@ -349,15 +349,7 @@ public abstract class QuicConnection : IValueTaskSource<QuicRecvSnapshot>
     public void MarkClosed()
     {
         Volatile.Write(ref _closed, 1);
-
-        if (Interlocked.Exchange(ref _armed, 0) == 1)
-        {
-            _readSignal.SetResult(new QuicRecvSnapshot(_recv.SnapshotTail(), isClosed: true));
-        }
-        else
-        {
-            Volatile.Write(ref _pending, 1);
-        }
+        SignalDataArrived();   // after the store: the read it wakes, or the next one, sees closed
     }
 
     internal void InitRefs(bool accepted)

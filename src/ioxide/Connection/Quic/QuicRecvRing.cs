@@ -69,23 +69,7 @@ public sealed class QuicRecvRing
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryDequeue(out Delivery item)
-    {
-        long head = _head;
-        long tail = Volatile.Read(ref _tail);
-
-        if (head >= tail)
-        {
-            item = default;
-            return false;
-        }
-
-        item = _items[(int)(head & _mask)];
-        _items[(int)(head & _mask)] = default;   // drop the array ref so the pool copy isn't pinned by the ring
-        Volatile.Write(ref _head, head + 1);
-
-        return true;
-    }
+    public bool TryDequeue(out Delivery item) => TryDequeueUntil(Volatile.Read(ref _tail), out item);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long SnapshotTail() => Volatile.Read(ref _tail);
@@ -102,7 +86,7 @@ public sealed class QuicRecvRing
         }
 
         item = _items[(int)(head & _mask)];
-        _items[(int)(head & _mask)] = default;
+        _items[(int)(head & _mask)] = default;   // drop the array ref so the pool copy isn't pinned by the ring
         Volatile.Write(ref _head, head + 1);
 
         return true;
