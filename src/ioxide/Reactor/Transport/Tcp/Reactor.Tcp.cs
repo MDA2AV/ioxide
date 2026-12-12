@@ -62,7 +62,7 @@ public sealed unsafe partial class Reactor
     }
 
     // Accept failures that leave the connection in the backlog, so an accept re-armed at once fails
-    // again at once (#222): out of descriptors, the process's or the system's, or out of memory.
+    // again at once: out of descriptors, the process's or the system's, or out of memory.
     private const int ENFILE = 23, EMFILE = 24;
 
     // Listeners whose accept stopped on one of those; TcpSweep re-arms them on its next tick.
@@ -116,7 +116,7 @@ public sealed unsafe partial class Reactor
     }
 
     // Connections whose multishot recv died on -ENOBUFS, or that a full completion queue ended (OnRecvEnded), packed
-    // (gen << 32 | slot), oldest first, both modes (#93). RearmStarvedRecvs restarts them from the loop as buffers they
+    // (gen << 32 | slot), oldest first, both modes. RearmStarvedRecvs restarts them from the loop as buffers they
     // can use come back. Buffers can come back before a recv's -ENOBUFS is seen - handler continuations run inline in CQE
     // dispatch, and a full completion queue holds the -ENOBUFS back for a later enter - even before the pass that restarts
     // other waiters for them: on the shared ring what they don't use is left over for it, a ring per connection is looked
@@ -155,7 +155,7 @@ public sealed unsafe partial class Reactor
 
         if (res == -ENOBUFS)
         {
-            // Transient buffer-group exhaustion, not a peer error (#93): the multishot terminated
+            // Transient buffer-group exhaustion, not a peer error: the multishot terminated
             // (F_MORE clear), so park the connection; RearmStarvedRecvs resumes it when buffers
             // return to the group.
             OnStarvedRecv(conn, gen);
@@ -341,7 +341,7 @@ public sealed unsafe partial class Reactor
         if (res == -ENOBUFS)
         {
             // Per-connection group drained - e.g. a body larger than the ring while the handler
-            // still holds buffers (#93). Park; the loop re-arms once a buffer recycles.
+            // still holds buffers. Park; the loop re-arms once a buffer recycles.
             OnStarvedRecv(conn, gen);
             return;
         }
@@ -435,7 +435,7 @@ public sealed unsafe partial class Reactor
             ushort bgid;
             if (_incremental)
             {
-                // No ring at the gid cap (#92) or short of locked memory: shed this connection, not the reactor.
+                // No ring at the gid cap or short of locked memory: shed this connection, not the reactor.
                 if (!SetupConnectionBufRing(conn))
                 {
                     _pool.Push(conn);   // never tracked nor handed out
@@ -488,7 +488,7 @@ public sealed unsafe partial class Reactor
     }
 
     // Recv-side teardown, shared by both modes. With a send in the kernel the reactor keeps its ref
-    // and the table slot, so the slab cannot be recycled under it; FinishSend lets go (#221). So too
+    // and the table slot, so the slab cannot be recycled under it; FinishSend lets go. So too
     // with a close_notify's send on the ring, queued or in flight, so its descriptor stays the
     // connection's until the kernel has it; its completion lets go (CloseNotifyOver).
     private void CloseFromRecv(TcpConnection conn)
@@ -588,7 +588,7 @@ public sealed unsafe partial class Reactor
         conn.DrainRecv();
     }
 
-    // Restarts parked recvs (#93), once a loop pass, as many as have a buffer to use: on the shared ring one for each
+    // Restarts parked recvs, once a loop pass, as many as have a buffer to use: on the shared ring one for each
     // buffer handed back since, oldest first, with a ring per connection those whose own ring has one. So a parked
     // connection can't spin the loop (no buffer, no restart), nor one buffer restart them all. None while completions
     // wait in the kernel's overflow list: a multishot armed then ends at its first.
@@ -758,7 +758,7 @@ public sealed unsafe partial class Reactor
 
     // One SO_REUSEPORT listener per port; accepts route by listener fd. ServerConfig.Tcp == null, the
     // default, opens none at all, which leaves _listenFds empty and makes ArmTcpAccepts a no-op - a
-    // QUIC-only server binds no TCP port rather than accepting onto an unset TcpHandle (#191).
+    // QUIC-only server binds no TCP port rather than accepting onto an unset TcpHandle.
     private void OpenTcpListeners()
     {
         if (!_tcpEnabled)
@@ -846,7 +846,7 @@ public sealed unsafe partial class Reactor
         {
             // Inherited too. The kernel aborts a connection whose peer leaves data unacknowledged, or its
             // window shut, this long: a stream of small flushes never shows that to the flush deadline, and a
-            // zero-copy send needs it to get its pages back (#245).
+            // zero-copy send needs it to get its pages back.
             setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &userTimeoutMs, sizeof(int));
         }
 
