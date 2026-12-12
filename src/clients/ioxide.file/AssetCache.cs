@@ -5,8 +5,8 @@ using Microsoft.Win32.SafeHandles;
 namespace ioxide.file;
 
 /// <summary>
-/// An immutable snapshot of a directory, keyed by URL path: one open descriptor plus the length per
-/// file, opened once and shared across reactors (reads are positional off the ring, so nothing is
+/// An immutable snapshot of a directory, keyed by URL path: one open descriptor plus the length and
+/// last write time per file, opened once and shared across reactors (reads are positional off the ring, so nothing is
 /// locked). No bytes are cached and no HTTP is spoken - a caller looks a path up, reads the file data
 /// off the ring, and frames it however it likes. Descriptors are trusted for the snapshot's lifetime;
 /// a deploy is picked up by rebuilding the snapshot (<see cref="StaticAssets.Reload"/>), not by
@@ -14,8 +14,12 @@ namespace ioxide.file;
 /// </summary>
 public sealed class AssetCache : IDisposable
 {
-    /// <summary>A pre-opened file: its descriptor, absolute path, and length at snapshot time.</summary>
-    public readonly record struct Asset(int Fd, string Path, long Length);
+    /// <summary>
+    /// A pre-opened file: its descriptor, absolute path, length and last write time (UTC) at snapshot time. The
+    /// last write time is what <see cref="FileSystemInfo.LastWriteTimeUtc"/> gives for the file, so a validator built from
+    /// it (an ETag, Last-Modified) matches one built from the file system, with no stat per request.
+    /// </summary>
+    public readonly record struct Asset(int Fd, string Path, long Length, DateTime LastWriteTimeUtc);
 
     private readonly Dictionary<string, Asset> _assets;
     private readonly SafeFileHandle[] _handles;
@@ -59,7 +63,7 @@ public sealed class AssetCache : IDisposable
             int fd = (int)handle.DangerousGetHandle();
             string key = "/" + Path.GetRelativePath(RootDir, path).Replace('\\', '/');
 
-            _assets[key] = new Asset(fd, path, RandomAccess.GetLength(handle));
+            _assets[key] = new Asset(fd, path, RandomAccess.GetLength(handle), File.GetLastWriteTimeUtc(handle));
         }
 
         _handles = handles.ToArray();
