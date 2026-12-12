@@ -4,19 +4,14 @@ namespace ioxide.timer;
 
 /// <summary>
 /// A wait that runs on the host's ring, the way a <see cref="RingSocket"/>'s reads do - the
-/// building block for anything that has to hold a deadline without leaving the reactor.
-///
-/// The deadline travels in the submission, so the kernel holds it and the completion arrives on
-/// the reactor thread with the connection's state still warm. Nothing is armed on the side and
-/// no syscall is made to arrange it: the SQE goes out with whatever batch the reactor was
-/// already sending.
+/// building block for anything that has to hold a deadline without leaving the reactor. The SQE
+/// goes out with whatever batch the reactor was already sending: no syscall of its own.
 ///
 /// One op in flight per timer, like <see cref="RingOpSource"/> - hold one per connection, or one
 /// per thing that waits. Zero allocation per wait once constructed.
 ///
-/// Results follow the ring rather than the caller's intuition: a wait that runs its course
-/// completes with <c>-ETIME</c> (-62), which is io_uring reporting the timeout expired and is
-/// the success case here. Any other negative value is an errno.
+/// A wait that runs its course completes with <c>-ETIME</c> (-62), the success case here (see
+/// <see cref="Expired"/>). Any other negative value is an errno.
 /// </summary>
 public sealed class RingTimer
 {
