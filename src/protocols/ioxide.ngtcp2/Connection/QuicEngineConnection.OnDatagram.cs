@@ -33,10 +33,9 @@ public unsafe partial class QuicEngineConnection
         fixed (byte* p = payload)
         {
             // The address this datagram really came from. ngtcp2 compares it against the path in
-            // force and, when they differ, validates the new one with PATH_CHALLENGE before
-            // adopting it - so passing it is not "trust the sender", it is giving the library the
-            // input its own migration logic needs. Zero means the caller had none, and the path
-            // it already holds is used.
+            // force and, when they differ, runs its own migration: PATH_CHALLENGE, with the
+            // anti-amplification limit on the new path until it is validated. Zero means the
+            // caller had none, and the path it already holds is used.
             rv = Ngtcp2.iq_conn_read(_conn, (void*)peerAddr, (nuint)peerAddrLen,
                 p, (nuint)payload.Length, tos, NowNs());
         }

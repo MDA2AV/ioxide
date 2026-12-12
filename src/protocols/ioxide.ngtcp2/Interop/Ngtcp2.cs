@@ -103,13 +103,9 @@ internal static unsafe class Ngtcp2
     internal const uint Abi = 8;
 
     /// <summary>
-    /// Refuse to run against a native library this binding was not built for.
-    ///
-    /// Worth an explicit check rather than trusting the package: the shim and this assembly ship
-    /// together, so a mismatch means a stale libioxide_ngtcp2.so has been picked up out of a build
-    /// output - which has silently invalidated whole test runs here before. The failure it prevents
-    /// is not a crash but arguments landing in the wrong parameters, which looks like a logic bug
-    /// somewhere else entirely.
+    /// Refuse to run against a native library this binding was not built for: a stale
+    /// libioxide_ngtcp2.so picked up out of a build output does not crash, it lands arguments in
+    /// the wrong parameters, which looks like a logic bug somewhere else entirely.
     /// </summary>
     internal static void RequireAbi()
     {

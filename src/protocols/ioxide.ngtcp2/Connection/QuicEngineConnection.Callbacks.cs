@@ -6,13 +6,10 @@ namespace ioxide.ngtcp2;
 /// <summary>Unmanaged callbacks from the shim (reactor thread, inside iq_conn_read /
 /// handle_expiry / iq_accept).</summary>
 /// <remarks>
-/// Every one of these is an ABI boundary, and an exception that reaches it does not fault the
-/// connection - it aborts the PROCESS, uncatchably, because there are native frames between here
-/// and any managed caller. Two of them dispatch to <c>protected virtual</c> methods, which is to
-/// say user code, and the rest allocate. So each body is guarded and each failure goes to one
-/// place: the connection is marked faulted and torn down at the next opportunity, which is the
-/// only thing that can be done here because the shim's callback ABI returns void and there is no
-/// way to tell ngtcp2 that this went wrong.
+/// An exception that reaches one of these aborts the PROCESS, uncatchably, because there are native
+/// frames between here and any managed caller - and two of them run user code. So each body is
+/// guarded, and a failure marks the connection faulted for teardown once the engine call unwinds:
+/// the shim's callback ABI returns void, so there is no telling ngtcp2.
 /// </remarks>
 public unsafe partial class QuicEngineConnection
 {
@@ -30,10 +27,9 @@ public unsafe partial class QuicEngineConnection
     }
 
     /// <summary>
-    /// Records a callback failure. Deliberately does neither of the two things that look right
-    /// here: it does not rethrow, because the caller is native, and it does not tear the
-    /// connection down, because ngtcp2 is still on the stack below us and freeing the conn from
-    /// inside its own callback is a use-after-free. EndEngineCycle does that once we are out.
+    /// Records a callback failure. It does not rethrow, because the caller is native, and it does
+    /// not tear the connection down, because freeing the conn from inside its own callback is a
+    /// use-after-free. EndEngineCycle does that once we are out.
     /// </summary>
     private void OnCallbackFault(Exception e, string where)
     {
@@ -124,10 +120,8 @@ public unsafe partial class QuicEngineConnection
 
         try
         {
-            // Flush FIRST. Anything already coalesced in the GSO batch was built for the address
-            // in force when it was queued, and this call is what changes that address - sending
-            // the batch afterwards would deliver those datagrams to a different peer address than
-            // ngtcp2 addressed them to. This flush is what keeps every batch single-destination.
+            // Flush FIRST: anything already coalesced in the GSO batch was addressed to the peer
+            // address this call is about to change. This is what keeps every batch single-destination.
             c.FlushGso();
             c.UpdatePeerAddress((nint)remoteAddr, (int)len);
         }

@@ -26,7 +26,7 @@ public unsafe partial class QuicEngineConnection
 
     private void SettleResponse(long streamId) => _owedStreams.Remove(streamId);
 
-    // Outside ngtcp2's callbacks: at every engine cycle's end, and after a SendStream made outside one.
+    // Outside ngtcp2's callbacks: at every engine cycle's end, and after a SendStream or ResetStream made outside one.
     private void ApplyKeepAlive()
     {
         bool want = _owedStreams.Count > 0 && !HandlerReleased && !_closed && _conn != 0;
