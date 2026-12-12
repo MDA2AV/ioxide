@@ -437,14 +437,14 @@ public sealed unsafe class QuicEngine : IDisposable
             // TryAccept captures what iq_accept needs now (reactor for callbacks, peer addr from the
             // datagram itself).
             Span<byte> scid = stackalloc byte[(int)CidLength];
-            if (!conn.TryAccept(_engine, reactor, in datagram, scid, out int scidLen))
+            if (!conn.TryAccept(_engine, reactor, in datagram, scid))
             {
                 return null;   // not a valid Initial - drop
             }
 
             // Route the engine's own SCID to this connection; the transport also records the client
             // DCID that arrived, so both reach us until the handshake retires the bootstrap route.
-            reactor.QuicRegisterCid(conn, new QuicCid(scid[..scidLen]));
+            reactor.QuicRegisterCid(conn, new QuicCid(scid));
             return conn;
         };
     }
