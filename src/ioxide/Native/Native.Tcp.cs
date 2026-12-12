@@ -12,7 +12,6 @@ public static unsafe partial class Native {
     /// </summary>
     public const int TCP_USER_TIMEOUT = 18;
 
-    // TODO: Investigate this flag
     // MSG_WAITALL on an OP_SEND makes the kernel retry short sends internally,
     // so a full buffer is acked by a single CQE instead of a userspace
     // resubmit round-trip per partial send.
