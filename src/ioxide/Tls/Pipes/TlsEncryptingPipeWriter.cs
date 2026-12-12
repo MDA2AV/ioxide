@@ -11,14 +11,8 @@ namespace ioxide.tls;
 ///
 /// The counterpart is <see cref="TcpConnectionPipeWriter"/>, which is what a kTLS-TX connection
 /// uses - there, plaintext goes straight into the slab and the kernel makes the records on send.
-/// This class is the entire difference between the two worlds on the write side, and the reason
-/// <see cref="TlsConnectionDualPipe"/> can be a composer rather than a hierarchy.
 /// </summary>
 /// <remarks>
-/// The staging buffer is the copy kTLS avoids. SSL_write needs the plaintext contiguously, so it
-/// cannot be handed the slab directly - but BIO_read afterwards writes the records straight into
-/// the slab, so there is exactly one extra pass over the bytes, not two.
-///
 /// The session belongs to the reactor, so a flush or a completion from another thread is handed to
 /// it rather than encrypting where it was called. Once the reactor has stopped, such a flush
 /// reports the writer completed instead of waiting for it.
@@ -92,7 +86,7 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
             return new ValueTask<FlushResult>(new FlushResult(isCanceled: false, isCompleted: true));
         }
 
-        // SSL_write must not overlap the reactor's SSL_read on this session (#249), so a flush from
+        // SSL_write must not overlap the reactor's SSL_read on this session, so a flush from
         // another thread encrypts and sends on the reactor, the way a plaintext flush sends from it.
         if (!_conn.Reactor.OnReactorThread)
         {
@@ -146,7 +140,7 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
             Reactor reactor = _conn.Reactor;
             if (reactor.PostsClosed || !reactor.OnReactorThread)
             {
-                _core.SetResult(Stopped());   // SSL_write is that reactor's alone (#249)
+                _core.SetResult(Stopped());   // SSL_write is that reactor's alone
             }
             else if (Completed)
             {

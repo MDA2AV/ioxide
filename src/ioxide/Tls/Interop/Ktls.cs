@@ -167,15 +167,8 @@ internal static unsafe class Ktls
 
     /// <summary>
     /// Derives the AES-128-GCM key material from a TLS 1.3 traffic secret and programs it into one
-    /// direction of the socket.
+    /// direction of the socket, zeroing every copy of the key material after.
     /// </summary>
-    /// <remarks>
-    /// One body for both directions, because they only ever differed in two things: which
-    /// direction to program, and whether the record sequence is non-zero. Everything else - the two
-    /// HKDF expansions, the layout of the crypto info, and above all the zeroing of every copy of
-    /// the key material in the finally - was written twice, which is one place too many for a
-    /// routine that handles keys.
-    /// </remarks>
     private static void Program(int fd, int optname, string what, byte[] trafficSecret, ulong recordSequence)
     {
         byte[] key = ExpandLabel(trafficSecret, "key", 16);

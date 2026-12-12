@@ -88,7 +88,7 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IRecvListener
         return read;
     }
 
-    // Decrypting is the reactor's: SSL_read must not overlap its SSL_write (#249), and the parked read is its own.
+    // Decrypting is the reactor's: SSL_read must not overlap its SSL_write, and the parked read is its own.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async ValueTask<ReadResult> FillOnReactor(ValueTask<ReadResult> read)
     {
