@@ -131,7 +131,7 @@ public sealed class TlsConnectionDualPipe : IRingHostedPipe, IAsyncDisposable
             // the first line, and everything below - the reader, the session, the fd - was skipped.
             if (_decrypting is not null)
             {
-                await _decrypting.DisposeAsync();
+                _decrypting.Dispose();
             }
             else
             {

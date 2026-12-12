@@ -132,9 +132,8 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IRecvListener
     /// is written from then on is dropped, so <see cref="TlsConnectionDualPipe"/> calls it once its writer
     /// has ended. With no read parked the connection is left as it is: the handler's return is what ends it.
     /// </summary>
-    internal ValueTask DisposeAsync() => _conn.Reactor.OnReactorThread ? DisposeHere() : DisposeOnReactor();
-
-    private ValueTask DisposeHere()
+    // On the connection's reactor, where the dual pipe's dispose has switched, or anywhere once that reactor has stopped.
+    internal void Dispose()
     {
         _completed = true;
         End(null);                   // a read still waiting on the buffer sees the end of the stream
@@ -144,22 +143,6 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IRecvListener
         {
             _conn.MarkClosed();      // completes the parked read; OnRecvReady finds the reader done
         }
-
-        return default;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private async ValueTask DisposeOnReactor()
-    {
-        try
-        {
-            await new ReactorSwitch(_conn.RingHost);   // where the connection is by then
-        }
-        catch (ObjectDisposedException)
-        {
-            // The reactor has stopped, so nothing races the disposal: it goes on here.
-        }
-        await DisposeHere();
     }
 
     // The caller is waiting on the buffer: decrypt what the ring has queued, and while that yields
