@@ -14,7 +14,7 @@ namespace ioxide.nghttp3;
 /// Every request is handed a reader, with or without a body; one without reads empty at once.
 /// Whether there is one to read is <see cref="Nghttp3Request.HasBody"/>, known before the first read.
 ///
-/// Backpressure is real, not buffered-and-prayed: the request stream is flow-control paced, and
+/// Backpressure reaches the peer: the request stream is flow-control paced, and
 /// each chunk is credited back to the peer's window only as it is handed to the handler - a slow
 /// consumer freezes the window and the PEER stops sending, so the sink never holds more than a
 /// window's worth (256 KB by engine default).
@@ -128,7 +128,7 @@ public sealed class Nghttp3BodyReader : IValueTaskSource<ReadOnlyMemory<byte>>
     }
 
     // The queue and the window credit belong to the reactor, so a read from another thread is made
-    // there. Out of line, so the on-reactor read compiles as it did before the check.
+    // there. Out of line, so the on-reactor read pays nothing for it.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async ValueTask<ReadOnlyMemory<byte>> ReadOnReactor()
     {

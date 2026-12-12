@@ -17,12 +17,8 @@ public sealed partial class Nghttp3Connection
     /// <summary>
     /// Records a fault from a callback and fails the connection. Nothing may be thrown from here:
     /// native nghttp3 frames sit between these entry points and any managed caller, so an escaping
-    /// exception does not fault the connection - it aborts the PROCESS, uncatchably and with no
-    /// stack.
-    ///
-    /// Teardown cannot happen here either, for the same reason it could not on the QUIC side: the
-    /// engine is still on the stack below. _protocolFailed is the flag the run loops already check
-    /// once the native call unwinds.
+    /// exception aborts the PROCESS, uncatchably. Nor can it tear down, with the engine still on
+    /// the stack below: _protocolFailed is the flag the run loops check once the native call unwinds.
     /// </summary>
     private static unsafe void Fault(void* user, Exception e)
     {

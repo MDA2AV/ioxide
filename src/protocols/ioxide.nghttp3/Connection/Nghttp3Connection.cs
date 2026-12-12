@@ -27,10 +27,6 @@ namespace ioxide.nghttp3;
 /// H3_MESSAGE_ERROR, and every request on it ends with it. nghttp3 treats every error it returns from
 /// reading a stream as a connection error, and allows nothing after it but deleting the connection.
 /// RFC 9114 section 8 allows treating a stream error as a connection error.
-///
-/// File layout: this file owns state, the run loop and pooling; PushToEngine (ingress into nghttp3),
-/// RunBuffered and Streamed (dispatch, per response mode), RequestBody (the streamed request body),
-/// Egress (queue/pump/pack) and Callbacks (the unmanaged shim entry points) live in the sibling partials.
 /// </summary>
 public sealed partial class Nghttp3Connection : IDisposable
 {
@@ -59,20 +55,17 @@ public sealed partial class Nghttp3Connection : IDisposable
     private const ulong H3ExcessiveLoad = 0x107;
 
     // What the peer must be told, or null when there is nothing to tell it. Deliberately NOT
-    // _protocolFailed: that flag also means "stop looping", and one site sets it on a perfectly
-    // clean streamed response purely to unpark waiters - closing on it would send an error code to
-    // every client that received a streamed body successfully.
-    //
-    // A connection that dies without a code leaves the client waiting on a request that will never
-    // be answered, and no idle bound rescues it: the shim sets no max_idle_timeout, and the
-    // transport's 60 s sweep is refreshed by ANY inbound datagram, including ones ngtcp2 discards.
+    // _protocolFailed: that flag also means "stop looping", and TearDownStreamed sets it on a
+    // perfectly clean streamed response purely to unpark waiters. A connection that dies without a
+    // code leaves the client waiting on a request that will never be answered, and no idle bound
+    // rescues it: the shim sets no max_idle_timeout, and the transport's sweep is refreshed by ANY
+    // inbound datagram.
     private ulong? _peerCode;
 
     /// <summary>
-    /// A failure nghttp3 reported, and the h3 code it means. The mapping is nghttp3's own
-    /// (<c>nghttp3_err_infer_quic_app_error_code</c>) rather than a table kept here: it owns which
-    /// of its errors are H3_FRAME_ERROR, H3_MESSAGE_ERROR or QPACK_DECOMPRESSION_FAILED, and
-    /// anything it does not recognise becomes H3_INTERNAL_ERROR.
+    /// A failure nghttp3 reported, and the h3 code it means, by nghttp3's own mapping
+    /// (<c>nghttp3_err_infer_quic_app_error_code</c>): anything it does not recognise becomes
+    /// H3_INTERNAL_ERROR.
     /// </summary>
     private void FailProtocol(int libError)
     {
@@ -94,8 +87,8 @@ public sealed partial class Nghttp3Connection : IDisposable
 
     /// <summary>
     /// A handler threw: the host's <see cref="Nghttp3Options.OnHandlerFault"/> is told, or without
-    /// one stderr is, as it always was. On the reactor, before the request is ended. Unlike the
-    /// failures above, it fails nothing but its own request.
+    /// one stderr is. On the reactor, before the request is ended. Unlike the failures above, it
+    /// fails nothing but its own request.
     /// </summary>
     private void ReportHandlerFault(Nghttp3Request request, Exception exception)
     {
