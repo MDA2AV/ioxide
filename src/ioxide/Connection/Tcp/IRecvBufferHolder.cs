@@ -6,9 +6,8 @@ namespace ioxide;
 /// <remarks>
 /// <see cref="TcpConnection.TryGetItem"/> is a DEQUEUE, so the moment a buffer is handed out the
 /// connection's queue no longer has it and <c>DrainRecv</c> at recycle walks straight past it. The
-/// buffer then comes back only if the holder is told to give it back - which, on the plaintext
-/// path, nothing enforced: <see cref="TcpConnectionDualPipe"/> has no disposal, unlike the TLS one.
-/// A handler that returned early stranded a buffer per connection.
+/// buffer then comes back only if the holder is told to give it back, and on the plaintext path
+/// nothing else would: <see cref="TcpConnectionDualPipe"/> has no disposal, unlike the TLS one.
 ///
 /// Implemented by the types that hold buffers across calls - <see cref="TcpConnectionPipeReader"/>, and
 /// <see cref="QuicConnectionPipeReader"/> for QUIC - so recycle can reclaim from them.

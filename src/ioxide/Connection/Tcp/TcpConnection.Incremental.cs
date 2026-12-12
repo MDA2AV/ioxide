@@ -26,7 +26,7 @@ public sealed unsafe partial class TcpConnection
     /// <remarks>
     /// Hand every buffer back before the handler ends. One handed back after its connection's life is dropped, but in
     /// incremental mode it is told from a later life only by a 16-bit tag: one that comes back 65,536 connections later
-    /// can count for the connection in its slot then, and release a buffer that connection still reads (#668).
+    /// can count for the connection in its slot then, and release a buffer that connection still reads.
     /// </remarks>
     public void ReturnBuffer(in SpscRecvRing.Item item)
     {
@@ -38,7 +38,7 @@ public sealed unsafe partial class TcpConnection
 
         // As before connections moved: the buffer is this reactor's, which drops it if its tag (Gen) is another life's. By
         // the reactor's mode, as the connection's own is cleared between lives: one handed back then would go to a shared
-        // ring an incremental reactor doesn't have, rather than to the tag check that drops it (#714).
+        // ring an incremental reactor doesn't have, rather than to the tag check that drops it.
         if (_reactor.Incremental)
         {
             _reactor.EnqueueReturnQIncremental(Slot, item.Gen, item.Bid);
@@ -61,7 +61,7 @@ public sealed unsafe partial class TcpConnection
         if (gen != (ushort)Volatile.Read(ref _generation))
         {
             // Late, in another life, which can be on another reactor. A ring of its own went with the life it was of. The
-            // fleet's reactors share one mode, which says so whether the object is in a life or between two (#714).
+            // fleet's reactors share one mode, which says so whether the object is in a life or between two.
             if (!reactor.Incremental)
             {
                 reactor.ReturnLate(ptr, bid);

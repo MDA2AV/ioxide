@@ -32,10 +32,9 @@ public sealed unsafe partial class TcpConnection
     /// common path.
     /// </summary>
     /// <remarks>
-    /// The slot is claimed rather than read so the reclaim runs at most once. That alone does not
-    /// make a double return impossible - the holder still walks its own chain on <c>Complete</c> -
-    /// what rules it out is the refcount protocol: recycle runs at refcount zero, which is only once
-    /// the handler's task has ended, so a conforming handler has finished with the connection.
+    /// The slot is claimed rather than read so the reclaim runs at most once. The holder still walks its own chain on
+    /// <c>Complete</c>; what rules out a double return is the refcount protocol: recycle runs at refcount zero, once the
+    /// handler's task has ended, so a conforming handler has finished with the connection.
     /// </remarks>
     internal void ReleaseHeldRecvBuffers()
         => Interlocked.Exchange(ref BufferHolder, null)?.ReleaseHeldBuffers();
@@ -74,8 +73,7 @@ public sealed unsafe partial class TcpConnection
     /// <summary>
     /// Whether this connection sends with SEND_ZC (zero-copy). Bound at accept from
     /// <see cref="TcpOptions.ZeroCopySend"/>; kTLS forces it back to plain via the
-    /// <see cref="SendOpFlags"/> setter. The reactor branches on this bool per send instead of
-    /// dispatching through an indirect function pointer.
+    /// <see cref="SendOpFlags"/> setter.
     /// </summary>
     internal bool UseZc;
 
@@ -258,7 +256,7 @@ public sealed unsafe partial class TcpConnection
     /// the connection stays - its read side open, its descriptor still released when the handler's task ends.
     /// For a protocol layer that is done sending (HTTP's <c>Connection: close</c>). Nothing may be
     /// written after it. A flush still in flight defers it to the tick after that flush is done; a
-    /// connection the reactor already tore down gets none. Reactor thread only (#211).
+    /// connection the reactor already tore down gets none. Reactor thread only.
     /// </summary>
     public void ShutdownWrite()
     {
