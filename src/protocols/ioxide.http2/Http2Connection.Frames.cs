@@ -891,7 +891,7 @@ public sealed partial class Http2Connection
     /// refused, and the connection closes once the last is done (<see cref="CloseIfDrained"/>). Any other code
     /// reports a connection error, after which the client must close the connection (5.4.1): it reads no more
     /// answers, and what went wrong may be state both sides keep, HPACK or a window, so the connection ends
-    /// here, as it always did. A later GOAWAY with an error code ends a graceful close the same way.
+    /// here. A later GOAWAY with an error code ends a graceful close the same way.
     /// </summary>
     private void HandleGoAway(in FrameHeader header, ReadOnlySpan<byte> payload)
     {
