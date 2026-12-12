@@ -113,7 +113,6 @@ public sealed partial class Http2Connection : IDisposable
     // That close (CloseIfDrained): the stack completes its output once the pump has sent our GOAWAY (EndTurn), and until
     // then the read loop reads on, dropping what it reads (RunAsync).
     private bool _completeWhenSent;
-    private bool _readToClose;
 
     // The output is completed: the end of the writing, not a fault (EndTurn).
     private bool _outputCompleted;
@@ -364,7 +363,7 @@ public sealed partial class Http2Connection : IDisposable
             // answers' tail would never be read. The completion ends the loop at the client's next frame, or its close:
             // over ioxide's pipes the handler then returns, and the reactor drops what the client sends from there and
             // closes the connection ReadTimeoutMs after the FIN, unless the client closes first (the release).
-            while (_readToClose && !ended && !_disposed && !_writeDead)
+            while (_completeWhenSent && !ended && !_disposed && !_writeDead)
             {
                 ReadResult read = await _pipe.Input.ReadAsync();
                 if (OffReactor)
@@ -646,7 +645,6 @@ public sealed partial class Http2Connection : IDisposable
         // on until then (RunAsync), inside a read pass or outside one. Outside a pass nothing else writes the GOAWAY, so
         // its flush starts here.
         _completeWhenSent = true;
-        _readToClose = true;
         if (!_passFlushPending && !_flushing)
         {
             _ = FlushDetachedAsync();
