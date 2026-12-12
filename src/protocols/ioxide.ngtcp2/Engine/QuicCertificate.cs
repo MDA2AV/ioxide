@@ -5,9 +5,7 @@ namespace ioxide.ngtcp2;
 /// <see cref="QuicEngine.ReplaceCertificates"/> is made of.
 /// </summary>
 /// <remarks>
-/// Paths and nothing else, for the same reason the constructor takes them: ngtcp2 loads PEM by
-/// path. The TCP side accepts either paths or PEM text because BoringSSL takes the certificate as
-/// data; here there is only the one form.
+/// Paths and nothing else, for the same reason the constructor takes them: ngtcp2 loads PEM by path.
 /// </remarks>
 /// <param name="CertificatePath">
 /// The certificate, leaf first. Any intermediates in the same file are sent with it, which is how a

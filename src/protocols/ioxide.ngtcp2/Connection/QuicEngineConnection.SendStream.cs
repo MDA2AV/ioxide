@@ -9,10 +9,9 @@ public unsafe partial class QuicEngineConnection
     // --- application-facing send --------------------------------------------------------------
 
     // Outgoing stream bytes, copied into native chunks that stay alive until ngtcp2 ACKNOWLEDGES
-    // them. iq_conn_write does not copy: ngtcp2 retains pointers into the caller's buffers for
-    // retransmission until acked_stream_data_offset - handing it spans of reused managed buffers
-    // is a use-after-free the first time a loss forces a retransmit. The chunk chain doubles as
-    // the never-drop backlog: unsent tail bytes are replayed from FlushEgress as the window opens.
+    // them: it retains pointers into the caller's buffers for retransmission, so a reused managed
+    // buffer is a use-after-free the first time a loss forces a retransmit. The chunk chain doubles
+    // as the never-drop backlog: unsent tail bytes are replayed from FlushEgress as the window opens.
     private sealed class OutStream
     {
         public readonly Queue<(nint Ptr, int Len)> Chunks = new();
@@ -125,8 +124,7 @@ public unsafe partial class QuicEngineConnection
                 }
             }
 
-            // Through Teardown, so the peer is told. The abort is ours, not the peer's, so it
-            // hears INTERNAL_ERROR rather than waiting out a timeout for silence.
+            // Through Teardown, so the peer hears INTERNAL_ERROR rather than waiting out a timeout.
             Teardown(WriteTransportFarewell(Ngtcp2.NGTCP2_ERR_INTERNAL));
             return;
         }
@@ -261,9 +259,8 @@ public unsafe partial class QuicEngineConnection
         }
 
         // PumpOut can end the connection (a fatal engine error tears down), and Destroy clears
-        // _outPending - so Count is 0 while keep still counts survivors, and RemoveRange would be
-        // asked for a negative count. That throws, and on the timer path it used to escape into
-        // the reactor loop and take the whole thread with it.
+        // _outPending - so Count is 0 while keep still counts survivors, and RemoveRange would
+        // throw on a negative count.
         if (_closed)
         {
             return;

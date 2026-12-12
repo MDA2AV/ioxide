@@ -14,7 +14,7 @@ namespace ioxide.ngtcp2;
 /// var config = new ServerConfig
 /// {
 ///     Quic = new QuicOptions { Port = 443, LocalCidLength = 8,
-///         ConnectionFactory = engine.CreateFactory((r, in d, in cid) => new MyConnection(engine)) }
+///         ConnectionFactory = engine.CreateFactory(reactor => new MyConnection(engine)) }
 /// };
 /// </code>
 /// </summary>
@@ -23,21 +23,17 @@ public sealed unsafe class QuicEngine : IDisposable
     private nint _engine;   // iq_engine*
 
     // Set once a factory exists, which is the point past which reactors may read the SNI table.
-    // Volatile because it guards a native use-after-free rather than a wrong answer: AddHost may be
-    // reached from a different thread than CreateFactory, and a stale read there lets
-    // iq_certs_add_host realloc the host array while reactor threads are walking it.
+    // Volatile: AddHost may run on another thread than CreateFactory, and a stale read there lets
+    // it realloc the host array while reactor threads are walking it.
     private volatile bool _serving;
 
-    // How many names the CURRENT generation answers for. Only ReplaceCertificates can change what a
-    // serving engine serves, and it replaces the whole table - so this is what tells it apart from
-    // a caller who forgot the table entirely. Written under _rotation, plus once from AddHost
-    // before the engine serves anything.
+    // How many names the CURRENT generation answers for: what tells ReplaceCertificates that a
+    // caller passing no table forgot it. Written under _rotation.
     private int _hostCount;
 
-    // Serialises rotations against each other and against disposal. Handshakes never take it: they
-    // read one pointer. Without it two rotations can each publish a generation linking the SAME
-    // predecessor, which loses one of them - it is left out of the chain the engine frees, so its
-    // certificates and keys are never released and one of the two renewals silently did nothing.
+    // Serialises rotations against each other, AddHost and disposal. Handshakes never take it: they
+    // read one pointer. Without it two rotations can each link the SAME predecessor, and the one
+    // left out of the chain the engine frees is lost and leaked.
     private readonly Lock _rotation = new();
 
     // Named when a rotation fails, since every rotation reads it again.
@@ -49,46 +45,37 @@ public sealed unsafe class QuicEngine : IDisposable
     /// <summary>
     /// alpn: the protocols this server accepts, preference-ordered (e.g. ["h3"]). A client offering
     /// none of them fails the handshake with no_application_protocol (RFC 9001 §8.1). Null/empty:
-    /// accept whichever protocol the client offers first (the pre-H3 permissive behavior).
+    /// accept whichever protocol the client offers first.
     /// </summary>
     /// <param name="clientCaPemPath">
     /// PEM bundle that client certificates are validated against, as a path - mutual TLS. Null (the
-    /// default), with <paramref name="clientCaPem"/> also null, leaves it off and the handshake is
-    /// exactly what it was.
+    /// default), with <paramref name="clientCaPem"/> also null, leaves it off.
     ///
-    /// QUIC settles client authentication during the handshake and RFC 9001 section 4.4 forbids
-    /// doing it afterwards, so this is a property of the whole connection: there is no asking for a
-    /// certificate later because a request happened to reach a protected route.
+    /// QUIC settles client authentication during the handshake (RFC 9001 section 4.4), so this is
+    /// a property of the whole connection: there is no asking for a certificate later.
     ///
-    /// What validation covers, matching the TCP side: the chain builds to one of these anchors,
-    /// the signatures verify, and the certificate is inside its validity window. It does NOT cover
-    /// REVOCATION - no CRL is fetched and no OCSP request is made, so a certificate revoked by its
-    /// issuer keeps being accepted until it expires. Bound it another way: short-lived
+    /// Validation covers the chain to one of these anchors, its signatures and the validity window.
+    /// It does NOT cover REVOCATION - no CRL is fetched and no OCSP request is made, so a revoked
+    /// certificate keeps being accepted until it expires. Bound it another way: short-lived
     /// certificates, or an application check keyed on
     /// <see cref="QuicEngineConnection.PeerCommonName"/>.
     ///
-    /// Read again from the path by every <see cref="ReplaceCertificates"/>, as the TCP side
-    /// re-reads <c>TlsOptions.ClientCaPath</c> - so an edit to the bundle takes effect at the next
-    /// rotation rather than at the next restart.
+    /// Read again from the path by every <see cref="ReplaceCertificates"/>, so an edit to the
+    /// bundle takes effect at the next rotation.
     /// </param>
     /// <param name="clientCaPem">
-    /// The same trust anchors as PEM text - the in-memory alternative to
-    /// <paramref name="clientCaPemPath"/>, for a host that carries its CA bundle as data rather than
-    /// as a file. Set at most one of the two. Identical in what it trusts.
-    ///
-    /// Unlike the path, this is data: a rotation keeps these anchors as they were, as the TCP side
-    /// keeps <c>TlsOptions.ClientCaPem</c>.
+    /// The same trust anchors as PEM text, in place of <paramref name="clientCaPemPath"/>; set at
+    /// most one of the two. Unlike the path, this is data: a rotation keeps these anchors as they were.
     /// </param>
     /// <param name="requireClientCertificate">
     /// With a CA configured, whether a client offering no certificate is refused during the
     /// handshake. False lets it connect unauthenticated and leaves the decision to the application,
     /// which can read <see cref="QuicEngineConnection.PeerCommonName"/>. Either way a
-    /// CertificateRequest goes out, so a client that HAS a certificate is asked for one and is
-    /// identified; what this decides is whether an empty answer ends the handshake.
+    /// CertificateRequest goes out; what this decides is whether an empty answer ends the handshake.
     /// </param>
     /// <param name="handshakeTimeoutMs">
     /// How long a connection may spend NOT finishing its handshake before the engine drops it; 0
-    /// disables the bound. Defaults to 10 seconds, matching the TCP side's TlsOptions.
+    /// disables the bound. Defaults to 10 seconds.
     /// </param>
     public QuicEngine(string certPemPath, string keyPemPath, uint cidLength = 8, string[]? alpn = null,
         string? clientCaPemPath = null, bool requireClientCertificate = false,
@@ -102,9 +89,8 @@ public sealed unsafe class QuicEngine : IDisposable
                 "At most one client CA source: set clientCaPemPath or clientCaPem, not both.", nameof(clientCaPem));
         }
 
-        // Requiring a certificate with nothing to validate it against would ask every client for
-        // one, refuse the ones that have none, and then accept whatever the rest sent - a port that
-        // reads as authenticated and is not. The TCP side refuses the same combination.
+        // Requiring a certificate with nothing to validate it against would accept whatever a
+        // client sent - a port that reads as authenticated and is not.
         if (requireClientCertificate && clientCaPemPath is null && clientCaPem is null)
         {
             throw new ArgumentException(
@@ -112,10 +98,9 @@ public sealed unsafe class QuicEngine : IDisposable
                 "or drop requireClientCertificate.", nameof(requireClientCertificate));
         }
 
-        // QUIC caps a connection ID at 20 bytes and ngtcp2's ngtcp2_cid is sized to exactly that,
-        // so a longer one would be written past the end of a stack struct while minting the
-        // server's CID. Zero-length is legal QUIC but not here: the reactor demultiplexes inbound
-        // datagrams by CID prefix and has nothing to route on without one.
+        // QUIC caps a connection ID at 20 bytes and ngtcp2_cid is sized to exactly that, so a
+        // longer one would overrun a stack struct while minting the server's CID. Zero-length is
+        // legal QUIC but not here: the reactor routes inbound datagrams by CID prefix.
         if (cidLength is < 1 or > 20)
         {
             throw new ArgumentOutOfRangeException(nameof(cidLength), cidLength,
@@ -156,11 +141,9 @@ public sealed unsafe class QuicEngine : IDisposable
                     : clientCaPem is not null ? ", client CA from PEM text)" : ")"));
         }
 
-        // The one part of a QUIC server reachable before anything is authenticated. ngtcp2 leaves
-        // handshake_timeout at UINT64_MAX and max_idle_timeout disabled, so without this the only
-        // bound was the transport's sliding idle sweep - and a sweep keyed on last-seen is refreshed
-        // by any datagram, including ones ngtcp2 discards. One packet under the interval held a
-        // half-open handshake, its ngtcp2 conn, its picotls session and its CID routes, forever.
+        // ngtcp2 leaves handshake_timeout at UINT64_MAX, and the transport's idle sweep is refreshed
+        // by any datagram, including ones ngtcp2 discards: without this, one packet per interval
+        // keeps a half-open handshake alive forever.
         Ngtcp2.iq_engine_set_handshake_timeout(_engine, (ulong)handshakeTimeoutMs * 1_000_000UL);
     }
 
@@ -170,22 +153,19 @@ public sealed unsafe class QuicEngine : IDisposable
     /// (RFC 6066 3.1), which is what lets one UDP port answer for several hosts.
     /// </summary>
     /// <remarks>
-    /// Call before <see cref="CreateFactory()"/>, and this REFUSES afterwards. The table is read
-    /// during the handshake on whichever reactor the connection landed on, with no lock; adding to
-    /// it while those reads are running is a write beside them, and the reader would be walking
-    /// memory the write is in the middle of moving. Enforced rather than documented because the
-    /// consequence is not a wrong answer - it is a native use-after-free.
+    /// Call before <see cref="CreateFactory()"/>, and this REFUSES afterwards: the table is read
+    /// during the handshake on whichever reactor the connection landed on, with no lock, and a
+    /// write beside those reads is a native use-after-free.
     ///
     /// The certificate given to the constructor stays the default: a client that sends no name, or
     /// asks for one not registered here, is answered with it rather than refused. Client
-    /// verification carries over unchanged, so a named host cannot quietly serve without the mutual
-    /// TLS the engine was configured for.
+    /// verification carries over unchanged.
     ///
-    /// A name already registered is refused rather than shadowed, since the first registration is
-    /// the one that would answer. So is a name no client could ask for - one containing <c>*</c>,
-    /// an IP address, a non-ASCII name, or one over 255 bytes - since the table is matched exactly.
+    /// A name already registered is refused rather than shadowed. So is a name no client could ask
+    /// for - one containing <c>*</c>, an IP address, a non-ASCII name, or one over 255 bytes - since
+    /// the table is matched exactly.
     ///
-    /// PEM paths, for the same reason the constructor takes them: ngtcp2 loads certificates by path.
+    /// PEM paths, as for the constructor: ngtcp2 loads certificates by path.
     /// </remarks>
     /// <exception cref="InvalidOperationException">
     /// The engine is already serving, the name is already registered, or the certificate or key
@@ -195,8 +175,7 @@ public sealed unsafe class QuicEngine : IDisposable
     public void AddHost(string host, string certificatePath, string keyPath)
     {
         // Before the name is judged: on a serving engine that is the reason the call is refused,
-        // whatever the name looks like, and reporting the name first would send the caller after
-        // the wrong problem.
+        // whatever the name looks like.
         if (_serving)
         {
             throw new InvalidOperationException(
@@ -208,12 +187,9 @@ public sealed unsafe class QuicEngine : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(host);
         RequireServableHost(host);
 
-        // Under the same lock as a rotation and disposal. AddHost is legal only before the engine
-        // serves, but nothing stops it running beside ReplaceCertificates on another thread during
-        // setup - and unsynchronised it appends to a generation the rotation is about to retire, so
-        // the host is silently never served and its certificate leaks with the retired generation.
-        // Disposal is the sharper case: Dispose frees the engine and only then zeroes the handle,
-        // so an AddHost reading it in between hands a dangling pointer to a function that WRITES.
+        // Under the same lock as a rotation and disposal: unsynchronised, it could append to a
+        // generation a rotation on another thread is about to retire, so the host is never served,
+        // or write through the handle Dispose has freed but not yet zeroed.
         lock (_rotation)
         {
             ObjectDisposedException.ThrowIf(_engine == 0, this);
@@ -244,29 +220,20 @@ public sealed unsafe class QuicEngine : IDisposable
     /// certificate and say nothing. Pass the names to keep them, or an empty dictionary to mean it.
     /// </param>
     /// <remarks>
-    /// What renewal needs. An ACME client rewrites its PEM every couple of months, and without this
-    /// the only way to serve the new one is to restart - so pass the same paths and their new
-    /// contents are read.
+    /// For renewal, pass the same paths and their new contents are read.
     ///
-    /// It replaces rather than edits, and that is the point: a certificate outlives the call that
-    /// installs it, since picotls keeps reading the context for as long as a connection lives.
-    /// A whole new set is built first and published with one store, so a reader sees either every
-    /// old certificate or every new one, never a mixture.
+    /// A whole new set is built first and published with one store, so a handshake sees either
+    /// every old certificate or every new one, never a mixture. Nothing is published unless all of
+    /// it built: a bad path or an unreadable key throws and LEAVES THE ENGINE SERVING WHAT IT WAS.
     ///
-    /// Nothing is published unless all of it built. A bad path or an unreadable key throws and
-    /// LEAVES THE ENGINE SERVING WHAT IT WAS - a failed renewal is a server that kept working.
+    /// Client trust anchors given as <c>clientCaPemPath</c> are read from that path again, so an
+    /// edit to the CA bundle takes effect at the next renewal - revoking an issuer that way is
+    /// possible, and so is widening who may connect without meaning to. A bundle that no longer
+    /// loads fails the rotation like a bad certificate. Anchors given as <c>clientCaPem</c> do not
+    /// move, and whether a client certificate is required never changes.
     ///
-    /// One thing DOES follow the disk, as it does on the TCP side, and it is worth knowing before
-    /// automating this. Client trust anchors given as <c>clientCaPemPath</c> are read from that
-    /// path again, so an edit to the CA bundle takes effect at the next renewal - revoking an
-    /// issuer that way is possible, and so is widening who may connect without meaning to. A
-    /// bundle that no longer loads fails the rotation like a bad certificate, and the engine keeps
-    /// the anchors it had. Anchors given as <c>clientCaPem</c> are data and do not move, and
-    /// whether a client certificate is required never changes.
-    ///
-    /// The certificates it replaces are kept, not freed: a handshake may be between reading them
-    /// and using what it found, and picotls does not refcount contexts. They are released when the
-    /// engine is disposed. Renewing a handful of names a few times a year costs kilobytes.
+    /// The certificates it replaces are kept until the engine is disposed: a handshake may still be
+    /// using them, and picotls does not refcount contexts.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The certificates, or the client CA bundle they re-read, could not be loaded; the engine still serves the previous ones.</exception>
     public void ReplaceCertificates(QuicCertificate defaultCertificate,
@@ -276,8 +243,7 @@ public sealed unsafe class QuicEngine : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(defaultCertificate.CertificatePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(defaultCertificate.KeyPath);
 
-        // Validated before anything is allocated, so the cleanup below only ever has to undo
-        // allocation rather than half a validation pass.
+        // Validated before anything is allocated, so the cleanup below only ever undoes allocation.
         foreach ((string host, QuicCertificate certificate) in
                  certificatesByHost ?? (IReadOnlyDictionary<string, QuicCertificate>)new Dictionary<string, QuicCertificate>())
         {
@@ -308,8 +274,7 @@ public sealed unsafe class QuicEngine : IDisposable
         }
     }
 
-    // The TCP side's TlsService refuses the same keys: the shim matches names exactly, so an entry
-    // no client can ask for would be built and never served.
+    // The shim matches names exactly, so an entry no client can ask for would be built and never served.
     private static void RequireServableHost(string host)
     {
         string? why = host switch
@@ -455,8 +420,7 @@ public sealed unsafe class QuicEngine : IDisposable
     public void Dispose()
     {
         // Under the same lock a rotation takes: disposing frees every generation, and a rotation
-        // in flight is reading and building from them. Connections are a separate matter - the
-        // engine still has to outlive those, as it always did.
+        // in flight is reading and building from them. The engine must still outlive its connections.
         lock (_rotation)
         {
             if (_engine != 0)

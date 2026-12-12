@@ -5,11 +5,11 @@ using ioxide;
 namespace ioxide.ngtcp2;
 
 /// <summary>
-/// A live ngtcp2 server connection, bridging the reactor's QUIC transport to the native engine.
-/// Datagrams routed by CID arrive at <see cref="OnDatagram(System.ReadOnlySpan{byte}, byte)"/> and are fed to ngtcp2; the engine's
-/// output is flushed back through the transport's <c>Send</c>; loss/idle deadlines reach the reactor
-/// loop via <see cref="GetNextTimeout"/> / <see cref="OnTimer"/>. Everything runs on the owning
-/// reactor thread, so the whole connection - transport half and engine half - is single-threaded.
+/// A live ngtcp2 connection, server or client, bridging the reactor's QUIC transport to the native
+/// engine. Datagrams routed by CID arrive at <see cref="OnDatagram(System.ReadOnlySpan{byte}, byte, System.IntPtr, int)"/>
+/// and are fed to ngtcp2; the engine's output is flushed back through the transport's <c>Send</c>;
+/// loss/idle deadlines reach the reactor loop via <see cref="GetNextTimeout"/> / <see cref="OnTimer"/>.
+/// Everything runs on the owning reactor thread.
 ///
 /// Application bytes flow through the read surface on <see cref="QuicConnection"/>: each decrypted
 /// stream event is copied into the recv queue during iq_conn_read, and the IVTS fires ONCE after
@@ -24,10 +24,7 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     /// <summary>
     /// The verified client certificate's subject, or null when the peer offered none - which is
     /// possible whenever the engine was built with a client CA but not
-    /// <c>requireClientCertificate</c>. Empty until the handshake completes.
-    ///
-    /// Read it to decide what an authenticated peer may do: a server that can only answer "some
-    /// valid certificate" has a gate rather than an identity.
+    /// <c>requireClientCertificate</c>. Null until the handshake completes.
     /// </summary>
     /// <remarks>
     /// For people to read - logs, audit trails, errors. Do not authorize on a substring of it: the
@@ -36,10 +33,8 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     /// <c>Contains("/CN=admin.internal")</c> check while being a different principal.
     /// <see cref="PeerCommonName"/> is the value to compare instead.
     ///
-    /// Null also when the DN does not fit the 1024 bytes the shim records, which is a refusal
-    /// rather than an omission: a truncated DN is plausible, comparable, and can equal a DIFFERENT
-    /// principal's prefix, so no name is reported instead of a partial one. Nothing here ever
-    /// hands back a shortened identity.
+    /// Null also when the DN does not fit the 1024 bytes the shim records: a truncated DN can equal
+    /// a different principal's prefix, so no name is reported instead of a partial one.
     /// </remarks>
     public string? PeerSubject
     {
@@ -65,13 +60,10 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     /// the certificate and the comparison. This is the value to authorize on - compare it whole,
     /// with <see cref="StringComparison.Ordinal"/>.
     ///
-    /// Null when there was no validated certificate, when the subject carries no CN (legitimate:
-    /// modern certificates identify by subjectAltName), when the CN is empty or contains a control
-    /// character - an embedded NUL is a name built to be read differently by different consumers,
-    /// a CR or LF forges the log line it is written to, and TCP refuses the same set - or when it
-    /// exceeds the 256 bytes recorded for it, which is four times RFC 5280's ub-common-name of 64.
-    /// Every one of those is a refusal rather than an omission: the accessor never reports a name
-    /// it had to shorten, because a prefix can belong to someone else.
+    /// Null when there was no validated certificate, when the subject carries no CN (modern
+    /// certificates identify by subjectAltName), when the CN is empty or contains a control
+    /// character, or when it exceeds the 256 bytes recorded for it: the accessor never reports a
+    /// name it had to shorten, because a prefix can belong to someone else.
     /// </summary>
     public string? PeerCommonName
     {
@@ -97,15 +89,12 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     /// <see cref="PeerSubject"/>, and only once the handshake has completed.
     /// </summary>
     /// <remarks>
-    /// Exists because a name is not always enough: a host that authorizes on a SAN, a fingerprint
-    /// or a serial needs the certificate itself, and <c>X509CertificateLoader.LoadCertificate</c>
-    /// takes these bytes as they are. The TCP side's <c>TlsSession.PeerCertificateDer</c> is the
-    /// same value.
+    /// For a host that authorizes on a SAN, a fingerprint or a serial:
+    /// <c>X509CertificateLoader.LoadCertificate</c> takes these bytes as they are.
     ///
-    /// A snapshot taken when the handshake completes, as TCP's is, so it stays readable after the
-    /// connection closes - unlike <see cref="PeerSubject"/> and <see cref="PeerCommonName"/>, which
-    /// read through the native connection and are null once it is gone. Captured only when a
-    /// certificate was verified, so a server not doing mutual TLS pays nothing.
+    /// A snapshot taken when the handshake completes, so it stays readable after the connection
+    /// closes - unlike <see cref="PeerSubject"/> and <see cref="PeerCommonName"/>, which read
+    /// through the native connection and are null once it is gone.
     /// </remarks>
     public byte[]? PeerCertificateDer { get; private set; }
     private GCHandle _self;                    // stable void* user passed to the shim
@@ -123,9 +112,8 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     private bool _recvEnqueued;
 
     // Why this connection must die, recorded from inside a native engine call - a full recv queue,
-    // a callback that threw. It is a note rather than a teardown because freeing the conn from
-    // within its own callback is a use-after-free: EndEngineCycle acts on it once ngtcp2's frames
-    // have unwound. First reason wins; later ones are consequences of it.
+    // a callback that threw. Freeing the conn from within its own callback is a use-after-free, so
+    // EndEngineCycle acts on it once ngtcp2's frames have unwound. First reason wins.
     private string? _deferredFault;
 
     // Set when the handshake completes, raised after the engine call unwinds (firing it from
@@ -175,8 +163,8 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     /// <summary>A stream ended (peer FIN/reset or local close).</summary>
     protected virtual void OnStreamClosed(long streamId, ulong appErrorCode) { }
 
-    // Stream lifecycle -> the shared recv queue, ordered with the data that preceded it. All three
-    // fire inside iq_conn_read/handle_expiry, so the once-per-read wake covers them.
+    // Stream lifecycle -> the shared recv queue, ordered with the data that preceded it. Closed and
+    // Reset fire inside iq_conn_read/handle_expiry, so the once-per-read wake covers them.
     private void EnqueueLifecycle(long streamId, QuicStreamEvent kind, ulong appError)
     {
         if (EnqueueStreamEvent(streamId, kind, appError))
@@ -228,8 +216,8 @@ public unsafe partial class QuicEngineConnection : QuicConnection
         _self     = GCHandle.Alloc(this);
         scidLen = 0;
 
-        // The server's own sockaddr for the ngtcp2 path. Milestone: IPv4 loopback on the bound
-        // port - a real 16-byte sockaddr_in (ngtcp2 asserts addrlen fits its address union).
+        // The server's own sockaddr for the ngtcp2 path: IPv4 loopback on the bound port, a real
+        // 16-byte sockaddr_in (ngtcp2 asserts addrlen fits its address union).
         Span<byte> local = stackalloc byte[16];
         FillSockaddrInLoopback(local, datagram.LocalPort);
 
@@ -361,8 +349,7 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     private void CloseFromEngine(int liberr)
     {
         // Draining and idle-close are normal lifecycle (the peer finished, or vanished and the
-        // idle timer reaped the connection - every abandoned benchmark client ends this way);
-        // only genuine protocol/engine errors are worth a log line.
+        // idle timer reaped the connection); only genuine protocol/engine errors are worth a log line.
         if (!IsQuietEnding(liberr))
         {
             Console.Error.WriteLine($"[ioxide.ngtcp2] IOX-NGTCP2-002 connection closed: {Ngtcp2.StrError(liberr)}");
@@ -408,18 +395,14 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     /// <summary>
     /// The single way a connection ends. Three things have to happen, in this order and once: the
     /// peer hears why, the transport stops routing datagrams here, and the engine state is freed.
-    /// Routing every death through one place is what keeps them from drifting apart.
     /// </summary>
     /// <param name="farewellLength">Bytes of CONNECTION_CLOSE waiting in <see cref="_sendBuf"/>;
     /// 0 to say nothing.</param>
     private void Teardown(int farewellLength)
     {
         // Anything this cycle coalesced goes out FIRST. QuicRemoveConnection below frees PeerAddr
-        // and Send is a no-op without it, so a batch still sitting in _gsoBuf when we get there is
-        // discarded - and a handler resumed inline by FireRecv runs inside the cycle, so its
-        // response is exactly what is sitting there. That silently dropped the last response of a
-        // graceful h3 shutdown: the peer saw only the CONNECTION_CLOSE. EndEngineCycle already
-        // flushes before its own deferred teardown; this makes every path agree.
+        // and Send is a no-op without it, so a batch still sitting in _gsoBuf - the response of a
+        // handler resumed inline by FireRecv, say - would be discarded.
         FlushGso();
 
         if (farewellLength > 0)
