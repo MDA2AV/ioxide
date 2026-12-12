@@ -175,17 +175,11 @@ public sealed partial class Http3Connection
                     SendControlStream();
                 }
 
-                // RFC 9114 section 3.1: h3 runs over a connection that negotiated the "h3" token,
-                // and RFC 9001 section 8.1 makes ALPN mandatory for QUIC. A QuicEngine built with
-                // no allow list confirms whatever the client asked for - including nothing at all -
-                // so without this an engine created from the constructor's own doc example served
-                // HTTP/3 to a client that never claimed to speak it. Pinning ["h3"] on the engine
-                // refuses those clients properly during the handshake, with no_application_protocol;
-                // this is the backstop for an engine that did not.
-                //
-                // Checked HERE rather than on entry because the handler runs before the handshake
-                // completes, when there is no negotiated protocol to read yet. An open control
-                // stream means uni streams are openable, which means the handshake finished.
+                // RFC 9114 section 3.1: h3 runs over a connection that negotiated the "h3" token. A
+                // QuicEngine built with no allow list confirms whatever the client asked for, including
+                // nothing at all: this is the backstop for an engine that does not pin ["h3"]. Checked
+                // here, not on entry, as the handler runs before the handshake completes; an open
+                // control stream means it has.
                 if (_controlSent && !_alpnChecked)
                 {
                     _alpnChecked = true;
@@ -236,10 +230,8 @@ public sealed partial class Http3Connection
         _requests.Clear();
         _pendingBodies.Clear();
 
-        // Tell the peer why. A protocol error used to end the handler and leave the connection
-        // registered and routable: no H3 error code ever reached the client, and the connection
-        // sat there until the transport's idle sweep - up to a minute per abusive peer, and
-        // with nothing on the wire to explain a request that simply stopped.
+        // Tell the peer why: without the close, the connection sits registered until the transport's
+        // idle sweep, with nothing on the wire to explain a request that simply stopped.
         if (_fatal)
         {
             _quicConnection.Close(_fatalCode);
@@ -833,8 +825,8 @@ public sealed partial class Http3Connection
 
     // --- egress --------------------------------------------------------------------------------
 
-    // Encode and send one response: HEADERS frame (+ DATA frame header) in one SendStream call,
-    // the body (with fin) in a second - the engine copies into its retention chunks either way.
+    // Encode and send one response: its HEADERS frame and DATA frame header, then its body, in one
+    // SendStream call when the body is small - the engine copies into its retention chunks either way.
     private void Submit(long streamId, Http3Response resp)
     {
         if (resp.HeadIsValid)
@@ -900,10 +892,8 @@ public sealed partial class Http3Connection
         SendSubmitted(streamId, resp, resp.EncodedHead, w);
     }
 
-    // Small bodies ride WITH the head in one send. Two SendStream calls cost two trips through
-    // the QUIC send path per response, which on a short response is a large share of the work;
-    // one extra copy of a few hundred bytes is cheaper. Large bodies still go on their own,
-    // because copying them would cost more than the second call saves.
+    // Small bodies ride WITH the head in one send: a second SendStream costs a trip through the QUIC
+    // send path, more than copying a few hundred bytes does. Large bodies still go on their own.
     private const int InlineBodyLimit = 4 * 1024;
 
     private void SendSubmitted(long streamId, Http3Response resp, byte[] head, int headLen)
@@ -930,8 +920,8 @@ public sealed partial class Http3Connection
     }
 
     // A large body goes in pieces while the connection takes them, and the rest as acks free
-    // retention: handed over whole, 32 one-MiB responses on one connection crossed the backstop and
-    // lost the connection. A piece overshoots the high-water by at most its own size.
+    // retention: handed over whole, large responses on one connection can cross the backstop and lose
+    // the connection. A piece overshoots the high-water by at most its own size.
     private const int BodyPiece = 64 * 1024;
 
     private sealed class PendingBody(long streamId, ReadOnlyMemory<byte> rest)
