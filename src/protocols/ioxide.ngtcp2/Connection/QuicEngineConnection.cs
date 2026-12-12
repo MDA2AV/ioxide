@@ -377,14 +377,7 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     /// the connection discarded silently (idle timeout).
     /// </summary>
     private static bool IsQuietEnding(int liberr)
-    {
-        // ngtcp2 codes are negative, but they reach here from both `rv` (negative) and constants
-        // written positively at some call sites, so normalise before comparing.
-        int e = liberr < 0 ? liberr : -liberr;
-        return e == Ngtcp2.NGTCP2_ERR_DRAINING
-            || e == Ngtcp2.NGTCP2_ERR_CLOSING
-            || e == Ngtcp2.NGTCP2_ERR_IDLE_CLOSE;
-    }
+        => liberr is Ngtcp2.NGTCP2_ERR_DRAINING or Ngtcp2.NGTCP2_ERR_CLOSING or Ngtcp2.NGTCP2_ERR_IDLE_CLOSE;
 
     /// <summary>
     /// Builds the CONNECTION_CLOSE for an engine-side death into <see cref="_sendBuf"/>, so the
