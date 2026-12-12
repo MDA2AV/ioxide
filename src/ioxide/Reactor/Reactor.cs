@@ -43,7 +43,6 @@ public sealed unsafe partial class Reactor
     // TcpOptions.SendWaitAll as op_flags, bound per connection at accept (TcpConnection.SendOpFlags).
     private readonly uint _sendOpFlags;
 
-    private readonly ushort _port;
     private readonly uint _ringEntries;
     private readonly uint _recvBufferSize;
 
@@ -74,9 +73,8 @@ public sealed unsafe partial class Reactor
     private ushort _bufRingTail;
 
     // Transport settings resolved once. _tcp / _udp are always non-null so the sizing knobs stay
-    // readable; _tcpEnabled records whether the config actually asked for TCP.
+    // readable; _config.Tcp records whether the config actually asked for TCP.
     private readonly TcpOptions _tcp;
-    private readonly bool _tcpEnabled;
     private readonly UdpOptions _udp;
 
     // TcpConnection pool, reactor-thread-only. PoolMax × WriteSlabSize × ReactorCount bounds
@@ -120,11 +118,9 @@ public sealed unsafe partial class Reactor
         _id = id;
         _config = config;
 
-        _tcpEnabled = config.Tcp is not null;
         _tcp = config.Tcp ?? new TcpOptions();
         _udp = config.Udp ?? new UdpOptions();
 
-        _port = _tcp.Port;
         _ringEntries = config.RingEntries;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.OpSlots);
 
