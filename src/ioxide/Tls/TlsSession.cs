@@ -75,9 +75,8 @@ public sealed unsafe class TlsSession : IDisposable
     internal bool IsCurrentLife => _conn.Generation == _generation;
 
     /// <summary>
-    /// The protocol ALPN settled on, or null when the client offered none this port serves. This
-    /// is how a handler serving several protocols on one port knows which loop to run - without
-    /// it, advertising both h2 and http/1.1 tells the client something the server cannot act on.
+    /// The protocol ALPN settled on, or null when the client offered none this port serves: how a
+    /// handler serving several protocols on one port knows which loop to run.
     /// </summary>
     public string? NegotiatedAlpn { get; private set; }
 
@@ -165,9 +164,7 @@ public sealed unsafe class TlsSession : IDisposable
     /// for a certificate that passed verification, on the same terms as <see cref="PeerSubject"/>.
     /// </summary>
     /// <remarks>
-    /// Exists because a name is not always enough: hosts that authorize on a SAN, a fingerprint or
-    /// a serial need the certificate itself, and an ASP.NET application on this transport needs one
-    /// to satisfy ITlsConnectionFeature.ClientCertificate at all. Captured only when a peer
+    /// For hosts that authorize on a SAN, a fingerprint or a serial. Captured only when a peer
     /// certificate is present, so a server not doing mutual TLS pays nothing.
     /// </remarks>
     public byte[]? PeerCertificateDer { get; private set; }
@@ -222,10 +219,8 @@ public sealed unsafe class TlsSession : IDisposable
     /// <summary>
     /// Renders the DN at whatever length it actually is. The buffer-taking form of
     /// X509_NAME_oneline cannot be used for an identity: handed a buffer too small it still
-    /// reports success, and writes as many whole attributes as fit. A subject longer than the
-    /// buffer therefore comes back as a valid-looking prefix WITH THE CN MISSING, and two clients
-    /// that agree on their leading attributes and differ later render identically - one string for
-    /// two principals, which is the one thing an identity must never do.
+    /// reports success with the attributes that fit, so two subjects that differ past it render
+    /// identically.
     /// </summary>
     private static string? RenderSubject(nint name)
     {
@@ -295,11 +290,8 @@ public sealed unsafe class TlsSession : IDisposable
 
             string common = System.Text.Encoding.UTF8.GetString(span);
 
-            // No control characters. This is the value documented as the one to authorize on, and
-            // the thing callers do next to authorizing is log it - so a CN carrying CR or LF forges
-            // log lines, and one carrying it into a header splits the response. PeerSubject escapes
-            // these on its way through X509_NAME_oneline, which left the accessor sold as the safe
-            // one as the only raw one. Refusing beats sanitising: a name that had to be rewritten
+            // No control characters: a CN carrying CR or LF would forge log lines, or split a response
+            // whose header it goes into. Refused rather than sanitised: a name that had to be rewritten
             // to be safe is not the name that was presented.
             foreach (char c in common)
             {
@@ -361,10 +353,8 @@ public sealed unsafe class TlsSession : IDisposable
     /// normal for a partial record, and <see cref="Closed"/> reports a clean close_notify.
     /// </summary>
     /// <remarks>
-    /// The point of this over <see cref="Decrypt"/> is one fewer copy. <see cref="Decrypt"/> has to
-    /// land the plaintext in <c>_plain</c> and hand back a span, so a caller feeding a pipe copies
-    /// it a second time; here BoringSSL writes into the pipe's own memory and there is no
-    /// intermediate. Callers with nowhere better to put the bytes still want <see cref="Decrypt"/>.
+    /// One copy fewer than <see cref="Decrypt"/> for a caller feeding a pipe: BoringSSL writes into the
+    /// pipe's own memory.
     /// </remarks>
     public int DecryptInto(byte* ciphertext, int length, PipeWriter writer)
     {
@@ -380,7 +370,7 @@ public sealed unsafe class TlsSession : IDisposable
         int total = 0;
         while (true)
         {
-            // Whatever the segment has left: asking for a whole record's 16 KiB started a new segment
+            // Whatever the segment has left: asking for a whole record's 16 KiB would start a new segment
             // per record, however small. SSL_read keeps what does not fit for the next call.
             Span<byte> destination = writer.GetSpan();
 
@@ -455,12 +445,6 @@ public sealed unsafe class TlsSession : IDisposable
     /// records on send; otherwise BoringSSL encrypts here and the records go in. The one write call
     /// that is right in both modes - handlers should not branch on <see cref="KernelTx"/>.
     /// </summary>
-    /// <remarks>
-    /// The BoringSSL branch is where the extra copy the kTLS write path avoids actually lives:
-    /// BoringSSL encrypts into its write BIO first, and BIO_read then moves the records into the
-    /// slab. Two passes over the bytes instead of one - though BIO_read at least writes directly
-    /// into the slab rather than through an intermediate of ours.
-    /// </remarks>
     public void Write(TcpConnection connection, ReadOnlySpan<byte> plaintext)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -478,7 +462,7 @@ public sealed unsafe class TlsSession : IDisposable
             return;
         }
 
-        // A BoringSSL session is not thread-safe, and the reactor decrypts with this one (#249).
+        // A BoringSSL session is not thread-safe, and the reactor decrypts with this one.
         if (!connection.Reactor.OnReactorThread)
         {
             throw new InvalidOperationException(
@@ -488,8 +472,8 @@ public sealed unsafe class TlsSession : IDisposable
         WriteEncrypted(connection, plaintext);
     }
 
-    /// <summary>Encrypt unconditionally. Only <see cref="TlsEncryptingPipeWriter"/> wants this -
-    /// it is constructed solely when kTLS is off, so the mode check would always be true.</summary>
+    /// <summary>Encrypt with BoringSSL whatever <see cref="KernelTx"/> says: <see cref="Write"/> past its
+    /// checks, and <see cref="TlsEncryptingPipeWriter"/>, which exists only where BoringSSL encrypts.</summary>
     /// <remarks>
     /// Nothing on a closed connection: what is written then can't be sent, and encrypting it would spend the session's
     /// sequence numbers on records that are dropped, after which anything the peer is sent, a close_notify included,
@@ -551,12 +535,8 @@ public sealed unsafe class TlsSession : IDisposable
     /// </summary>
     /// <remarks>
     /// Takes the error the operation itself reported rather than asking again: the queue is shared
-    /// by every connection on this reactor, so a second look can answer about somebody else.
-    ///
-    /// The distinction this draws used to be missing: every error except ZERO_RETURN was treated as
-    /// "record incomplete", so a bad MAC or a malformed record was indistinguishable from needing
-    /// more bytes. A corrupted stream then looked like a connection that had simply gone quiet, and
-    /// a caller pumping a pipe would wait on it forever.
+    /// by every connection on this reactor, so a second look can answer about somebody else. A bad
+    /// MAC or a malformed record throws, rather than read as a record still incomplete.
     /// </remarks>
     private bool ShouldKeepReading(int err)
     {
