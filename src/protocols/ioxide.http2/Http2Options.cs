@@ -33,9 +33,7 @@ public sealed record Http2Options
 
     /// <summary>
     /// Streams the peer may have open at once. Advertised in SETTINGS <em>and</em> enforced: past
-    /// this, a new stream is refused with REFUSED_STREAM rather than allocated. It was advisory
-    /// once, which made "open a stream, reset it, repeat" (CVE-2023-44487) cost the server an
-    /// arena per cycle and the peer nothing.
+    /// this, a new stream is refused with REFUSED_STREAM rather than allocated.
     ///
     /// It also bounds a connection's request bodies in flight: this many streams times
     /// <see cref="InitialWindowSize"/>, since the connection's window is not the limit.
@@ -62,14 +60,14 @@ public sealed record Http2Options
     /// <summary>
     /// Told of each request whose handler throws, with the request and what it threw. The stack
     /// still ends the request as it would without it: a 500 while its headers are unsent, a reset
-    /// stream once they are out. Without one, the fault is written to stderr, as it always was.
+    /// stream once they are out. Without one, the fault is written to stderr.
     /// </summary>
     /// <remarks>
     /// It runs on the connection's reactor thread, so it must not block, and the request is valid
     /// only until it returns, as it is for the handler. What it throws is dropped: the request
     /// still has to be ended. It can also be told of the stack's own failure to finish a response
-    /// once its handler has returned - a transport that refused the write, say - as stderr was. A
-    /// handler that cannot finish its response need not throw to have the stream reset -
+    /// once its handler has returned - a transport that refused the write, say. A handler that
+    /// cannot finish its response need not throw to have the stream reset -
     /// <see cref="Http2ResponseWriter.ResetStreamAsync"/> does that, and is no fault.
     /// </remarks>
     public Action<Http2Request, Exception>? OnHandlerFault { get; init; }

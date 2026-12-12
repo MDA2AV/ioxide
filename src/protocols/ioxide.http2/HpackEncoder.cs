@@ -5,14 +5,11 @@ namespace ioxide.http2;
 /// name+value pair matches exactly, and sends everything else as a literal WITHOUT indexing.
 ///
 /// Never adding to the dynamic table means the encoder holds no per-connection compression state,
-/// so it cannot desynchronise from the peer's decoder - the failure mode that makes HPACK bugs so
-/// unpleasant. It costs bytes on repeated custom headers, which a server sends far fewer of than a
-/// client; the pseudo-headers and common response fields that dominate a small response are all
-/// static-table hits either way.
+/// so it cannot desynchronise from the peer's decoder. It costs bytes on repeated custom headers,
+/// which a server sends far fewer of than a client.
 ///
-/// Literals are sent unencoded rather than Huffman-coded. Huffman saves roughly 20% on header
-/// octets and costs CPU per response; for a server whose headers are mostly static-table indices
-/// already, that trade is not obviously worth it.
+/// Literals are sent unencoded rather than Huffman-coded: for a server whose headers are mostly
+/// static-table indices already, Huffman's CPU per response is not obviously worth its bytes.
 /// </summary>
 internal static class HpackEncoder
 {
@@ -84,14 +81,9 @@ internal static class HpackEncoder
     }
 
     /// <summary>
-    /// A literal field NAME, lowercased on the way out.
-    ///
-    /// RFC 9113 8.2.1 makes an uppercase letter in a field name malformed, and a peer is entitled
-    /// to treat the whole message as a stream error - which is what a strict client does, leaving
-    /// a response that looks like a clean 200 carrying no body at all. Callers hold headers in
-    /// whatever case their own API uses ("Vary", "Content-Type"), and HTTP field names are
-    /// case-insensitive everywhere else, so the conversion belongs here rather than in every
-    /// caller.
+    /// A literal field NAME, lowercased on the way out: RFC 9113 8.2.1 makes an uppercase letter in a
+    /// field name malformed, and callers hold headers in whatever case their own API uses ("Vary",
+    /// "Content-Type").
     /// </summary>
     private static int WriteLiteralName(Span<byte> destination, ReadOnlySpan<byte> name)
     {

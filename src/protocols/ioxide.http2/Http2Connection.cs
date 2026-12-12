@@ -18,8 +18,6 @@ namespace ioxide.http2;
 /// one given an <see cref="Http2BodyReader"/> runs at the HEADERS and pulls the body as it arrives,
 /// one without gets it whole in <see cref="Http2Request.Body"/>.
 ///
-/// ioxide's HTTP/2: framing, HPACK and flow control in C#, with no native code.
-///
 /// It speaks to an <see cref="IDuplexPipe"/> and knows nothing about TLS: hand it a
 /// <c>TcpConnectionDualPipe</c> for h2c or a <c>TlsConnectionDualPipe</c> for h2 over TLS, and the
 /// protocol code is identical either way.
@@ -42,8 +40,7 @@ public sealed partial class Http2Connection : IDisposable
     private readonly Http2Options _options;
     private readonly HpackDecoder _decoder;
 
-    // Inbound bytes accumulate here because a frame can straddle recv buffers - the ring hands out
-    // whatever the kernel filled, which has nothing to do with frame boundaries.
+    // Inbound bytes accumulate here because a frame can straddle recv buffers.
     private byte[] _inbound = [];
     private int _inboundUsed;
 
@@ -62,9 +59,8 @@ public sealed partial class Http2Connection : IDisposable
     // fired once it has unwound, so a resumed handler cannot re-enter the parser mid-frame.
     private readonly List<Http2BodyReader> _bodyWakes = [];
 
-    // The header block of a stream refused for exceeding MaxConcurrentStreams, or of trailers:
-    // decoded to keep HPACK in step with the peer, then thrown away. A block cannot interleave
-    // with another stream's frames, so one of these is enough.
+    // The header block of a stream refused, or of trailers: decoded to keep HPACK in step with the
+    // peer, then thrown away. A block cannot interleave with another stream's frames, so one of these is enough.
     private readonly PendingRequest _discardBlock = new();
 
     // What a new stream whose block is discarded is reset with once that block is decoded:
@@ -83,11 +79,9 @@ public sealed partial class Http2Connection : IDisposable
     private int _highestStream;
 
     // Streams closed lately, and how, for the frames that still arrive on them (RFC 9113 5.1): each an
-    // id with its ClosedBy kind above it. A ring, the newest over the oldest, so it is bounded whatever
-    // the peer does, and looked up only for a frame on a stream that is not open. RFC 9113 5.1 lets a
-    // receiver limit how long it remembers a stream it reset, and a stream past the ring is treated
-    // as one this side reset: its DATA and HEADERS are dropped, so a client whose frames were simply
-    // late is never refused for them.
+    // id with its ClosedBy kind above it, in a ring so it is bounded whatever the peer does. A stream
+    // past the ring is treated as one this side reset, as 5.1 allows: its DATA and HEADERS are dropped,
+    // so a client whose frames were simply late is never refused for them.
     private readonly long[] _closedStreams = new long[ClosedStreamMemory];
     private int _closedNext;
     private const int ClosedStreamMemory = 128;
@@ -137,10 +131,8 @@ public sealed partial class Http2Connection : IDisposable
     // What a stream consumes before it is credited: a quarter of its window, but at most the 65,535 a peer counts until it applies our SETTINGS, so any window it counts holds a step.
     private readonly int _creditStep;
 
-    // Where the stack is served. A pipe that says its host (IRingHostedPipe: ioxide's own, or one around them that passes
-    // it through) is served there, and that host follows its connection from reactor to reactor (TcpOptions.Rebalance).
-    // Over a pipe of another kind: the host the caller gave, else the reactor RunAsync was called on, else the first
-    // reactor a read completes on (LearnHost), or none, as over a test pipe.
+    // Where the stack is served (Host): the host of a pipe that says one, else the host given, else the reactor RunAsync was
+    // called on, else the first reactor a read completes on (LearnHost), or none, as over a test pipe.
     private IRingHost? _host;
 
     // One warning a process for a stack that had to learn its reactor from a read (LearnHost): it is the application's to
@@ -394,9 +386,8 @@ public sealed partial class Http2Connection : IDisposable
     }
 
     // Over a pipe of another kind, begun off every reactor and given no host: the stack takes the first reactor a read
-    // completes on, as it always has. Until then it ran off every reactor, unmarshalled, and a read made from the pool with
-    // the request already in completes there: only the application can rule that out, by giving the stack its host, so it
-    // is told, once a process.
+    // completes on. Until then it ran off every reactor, unmarshalled: only the application can rule that out, by giving
+    // the stack its host, so it is told, once a process.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void LearnHost()
     {
@@ -518,9 +509,7 @@ public sealed partial class Http2Connection : IDisposable
                 continue;
             }
 
-            // It parked - a database, an upstream, a disk. Awaiting here would hold every OTHER
-            // stream on this connection behind it, including responses already staged and ready to
-            // go, because they all share this one dispatch loop and one TCP connection. So it
+            // It parked: awaiting here would hold every other stream on this connection behind it, so it
             // finishes on its own and writes its own bytes when it does.
             _ = CompleteBufferedAsync(inFlight, request, pending);
         }
@@ -529,8 +518,7 @@ public sealed partial class Http2Connection : IDisposable
     /// <summary>
     /// The tail of a handler that parked. Nothing is awaiting this, so everything the dispatch loop
     /// would have done afterwards has to happen here instead - retiring the request, and writing,
-    /// since the pass flush has long gone by. Forgetting that tail in the streamed path is what
-    /// leaked 20 GB.
+    /// since the pass flush has long gone by.
     /// </summary>
     private async Task CompleteBufferedAsync(ValueTask<Http2Response> inFlight, Http2Request request, PendingRequest pending)
     {
@@ -566,7 +554,7 @@ public sealed partial class Http2Connection : IDisposable
 
     /// <summary>
     /// A handler threw: the host's <see cref="Http2Options.OnHandlerFault"/> is told, or without one
-    /// stderr is, as it always was. On the reactor, before the request is ended.
+    /// stderr is. On the reactor, before the request is ended.
     /// </summary>
     private void ReportHandlerFault(Http2Request request, Exception exception)
     {
@@ -641,10 +629,8 @@ public sealed partial class Http2Connection : IDisposable
 
         GoAway(Http2Error.NoError);
 
-        // Once the GOAWAY is sent, behind every answer queued before it, the stack completes its output (EndTurn): the pipe
-        // ends the writing, which over ioxide's pipes is a FIN, and over TLS a close_notify before it. The read loop reads
-        // on until then (RunAsync), inside a read pass or outside one. Outside a pass nothing else writes the GOAWAY, so
-        // its flush starts here.
+        // Once the GOAWAY is sent, behind every answer queued before it, the stack completes its output (EndTurn), and the
+        // read loop reads on until then (RunAsync). Outside a pass nothing else writes the GOAWAY, so its flush starts here.
         _completeWhenSent = true;
         _readToClose = true;
         if (!_passFlushPending && !_flushing)

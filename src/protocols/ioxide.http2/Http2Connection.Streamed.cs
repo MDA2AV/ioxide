@@ -159,21 +159,17 @@ public sealed partial class Http2Connection
     }
 
     // True while the read loop still owes a flush. Inside a pass a writer skips its own write and
-    // rides that one, which is what lets many responses leave on ONE transport write. The cost here
-    // is per-write, not per-byte - a streamed response measured the same whether it carried 2 bytes
-    // or 8 KiB - and buffered spreading one write across every stream in flight was the 12.8x.
+    // rides that one, which is what lets many responses leave on ONE transport write.
     private bool _passFlushPending;
 
     /// <summary>True while the dispatch that owes the pass flush is still running.</summary>
     internal bool InDispatchPass => _passFlushPending;
 
     /// <summary>
-    /// Write only when nothing else will. A handler that parked - on credit, on a timer, on a
-    /// database - resumes after the pass flush has gone by, so its bytes would otherwise sit staged
-    /// until the peer happened to send something, which for an endless response is never. When it
-    /// resumes mid-flush instead, the bytes join the write queue and this await is the turn of the
-    /// pump that carries them (Http2Connection.Write.cs) - so completions sharing a reactor turn
-    /// still share a write.
+    /// Write only when nothing else will. A handler that parked resumes after the pass flush has gone
+    /// by, so its bytes would otherwise sit staged until the peer happened to send something, which
+    /// for an endless response is never. Mid-flush, the bytes join the write queue instead, and this
+    /// await is the turn of the pump that carries them.
     /// </summary>
     internal ValueTask<FlushResult> MaybeFlushAsync()
         => _passFlushPending ? default : FlushAsync();
@@ -210,18 +206,10 @@ public sealed partial class Http2Connection
 
     /// <summary>
     /// How much ONE response may stage before its writer flushes for real even inside a pass. The
-    /// bound is per writer, never per pass - many responses coalescing into one large pass write
-    /// is the point of the design, and an earlier per-pass version of this limit split those
-    /// writes and cost a third of streamed throughput. What it exists for is the single producer
-    /// that loops without awaiting anything of its own: that loop has no yield but this write, so
-    /// skipping it unconditionally would spin the reactor with the response never moving at all.
-    /// Past the limit the write happens for real, which both drains the staging and hands the
-    /// thread back.
-    ///
-    /// A PACED producer (an SSE feed waiting on an event) never reaches the limit: it parks, the
-    /// pass flush carries its chunk out immediately, and it resumes outside the pass where the
-    /// flush is real. So latency stays tight where it matters, and only a bandwidth-bound producer
-    /// trades a little of it for throughput.
+    /// bound is per writer, never per pass: many responses coalescing into one large pass write is
+    /// the point of the design. What it exists for is the single producer that loops without awaiting
+    /// anything of its own: that loop has no yield but this write, so skipping it unconditionally
+    /// would spin the reactor with the response never moving at all.
     /// </summary>
     internal const int CoalesceLimit = 16 * 1024;
 
