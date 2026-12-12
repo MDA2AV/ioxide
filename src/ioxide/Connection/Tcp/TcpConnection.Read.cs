@@ -347,25 +347,9 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     /// <remarks>Before the handler ends, as <see cref="ReturnBuffer"/> says.</remarks>
     public void ReturnBuffers(UnmanagedMemoryManager[] memories)
     {
-        if (Movable)
-        {
-            foreach (UnmanagedMemoryManager memory in memories)
-            {
-                HandBackMoving(memory.Gen, memory.BufferId, memory.Pointer);
-            }
-            return;
-        }
-
         foreach (UnmanagedMemoryManager memory in memories)
         {
-            if (_reactor.Incremental)   // the reactor's mode, as ReturnBuffer routes by (#714)
-            {
-                _reactor.EnqueueReturnQIncremental(Slot, memory.Gen, memory.BufferId);
-            }
-            else
-            {
-                _reactor.EnqueueReturnQ(memory.BufferId);
-            }
+            ReturnBuffer(new SpscRecvRing.Item { Ptr = memory.Pointer, Bid = memory.BufferId, Gen = memory.Gen });
         }
     }
 
