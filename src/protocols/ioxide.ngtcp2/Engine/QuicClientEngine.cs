@@ -27,24 +27,8 @@ public sealed unsafe class QuicClientEngine : IDisposable
 
         Alpn = alpn;
 
-        // The same callback table the server engine registers: the shim now routes both directions
-        // through the connection's own copy, so client connections get close/ack/handshake events
-        // too (without them, send-retention would never be freed).
-        var callbacks = new Ngtcp2.Callbacks
-        {
-            StructSize = (nuint)sizeof(Ngtcp2.Callbacks),
-            OnStreamData         = &QuicEngineConnection.CbStreamData,
-            OnStreamClose        = &QuicEngineConnection.CbStreamClose,
-            OnHandshakeCompleted = &QuicEngineConnection.CbHandshakeCompleted,
-            OnNewCid             = null,   // client CIDs are not routed by the reactor
-            OnRetireCid          = null,
-            OnStreamReset        = &QuicEngineConnection.CbStreamReset,
-            OnStreamStopSending  = null,   // only ever our own STOP_SENDING: a reset's, which ResetStream reports, or StopReading's
-            OnAckedStreamData    = &QuicEngineConnection.CbAckedStreamData,
-        };
-
         // No certificate: the two nulls are what "this client presents nothing" looks like.
-        _engine = Ngtcp2.iq_client_engine_new_mtls(alpn, null, null, callbacks);
+        _engine = Ngtcp2.iq_client_engine_new_mtls(alpn, null, null, QuicEngineConnection.EngineCallbacks(server: false));
         if (_engine == 0)
         {
             throw new InvalidOperationException("ioxide.ngtcp2: client engine init failed");
