@@ -16,9 +16,7 @@ namespace ioxide.httpclient;
 /// </code>
 /// </summary>
 /// <remarks>
-/// This is the client mirror of <see cref="ioxide.tls.TlsService"/>. It deliberately does NOT use kTLS: the
-/// offload there is a server-side trick tied to capturing the traffic secret from the keylog
-/// callback and handing transmit to the kernel, which pays off for big responses. A client sends
+/// The client mirror of <see cref="ioxide.tls.TlsService"/>, without its kTLS offload: a client sends
 /// small requests and reads whatever it is given, so both directions stay in userspace.
 /// </remarks>
 public sealed unsafe class TlsClientContext : IDisposable
@@ -83,9 +81,8 @@ public sealed unsafe class TlsClientContext : IDisposable
     {
         if (!options.VerifyCertificate)
         {
-            // Encrypted but unauthenticated: anything in the path can present its own certificate
-            // and read or rewrite the whole connection. TlsClientOptions documents the one case
-            // this is for.
+            // Encrypted but unauthenticated: TlsClientOptions.VerifyCertificate documents the one
+            // case this is for.
             BoringSsl.SSL_CTX_set_verify(ctx, BoringSsl.SSL_VERIFY_NONE, 0);
             return;
         }
@@ -106,13 +103,9 @@ public sealed unsafe class TlsClientContext : IDisposable
     }
 
     /// <summary>
-    /// Load the certificate this client presents when an origin asks for one.
+    /// Load the certificate this client presents when an origin asks for one. An origin that sends
+    /// no CertificateRequest sees no change in the handshake.
     /// </summary>
-    /// <remarks>
-    /// Nothing here arms anything: TLS client authentication is driven by the SERVER sending a
-    /// CertificateRequest. Loading a certificate only means we have an answer ready, so configuring
-    /// this against an origin that never asks costs a file read and changes no handshake.
-    /// </remarks>
     private static void ConfigureClientCertificate(nint ctx, TlsClientOptions options)
     {
         if (options.CertificateFile is null && options.PrivateKeyFile is null)
