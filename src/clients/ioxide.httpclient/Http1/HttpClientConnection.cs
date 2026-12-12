@@ -11,17 +11,15 @@ using ioxide.utils;
 namespace ioxide.httpclient;
 
 /// <summary>
-/// One keep-alive HTTP/1.1 connection whose connect, sends and receives all run on the owning
-/// reactor's ring and resume inline - the client mirror of the server's connection loop. Sends one
-/// request at a time (concurrency comes from the pool's connections, not from pipelining, which
-/// real servers handle unevenly).
+/// One keep-alive HTTP/1.1 connection on the owning reactor's ring. Sends one request at a time
+/// (concurrency comes from the pool's connections, not from pipelining, which real servers handle
+/// unevenly).
 ///
-/// Reactor thread only. The send/receive buffers are native and reused across requests; every
-/// response gets its own pooled copy, so this connection returns to the pool the moment the
-/// response is parsed rather than being pinned until the caller finishes reading.
+/// Reactor thread only. Every response gets its own pooled copy, so this connection returns to the
+/// pool the moment the response is parsed.
 ///
 /// C# forbids <c>await</c> inside an unsafe context, so the buffer pointers are touched only by
-/// the small non-async helpers below; the async methods stay pure control flow.
+/// the small non-async helpers below.
 /// </summary>
 internal sealed class HttpClientConnection : IDisposable
 {
@@ -40,10 +38,9 @@ internal sealed class HttpClientConnection : IDisposable
     private int _consumed;    // parsed prefix of those bytes
     private long _responseBytes;   // received for this response, so 1xx heads, chunk framing and trailers count too
 
-    // Glyph11's parse target, reused across requests - Clear() between, Dispose() at the end, so
-    // the header list's pooled arrays are rented once for the connection's life rather than per
-    // response. Its spans point into the receive buffer and stay valid only until the next
-    // receive, which is why ParseHead copies what the response keeps.
+    // Glyph11's parse target, reused so the header list's pooled arrays are rented once per
+    // connection. Its spans point into the receive buffer and stay valid only until the next
+    // receive, which is why TryParseHead copies what the response keeps.
     private readonly BinaryResponse _head = new();
     private readonly ParserLimits _limits;
 
@@ -92,9 +89,8 @@ internal sealed class HttpClientConnection : IDisposable
         _receiveCapacity = options.ReceiveBufferSize;
         _receive = (nint)NativeMemory.Alloc((nuint)_receiveCapacity);
 
-        // Memory<byte> cannot wrap a raw pointer, and Glyph11's zero-copy path slices whatever it
-        // is handed - without this view every header block would be copied into a managed array
-        // just to be parsed. Rebuilt only when the buffer moves.
+        // Memory<byte> cannot wrap a raw pointer: this view lets Glyph11 parse the receive buffer
+        // in place instead of a managed copy. Rebuilt only when the buffer moves.
         _receiveView = new UnmanagedMemoryManager((byte*)_receive, _receiveCapacity);
     }
 
@@ -187,8 +183,7 @@ internal sealed class HttpClientConnection : IDisposable
             _consumed = await ReadHeadAsync(response, request);
 
             // 1xx are INTERIM (103 Early Hints, 100 Continue): the real response follows on the
-            // same connection. Returning one as final would hand the caller a placeholder and
-            // leave the true response buffered for the NEXT request to misread.
+            // same connection.
             while (response.Status is >= 100 and < 200)
             {
                 response.ResetForInterim();
@@ -238,9 +233,8 @@ internal sealed class HttpClientConnection : IDisposable
         switch (framing.Framing)
         {
             // HEAD, 1xx, 204, 304 and a CONNECT tunnel all land here. The detector needs the
-            // request method to know that, which is why it is passed in: a HEAD response carries
-            // the Content-Length its body WOULD have had, so framing on the response alone reads
-            // the next response as this one's content.
+            // request method to know that: a HEAD response carries the Content-Length its body
+            // would have had.
             case BodyFraming.None:
                 response.SetBodyRange((0, 0));
                 break;
@@ -440,7 +434,7 @@ internal sealed class HttpClientConnection : IDisposable
             line = line[..extension].TrimEnd(" \t"u8);   // RFC 9112 allows whitespace before the ';'
         }
 
-        // Unsigned and whole: as an int, 80000000 and up parsed negative, and "0x5" and "5zz" as 0 and 5.
+        // Unsigned and whole: as an int, 80000000 and up parse negative, and "0x5" and "5zz" as 0 and 5.
         size = 0;
         if (!Utf8Parser.TryParse(line, out uint value, out int digits, 'x') || digits != line.Length
             || value > int.MaxValue)
@@ -471,12 +465,9 @@ internal sealed class HttpClientConnection : IDisposable
     /// not complete yet and more must be received.
     /// </summary>
     /// <remarks>
-    /// Structure and hardening are Glyph11's: bare LF, obs-fold, whitespace before the colon,
-    /// token and field-value charsets, duplicate and malformed Content-Length, the
-    /// Transfer-Encoding + Content-Length pair that lets a proxy and a client disagree about where
-    /// this response ends, and Transfer-Encoding from an HTTP/1.0 sender, which RFC 9112 6.1 calls
-    /// faulty framing. What stays here is what Glyph11 has no opinion on - copying the fields the
-    /// caller keeps, and connection reuse.
+    /// Structure and hardening (bare LF, obs-fold, charsets, Content-Length and Transfer-Encoding
+    /// framing) are Glyph11's. What stays here is what Glyph11 has no opinion on - copying the
+    /// fields the caller keeps, and connection reuse.
     /// </remarks>
     private unsafe int TryParseHead(HttpClientResponse response, HttpClientRequest request)
     {
@@ -526,9 +517,8 @@ internal sealed class HttpClientConnection : IDisposable
     }
 
     /// <summary>
-    /// Whether this connection can carry another request. Not a parsing question - Glyph11 reads
-    /// the field, RFC 9112 §9.3 decides what it means - and the default flips with the version:
-    /// HTTP/1.1 persists unless told to close, HTTP/1.0 closes unless told to persist.
+    /// Whether this response ends the connection (RFC 9112 §9.3). The default flips with the
+    /// version: HTTP/1.1 persists unless told to close, HTTP/1.0 closes unless told to persist.
     /// </summary>
     private bool ShouldClose()
     {
@@ -588,8 +578,8 @@ internal sealed class HttpClientConnection : IDisposable
         _receiveCapacity = (int)Math.Min(_receiveCapacity * 2L, _options.MaxResponseBytes);
         _receive = (nint)NativeMemory.Realloc((void*)_receive, (nuint)_receiveCapacity);
 
-        // Realloc can move the block, so the view handed to the parser has to be rebuilt. Reset is
-        // internal to ioxide, and this only happens when the buffer actually grows.
+        // Realloc can move the block, so the view handed to the parser is rebuilt (Reset is internal
+        // to ioxide).
         _receiveView = new UnmanagedMemoryManager((byte*)_receive, _receiveCapacity);
     }
 

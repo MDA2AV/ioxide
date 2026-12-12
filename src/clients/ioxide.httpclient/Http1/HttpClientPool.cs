@@ -137,9 +137,8 @@ public sealed class HttpClientPool : IDisposable
 
     private async ValueTask<HttpClientConnection> AcquireAsync()
     {
-        // One deadline for the whole acquire, not one per attempt. A refused connect completes in
-        // microseconds and wakes this waiter, so a per-attempt timer would be re-armed faster than
-        // it could ever elapse - the caller would spin here forever instead of failing.
+        // One deadline for the whole acquire, not one per attempt: a refused connect wakes this waiter
+        // within microseconds, so a per-attempt timer would be re-armed before it could ever elapse.
         long deadlineMs = Native.MonotonicMs + _options.AcquireTimeoutMs;
 
         while (true)
@@ -159,10 +158,9 @@ public sealed class HttpClientPool : IDisposable
                 return newest;
             }
 
-            // Honour the same backoff gate Sweep() does. Without it, a dead origin turns this loop
-            // into a connect() storm: open, refuse, wake, reopen - thousands of syscalls a second
-            // on the reactor thread. Behind the gate the ticker paces the retries instead. One open
-            // in flight per waiting request, so a burst that finds no connection opens in parallel.
+            // Honour the same backoff gate Sweep() does, or a dead origin turns this loop into a
+            // connect() storm on the reactor thread. One open in flight per waiting request, so a
+            // burst that finds no connection opens in parallel.
             if (_live < _options.PoolSize && _opening <= _waiters.Count && Native.MonotonicMs >= _reopenAtMs)
             {
                 StartOpen();
@@ -173,10 +171,8 @@ public sealed class HttpClientPool : IDisposable
                 throw new HttpClientException(AcquireTimeoutMessage());
             }
 
-            // No timer of its own: the sweep fails a waiter at its deadline. A Task.WhenAny with a
-            // Task.Delay ran the hand-over through the thread pool and back for every request that
-            // waited - most of them, in a pool that is the bottleneck. Completed from the reactor,
-            // this continuation yields to the reactor's own queue.
+            // No timer of its own: the sweep fails a waiter at its deadline, so the hand-over never
+            // leaves the reactor.
             var waiter = new TaskCompletionSource<HttpClientConnection?>();
             _waiters.Enqueue((waiter, deadlineMs));
 
@@ -248,10 +244,6 @@ public sealed class HttpClientPool : IDisposable
         {
             _live--;
             _reopenAtMs = Native.MonotonicMs + BackoffMs();
-
-            // Keep the reason, not just the log line. A caller that times out acquiring otherwise
-            // sees only "no connection within N ms", which cannot tell a rejected certificate from
-            // a refused connect - the two failures a TLS origin most needs distinguished.
             _lastOpenFailure = e.Message;
 
             Console.Error.WriteLine($"[httpclient] IOX-HTTPC-001 connect to {_options.Host}:{_options.Port} failed: {e.Message}");
@@ -280,9 +272,7 @@ public sealed class HttpClientPool : IDisposable
     {
         if (_disposed)
         {
-            return;   // AddTicker has no removal API, so a disposed pool must no-op: replenishing
-                      // here would reopen the connections Dispose just closed, for the rest of the
-                      // reactor's life.
+            return;   // AddTicker has no removal API: replenishing here would reopen what Dispose closed
         }
 
         // Every tick, whatever SweepIntervalMs says: an acquire deadline is this pool's only timer.
