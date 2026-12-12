@@ -261,7 +261,7 @@ public sealed class PgConnection : IDisposable
     }
 
     // The send buffer and the waiter queue are the reactor's, so a query from another thread is made
-    // there. Out of line, so the reactor's submit compiles as it did before the check.
+    // there. Out of line, so this cold path adds nothing to the reactor's own submit.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async ValueTask<PgResult> SubmitOnReactor(string sql, PgRowHandler? onRow)
     {
@@ -323,9 +323,8 @@ public sealed class PgConnection : IDisposable
         return new ValueTask<PgResult>(pending, pending.Version);
     }
 
-    // Drains the staged send buffer; picks up commands appended while a send was in flight, and
-    // reclaims the sent prefix every cycle so the buffer doesn't march to capacity under a sustained
-    // submit rate (it is append-only, and resetting only on a full drain rarely happens under load).
+    // Drains the staged send buffer, picking up commands appended while a send was in flight. The sent
+    // prefix is reclaimed every cycle: under a sustained submit rate the buffer rarely drains fully.
     private async Task SenderLoopAsync()
     {
         try
@@ -344,9 +343,8 @@ public sealed class PgConnection : IDisposable
                     _sendOffset += n;
                 }
 
-                // The snapshot is fully sent and nothing is in flight, so the consumed prefix is free:
-                // slide any bytes appended during the send to the front and continue from there. The
-                // reactor is single-threaded, so no append interleaves with this move.
+                // The snapshot is fully sent and nothing is in flight, so the consumed prefix is free.
+                // The reactor is single-threaded, so no append interleaves with this move.
                 int tail = _sendEnd - end;
                 if (tail > 0)
                 {
@@ -469,9 +467,9 @@ public sealed class PgConnection : IDisposable
         }
     }
 
-    // Reactor-thread (pool ticker): if the oldest in-flight command is older than the timeout, tear
-    // the connection down - fail its waiters with a diagnostic error and mark it broken. The pool then
-    // disposes it, and shutting the socket down completes the stuck ring recv/send. Returns true if it timed out.
+    // Reactor thread (pool ticker): once the oldest in-flight command is older than the timeout, fail
+    // its waiters and mark the connection broken. The pool then disposes it, and shutting the socket
+    // down completes the stuck ring recv/send. Returns true if it timed out.
     internal bool CheckTimeout(long nowMs, int timeoutMs, string host, ushort port)
     {
         if (timeoutMs <= 0 || _inflight.Count == 0)
