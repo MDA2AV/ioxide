@@ -10,14 +10,12 @@ namespace ioxide.nghttp3;
 /// nghttp3 pulls them out when it has room to send, instead of the whole body being handed over
 /// at once.
 ///
-/// It is an <see cref="IBufferWriter{T}"/> on purpose. That is the shape a serializer, a file
-/// copy or a framework's response sink already writes into, so a caller streaming a response
-/// needs no adapter - <c>GetSpan</c>/<c>Advance</c>/<c>FlushAsync</c> and nothing else.
+/// An <see cref="IBufferWriter{T}"/>, the shape a serializer or a stream copy already writes into:
+/// <c>GetSpan</c>/<c>Advance</c>/<c>FlushAsync</c> and nothing else.
 ///
-/// Chunks live in NATIVE memory. nghttp3 keeps the pointer it is handed until the bytes are
-/// copied into the egress buffer, so a managed array could be moved by a GC in between; native
-/// blocks cannot. They are recycled as soon as nghttp3 reports them written, which is what keeps
-/// memory bounded by the flush size rather than by the response.
+/// Chunks live in NATIVE memory, which a GC cannot move while nghttp3 holds the pointer, and are
+/// recycled as soon as nghttp3 reports them written: memory is bounded by the flush size rather
+/// than by the response.
 /// </summary>
 /// <remarks>One caller at a time, on any thread, though <see cref="ResetStreamAsync"/> may cut in: what reaches the connection runs on its reactor.</remarks>
 public sealed class Nghttp3ResponseWriter : IBufferWriter<byte>
@@ -34,16 +32,10 @@ public sealed class Nghttp3ResponseWriter : IBufferWriter<byte>
     private int _stagingCapacity;
     private int _staged;
 
-    // Managed backing for GetMemory, copied into the staging block on Advance.
-    //
-    // GetSpan can hand out the native block directly, because a Span cannot cross an await. A
-    // Memory can - and awaiting a read into one is the only reason a caller asks for a Memory at
-    // all. The native block is not stable across that await: a flush swaps it with the in-flight
-    // block, and connection teardown frees every writer's block without waiting for handlers that
-    // are still parked. A read completing afterwards would land in memory that had moved or been
-    // freed. A pooled array cannot be pulled out from under an outstanding Memory - the GC keeps
-    // it alive for as long as the Memory refers to it - and the copy costs one memcpy on a path
-    // that is copying already.
+    // Managed backing for GetMemory, copied into the staging block on Advance. GetSpan can hand
+    // out the native block, because a Span cannot cross an await; a Memory can, and the native
+    // block is not stable across one - a flush swaps it, and connection teardown frees it under a
+    // parked handler. A pooled array stays alive for as long as the Memory refers to it.
     private byte[]? _memoryScratch;
     private bool _memoryOutstanding;
 
@@ -76,9 +68,8 @@ public sealed class Nghttp3ResponseWriter : IBufferWriter<byte>
     }
 
     /// <summary>
-    /// Take this writer for another stream, keeping its buffers. A response costs a writer and a
-    /// staging block; allocating both per request is what made the streamed path heavier than the
-    /// buffered one, and neither depends on the stream they were used for.
+    /// Take this writer for another stream, keeping its buffers: neither depends on the stream they
+    /// were used for.
     /// </summary>
     internal void Reset(long streamId)
     {
@@ -194,12 +185,6 @@ public sealed class Nghttp3ResponseWriter : IBufferWriter<byte>
     /// A buffer to fill, as <see cref="Memory{T}"/>. <see cref="Advance"/> copies what was written
     /// into the staging block.
     /// </summary>
-    /// <remarks>
-    /// This used to throw, which made the writer a non-conforming IBufferWriter, and the callers it
-    /// broke are not exotic: a Stream reads into a Memory&lt;byte&gt; and cannot read into a
-    /// Span&lt;byte&gt;, so every "copy this stream to the response" helper reaches for GetMemory -
-    /// which is exactly how a framework serves a static file.
-    /// </remarks>
     public Memory<byte> GetMemory(int sizeHint = 0)
     {
         // A chunk, not the pool's 16-byte array: a stream copied in reads only as much as it is handed.
@@ -327,11 +312,8 @@ public sealed class Nghttp3ResponseWriter : IBufferWriter<byte>
         }
 
         // Mark the end and hand back. Waiting here for nghttp3 to actually take the last chunk
-        // would cost a reactor round trip on every response - including the one-chunk responses
-        // that need no waiting at all, which is what made a 13-byte streamed response slower than
-        // a 13-byte buffered one. The buffered path does not wait either: it submits, and the
-        // pass pumps it out. The staged buffer stays alive until the stream closes, so there is
-        // nothing to keep the handler around for.
+        // would cost a reactor round trip on every response, and the staged buffer stays alive
+        // until the stream closes, so there is nothing to keep the handler around for.
         _completed = true;
         if (_gone)
         {
