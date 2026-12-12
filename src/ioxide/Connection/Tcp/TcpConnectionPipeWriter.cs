@@ -105,11 +105,8 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     // for a send, on the releasing thread for a flush its connection closed under.
     void IFlushListener.OnFlushDone()
     {
-        // IsCompleted must include a closed connection, exactly as both synchronous paths above
-        // report it. This one did not, so a flush that PARKED on a real send and was then released
-        // by teardown told the caller the pipe was still open - and a caller doing the ordinary
-        // "write until IsCompleted" loop kept producing against a peer that had gone, which is the
-        // unbounded growth TcpConnection.DropStaged warns about.
+        // IsCompleted includes a closed connection, exactly as both synchronous paths above report it: a
+        // flush released by teardown stops a "write until IsCompleted" loop producing for a peer that has gone.
         _core.SetResult(new FlushResult(isCanceled: false, Completed || _conn.IsClosed));
     }
 

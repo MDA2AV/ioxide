@@ -17,7 +17,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         RunContinuationsAsynchronously = false,
     };
     // 0 idle, 1 armed (whole, and queued for the reactor), 2 with the kernel - which may read the slab until
-    // the send's final completion, so only that completion may end a flush in state 2 (#221, #244).
+    // the send's final completion, so only that completion may end a flush in state 2.
     private int _flushArmed;
     private int _flushInProgress;
 
@@ -120,14 +120,9 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     }
 
     // The connection is already torn down, so the staged bytes are dropped rather than kept:
-    // nothing will ever send them, and leaving the tail where it was made every later write append
-    // to a slab that only ever grew - a writer that keeps producing against a peer that has gone
-    // reaches gigabytes, because doubling the slab is the one thing that never fails.
-    //
-    // Segmented needs its own release, and zeroing the tail alone did nothing for it: once
-    // _inOverflow is set every write is routed to overflow rather than to the slab, so the
-    // growth continued one segment per fill. Clear() has always released them on recycle;
-    // this is the same release on the path that never reaches recycle.
+    // nothing will ever send them, and a writer that keeps producing against a peer that has gone
+    // would otherwise grow the slab, or Segmented's chain, without bound. Clear() releases the
+    // segments on recycle; this is the same release on the path that never reaches recycle.
     private void DropStaged()
     {
         WriteTail = 0;
@@ -165,8 +160,8 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         _flushListener = listener;
         Volatile.Write(ref FlushArmedMs, _reactor.NowMs);   // the send clock; before the arm, so the sweep sees both
 
-        // Refused where main refused it, before what the kernel may still be sending of the last one is touched: its length
-        // and its iovec, which the writes below are for. The guard keeps this from happening; the arm below checks again.
+        // Refused before what the kernel may still be sending of the last one is touched: its length and its iovec, which
+        // the writes below are for. The guard keeps this from happening; the arm below checks again.
         if (Volatile.Read(ref _flushArmed) != 0)
         {
             throw new InvalidOperationException("FlushAsync already armed.");

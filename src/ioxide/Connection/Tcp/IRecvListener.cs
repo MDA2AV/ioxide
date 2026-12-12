@@ -4,11 +4,8 @@ namespace ioxide;
 /// An adapter parked on a connection's read in place of an awaiter.
 /// </summary>
 /// <remarks>
-/// <see cref="TcpConnectionPipeReader"/> used to park on <see cref="TcpConnection.ReadAsync"/>'s
-/// value-task source and complete its own from that source's continuation: two sources, two
-/// continuation registrations and the interface calls between them, on every read that waits.
-/// Parked through <see cref="TcpConnection.TryReadOrPark"/> instead, the connection calls the reader
-/// directly, and the reader's own source - the one its caller awaits - is the only one left.
+/// Parked through <see cref="TcpConnection.TryReadOrPark"/>, the connection calls the reader directly, so a read
+/// that waits goes through one value-task source: the reader's own, the one its caller awaits.
 ///
 /// <see cref="TcpConnection.ReadAsync"/> parks the same way, with the connection as its listener: the
 /// read claims the connection's one read slot, readies its value task, then publishes itself there,

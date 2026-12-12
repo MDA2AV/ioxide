@@ -22,7 +22,7 @@ public sealed unsafe partial class TcpConnection
     private bool _flushVectored;       // pending flush spans segments -> SENDMSG instead of a plain SEND
 
     // Segments stay in _ov after their response, for this connection's next one, until recycle. Per connection,
-    // not per reactor: the flush orders their rent and return, which a pool shared between connections lacked (#402).
+    // not per reactor: the flush orders their rent and return, which a pool shared between connections lacked.
     private int _ovKept;
 
     // The bytes in every chained segment but the last, the one being written to: with WriteTail and the last's Used,
@@ -76,8 +76,7 @@ public sealed unsafe partial class TcpConnection
             int cap = (int)Math.Min(Math.Max((long)_baseSlabSize << Math.Min(k + 1, 6), need), room);
 
             // Allocated before the kept segment it replaces is freed, so an allocation that throws leaves that
-            // one as it was. Freed first, _ov[k] kept the freed block and its size, for the next spill to write
-            // into and the recycle to free a second time.
+            // one as it was, not a freed block in _ov[k] for the next spill to write into and the recycle to free again.
             nint ptr = (nint)NativeMemory.AlignedAlloc((nuint)cap, 64);
             if (k < _ovKept)
             {
@@ -115,9 +114,8 @@ public sealed unsafe partial class TcpConnection
     // Builds the stable iovec/msghdr describing [primary, overflow...] for a SENDMSG. Lazily allocates
     // and grows the iovec storage; the msghdr is allocated once and reused.
     //
-    // The msghdr names UIO_MAXIOV entries at most: the kernel refused one with more whole, so a response spilled into
-    // 1,024 segments or more sent nothing and lost its connection. The SENDMSG's completion then finds the flush not
-    // done and sends on from where it stopped (AdvanceIov), as it does after a short send.
+    // The msghdr names UIO_MAXIOV entries at most, as the kernel refuses a SENDMSG with more whole. The SENDMSG's
+    // completion then finds the flush not done and sends on from where it stopped (AdvanceIov), as after a short send.
     private void BuildIovec()
     {
         int n = 1 + _ovCount;
@@ -149,9 +147,8 @@ public sealed unsafe partial class TcpConnection
     }
 
     // Points the msghdr at the next entries to send, from _sendIovIndex: UIO_MAXIOV at most, the first of them one that
-    // holds a byte. An empty entry is a span asked for and never written to, and a SENDMSG that named only those sent
-    // nothing, which reads as a failed send: 1,024 of them in a row ended the flush with the connection closed and the
-    // rest unsent. One holds a byte while the flush isn't done, so the walk stops before n.
+    // holds a byte. An empty entry is a span asked for and never written to, and a SENDMSG that named only those would
+    // send nothing, which reads as a failed send. One holds a byte while the flush isn't done, so the walk stops before n.
     private void NameNext(int n)
     {
         while (_sendIovIndex < n && _iov[_sendIovIndex].iov_len == 0)
