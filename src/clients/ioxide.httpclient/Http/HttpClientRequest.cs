@@ -16,8 +16,8 @@ public static class HttpMethods
 /// build one per route and send it repeatedly, or keep a static instance for a hot path (nothing
 /// is retained after <see cref="HttpClientPool.SendAsync"/> returns).
 ///
-/// <c>host</c>, <c>content-length</c> and <c>connection</c> are written by the client - don't add
-/// them here. A CR, LF or NUL in the method, path or a field is refused with an ArgumentException.
+/// <c>host</c> and <c>content-length</c> are written by the client - don't add them here. A CR, LF
+/// or NUL in the method, path or a field is refused with an ArgumentException.
 /// </summary>
 public sealed class HttpClientRequest
 {
