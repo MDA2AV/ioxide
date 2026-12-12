@@ -375,6 +375,19 @@ internal void Clear()
       the fixed write slab; <code>FlushAsync</code> arms the flush IVTS and asks the reactor to submit
       the send. <code>CompleteFlush</code> (from the send CQE) resets the slab and resumes the
       handler. A <code>_flushInProgress</code> guard rejects writes mid-flush.</li>
+      <li><b>File send</b> - <code>SendFileAsync</code> flushes what is staged, then moves the file to the socket
+      through a pipe from the reactor's pool with <code>IORING_OP_SPLICE</code>, the file into the pipe and the pipe into
+      the socket, one client op at a time, so its bytes never enter the process. For the whole file it holds the flush's
+      state, the guard and the send in the kernel, so writes are refused, the FIN and a move wait, the connection's end
+      keeps the descriptor, and the send clock runs, restarted by each step that moves bytes; its end is a send's
+      (<code>FinishSend</code>). A splice runs in an io-wq worker, and one into a full socket waits there for the peer:
+      <code>SPLICE_F_NONBLOCK</code> doesn't reach the socket's send, and a nonblocking socket would turn io_uring's own
+      fallback for a SENDMSG, a blocking issue in io-wq, into a final <code>EAGAIN</code>. A reactor makes at most 32
+      pipes, one per file send in flight, rented before what was staged goes: past them a send answers
+      <code>-EAGAIN</code> with nothing sent. A pipe goes back to the pool empty, or is closed. Under kTLS a step of more
+      than one batch of the splice's (16 pages) stalls where the send buffer is no larger than the MSS: the batches'
+      <code>MSG_MORE</code> leaves TCP's tail held back while kTLS waits for room, until TCP's probe timer sends it.
+      Steps of 16 pages cost some 30% more CPU at the default buffers, so it is a documented limit.</li>
       <li><b>Which reactor</b> - <code>Reactor</code> is the one it is on, or on its way to
       (<a href="architecture.html#rebalance">connections that change reactors</a>);
       <code>Pinned</code> keeps it there. The life's generation and everything above go along with it; the

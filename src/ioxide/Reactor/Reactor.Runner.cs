@@ -246,6 +246,7 @@ public sealed unsafe partial class Reactor
         {
             pooled.Dispose();
         }
+        ClosePipes();   // one a file send still holds stays open, as that connection does
 
         // What a connection still held has queued, and what its reader took, points into the shared slab.
         if (TcpLive == 0)

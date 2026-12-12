@@ -187,6 +187,39 @@ public static class Handlers
         }
     }
 
+    // file (splice path): the same lookup, the body sent with the core TcpConnection.SendFileAsync, from the page cache to the
+    // socket through a pipe, behind the header written before it. This is the end-to-end coverage for that core API.
+    public static async Task FilesSplice(TcpConnection conn)
+    {
+        StaticAssets assets = conn.Reactor.GetService<StaticAssets>();
+
+        while (true)
+        {
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            string path = Wire.ReadPath(conn, snapshot);
+
+            using (StaticAssets.Lease lease = assets.Acquire())
+            {
+                if (lease.TryGet(path, out AssetCache.Asset asset))
+                {
+                    conn.Write(Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 200 X\r\nContent-Type: text/plain\r\nContent-Length: {asset.Length}\r\n\r\n"));
+                    await conn.SendFileAsync(asset.Fd, 0, asset.Length);
+                }
+                else
+                {
+                    Wire.Write(conn, 404, "missing");
+                    await conn.FlushAsync();
+                }
+            }
+
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
+        }
+    }
+
     // Answers with the authenticated identity, or "anonymous". Reading it is the whole point of
     // the feature: a server that can only enforce cannot authorise.
     public static Task TlsIdentity(TcpConnection connection)

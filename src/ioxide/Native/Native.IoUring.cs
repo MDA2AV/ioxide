@@ -27,6 +27,9 @@ public static unsafe partial class Native {
     public const byte IORING_OP_SEND   = 26;
     public const byte IORING_OP_RECV   = 27;
 
+    // Bytes between a pipe and a file or socket, without passing through the process; always run by an io-wq worker.
+    public const byte IORING_OP_SPLICE = 30;
+
     // Zero-copy send (kernel 6.0+): the NIC DMAs straight from the user buffer instead of the kernel
     // copying into skbuff. Posts the usual completion (with IORING_CQE_F_MORE set) and then a second
     // CQE (IORING_CQE_F_NOTIF) once the buffer can be reused.
@@ -63,6 +66,7 @@ public static unsafe partial class Native {
     public const int    EFD_CLOEXEC  = 0x80000;
     public const int    EFD_NONBLOCK = 0x800;
     public const uint   POLLIN       = 0x0001;
+    public const uint   POLLOUT      = 0x0004;
 
     // Setup flags. SINGLE_ISSUER tells the kernel only one thread will submit
     // to this ring (skips locking on the SQ). DEFER_TASKRUN defers completion

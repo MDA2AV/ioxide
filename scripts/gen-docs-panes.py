@@ -291,7 +291,10 @@ PANES = {
         "the copy. The sample refuses that combination rather than serving the file in the clear. "
         "Measured on one saturated reactor at 4 KiB, skipping the copy is worth <b>1.22&times;</b> "
         "cleartext and <b>1.21&times;</b> under kTLS; at 64 KiB the kernel's per-byte crypto "
-        "overtakes it and BoringSSL wins outright."),
+        "overtakes it and BoringSSL wins outright. From <code>spliceFrom</code> bytes up the file is not "
+        "read at all: <code>SendFileAsync</code> splices it from the page cache to the socket, and under "
+        "kTLS the kernel encrypts the pages as it takes them. Below that the kernel worker each splice "
+        "runs in costs more than the copy it saves, so the slab serves."),
 
     # ── the last hand-written code panes, now generated too ──────────────────────────────────
     "pipe": (

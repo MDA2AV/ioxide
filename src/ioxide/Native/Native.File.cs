@@ -18,6 +18,16 @@ public static unsafe partial class Native {
     [DllImport("libc", SetLastError = true)]
     public static extern long lseek(int fd, long offset, int whence);
 
+    internal const int O_NONBLOCK = 0x800;
+    internal const int F_SETPIPE_SZ = 1031;
+
+    // The pipes a file send splices through (TcpConnection.SendFileAsync): fds[0] the read end, fds[1] the write end.
+    [DllImport("libc", SetLastError = true)]
+    internal static extern int pipe2(int* fds, int flags);
+
+    [DllImport("libc", SetLastError = true)]
+    internal static extern int fcntl(int fd, int cmd, int arg);
+
     /// <summary>
     /// File size via seek-to-end (positional ring reads never use the file position).
     /// </summary>

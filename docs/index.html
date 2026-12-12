@@ -7485,6 +7485,11 @@ string tlsMode = &quot;none&quot;;
 // into the slab. Forced for openssl, which cannot use the slab path.
 bool buffered = false;
 
+// Files of at least this many bytes go out by splice (SendFileAsync) rather than through the slab.
+// Below about 40 KiB (16 KiB under kTLS) a splice&#x27;s kernel worker costs more CPU than the copy it
+// saves, measured on loopback. long.MaxValue for never. Cleartext and kTLS only, as the slab path.
+long spliceFrom = 64 * 1024;
+
 int reactors = Environment.ProcessorCount;   // one ring per reactor, one reactor per core
 
 
@@ -7589,7 +7594,12 @@ for (int i = 0; i &lt; threads.Length; i++)
                 // A request can ride in with the handshake&#x27;s final flight; serve it before parking
                 // in ReadAsync or the client waits on a response that never comes.
                 carry.Append(tls.DrainPlaintext());
-                await ServeAsync(conn, tls, carry, snapshot, buffered);
+                if (!await ServeAsync(conn, tls, carry, snapshot, buffered, spliceFrom))
+                {
+                    tls.Dispose();   // a body went out cut and the connection is aborted: no close_notify may follow it
+                    tls = null;
+                    return;
+                }
             }
 
             while (true)
@@ -7605,7 +7615,12 @@ for (int i = 0; i &lt; threads.Length; i++)
                     }
                 }
 
-                await ServeAsync(conn, tls, carry, snapshot, buffered);
+                if (!await ServeAsync(conn, tls, carry, snapshot, buffered, spliceFrom))
+                {
+                    tls?.Dispose();   // a body went out cut and the connection is aborted: no close_notify may follow it
+                    tls = null;
+                    return;
+                }
 
                 if (recv.IsClosed || (tls?.Closed ?? false))
                 {
@@ -7642,7 +7657,7 @@ using var reload = PosixSignalRegistration.Create(PosixSignal.SIGHUP, context =&
 
 Console.WriteLine($&quot;[file] {config.ReactorCount} reactors on :{config.Tcp.Port} - &quot;
                 + $&quot;{assets.Count} files under {assets.RootDir} &quot;
-                + $&quot;({(buffered ? &quot;buffer path&quot; : &quot;slab path&quot;)}, &quot;
+                + $&quot;({(buffered ? &quot;buffer path&quot; : spliceFrom == long.MaxValue ? &quot;slab path&quot; : $&quot;slab path, splice from {spliceFrom} B&quot;)}, &quot;
                 + $&quot;tls={tlsMode}, nothing cached)&quot;);
 
 foreach (Thread thread in threads)
@@ -7659,7 +7674,8 @@ static unsafe void Append(TlsSession? tls, in SpscRecvRing.Item item, Carry carr
 // One response per COMPLETE request in the carry, none for a partial one. Under kTLS the response
 // bytes go into the slab as plaintext and the kernel encrypts them on send, so both the slab and
 // buffer paths below are written exactly as they are for cleartext.
-static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, StaticAssets snapshot, bool buffered)
+// False once a body went out cut: the connection is aborted, and nothing may follow it.
+static async Task&lt;bool&gt; ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, StaticAssets snapshot, bool buffered, long spliceFrom)
 {
     int end;
     while ((end = carry.Span.IndexOf(&quot;\r\n\r\n&quot;u8)) &gt;= 0)
@@ -7687,6 +7703,13 @@ static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, S
                 {
                     await SendBufferedAsync(conn, tls, asset);
                 }
+                else if (asset.Length &gt;= spliceFrom)
+                {
+                    if (!await SendSpliceAsync(conn, tls, asset))
+                    {
+                        return false;
+                    }
+                }
                 else
                 {
                     await SendSlabAsync(conn, tls, asset);
@@ -7700,6 +7723,7 @@ static async Task ServeAsync(TcpConnection conn, TlsSession? tls, Carry carry, S
             await conn.FlushAsync();
         }
     }
+    return true;
 }
 
 
@@ -7716,6 +7740,34 @@ static async Task SendSlabAsync(TcpConnection conn, TlsSession? tls, AssetCache.
     int n = await conn.ReadFileAsync(asset.Fd, (int)asset.Length, fileOffset: 0);
     conn.AdvanceWrite(n);
     await conn.FlushAsync();
+}
+
+// Splice path, for the large files: the header goes into the slab, and SendFileAsync sends it, then
+// the file from the page cache to the socket through a pipe, never through the process. Under kTLS
+// the kernel encrypts the pages as it takes them. The slab keeps its size whatever the file&#x27;s.
+// False if the body went out cut.
+static async Task&lt;bool&gt; SendSpliceAsync(TcpConnection conn, TlsSession? tls, AssetCache.Asset asset)
+{
+    Span&lt;byte&gt; header = stackalloc byte[256];
+    Emit(conn, tls, header[..WriteHeader(header, asset.Path, asset.Length)]);
+
+    long sent = await conn.SendFileAsync(asset.Fd, 0, asset.Length);
+
+    // No pipe for it (-EAGAIN: its reactor has as many file sends in flight as it takes; -ENFILE, -EMFILE), and
+    // nothing sent, the header included: the slab path takes the file.
+    if (sent is -11 or -23 or -24)
+    {
+        int n = await conn.ReadFileAsync(asset.Fd, (int)asset.Length, fileOffset: 0);
+        conn.AdvanceWrite(n);
+        await conn.FlushAsync();
+    }
+    // All of it, or the connection ends: a body cut short can&#x27;t be told from the next response.
+    else if (sent != asset.Length)
+    {
+        conn.Abort();
+        return false;
+    }
+    return true;
 }
 
 // Buffer path: read into a reader buffer, then move those bytes on. The copy into the slab stands in
@@ -7854,7 +7906,7 @@ sealed class Carry
         _length -= count;
     }
 }</code></pre>
-    <p class="ex-foot">Every file under the root is opened <b>once</b> and the descriptors shared across reactors, read positionally off the ring - nothing locked, nothing cached in memory. The knob worth reading is <code>tlsMode</code>, because it decides whether the fast path is even legal, and the whole question is <em>what is the write slab supposed to hold when it is sent?</em> Cleartext: the slab IS the wire. <b>kTLS</b>: the slab holds plaintext and the kernel makes the records - so <code>ReadFileAsync</code> can still read the file straight into it and the bytes are never copied, on each connection whose <code>tls.KernelTx</code> says the kernel took it (one whose client's FIN came in with its Finished is BoringSSL's, and takes the buffer path). <b>BoringSSL</b>: the slab must hold ciphertext, so the body has to pass through <code>TlsSession.Write</code>, which needs a source buffer - and that buffer IS the copy. The sample refuses that combination rather than serving the file in the clear. Measured on one saturated reactor at 4 KiB, skipping the copy is worth <b>1.22&times;</b> cleartext and <b>1.21&times;</b> under kTLS; at 64 KiB the kernel's per-byte crypto overtakes it and BoringSSL wins outright.</p>
+    <p class="ex-foot">Every file under the root is opened <b>once</b> and the descriptors shared across reactors, read positionally off the ring - nothing locked, nothing cached in memory. The knob worth reading is <code>tlsMode</code>, because it decides whether the fast path is even legal, and the whole question is <em>what is the write slab supposed to hold when it is sent?</em> Cleartext: the slab IS the wire. <b>kTLS</b>: the slab holds plaintext and the kernel makes the records - so <code>ReadFileAsync</code> can still read the file straight into it and the bytes are never copied, on each connection whose <code>tls.KernelTx</code> says the kernel took it (one whose client's FIN came in with its Finished is BoringSSL's, and takes the buffer path). <b>BoringSSL</b>: the slab must hold ciphertext, so the body has to pass through <code>TlsSession.Write</code>, which needs a source buffer - and that buffer IS the copy. The sample refuses that combination rather than serving the file in the clear. Measured on one saturated reactor at 4 KiB, skipping the copy is worth <b>1.22&times;</b> cleartext and <b>1.21&times;</b> under kTLS; at 64 KiB the kernel's per-byte crypto overtakes it and BoringSSL wins outright. From <code>spliceFrom</code> bytes up the file is not read at all: <code>SendFileAsync</code> splices it from the page cache to the socket, and under kTLS the kernel encrypts the pages as it takes them. Below that the kernel worker each splice runs in costs more than the copy it saves, so the slab serves.</p>
   </div>
 </div>
 </section>

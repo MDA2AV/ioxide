@@ -173,10 +173,11 @@ public static class Env
     /// The static-file sample's own knobs, so bench/file-matrix.sh can drive every arm of the
     /// slab-vs-buffer matrix from a single build instead of rebuilding per cell.
     /// </summary>
-    public static void OverrideFile(ref string dir, ref bool buffered, ref string tlsMode)
+    public static void OverrideFile(ref string dir, ref bool buffered, ref string tlsMode, ref long spliceFrom)
     {
         dir = Str("PLAYGROUND_DIR", dir);
         buffered = Bool("PLAYGROUND_FILE_BUFFERED", buffered);
         tlsMode = Str("PLAYGROUND_FILE_TLS", tlsMode);
+        spliceFrom = Long("PLAYGROUND_FILE_SPLICE_FROM", spliceFrom);
     }
 }

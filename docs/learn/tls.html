@@ -295,7 +295,7 @@ if (tls.NegotiatedAlpn == "h2")
     <code>connection.Write</code> is only right where the kernel encrypts. That is the session's
     <code>KernelTx</code>, not the option's: a client whose FIN came in with its Finished is served by
     BoringSSL even with the option on. Anywhere BoringSSL encrypts, the connection's own writes
-    (<code>Write</code>, <code>GetSpan</code>, <code>ReadFileAsync</code>) put <b>cleartext on the
+    (<code>Write</code>, <code>GetSpan</code>, <code>ReadFileAsync</code>, <code>SendFileAsync</code>) put <b>cleartext on the
     wire</b>: nothing refuses them, so go by the session.</p>
     <table>
       <tr><th></th><th><code>KernelTx = true</code></th><th>default (BoringSSL)</th></tr>
@@ -307,7 +307,13 @@ if (tls.NegotiatedAlpn == "h2")
       <tr><td><code>sendfile</code> / NIC offload</td><td><b>yes</b></td><td>no</td></tr>
     </table>
     <p>That last row is the reason kTLS exists, and it is the one thing the numbers below cannot
-    see - they are loopback, with no NIC and no <code>sendfile</code> anywhere in the path.</p>
+    see - they are loopback, with no NIC and no <code>sendfile</code> anywhere in the path. In ioxide that row is
+    <code>TcpConnection.SendFileAsync</code>, on a connection whose <code>TlsSession.KernelTx</code> is true: it
+    splices a file's pages to the socket and the kernel encrypts them as it takes them, one pass over the bytes where a
+    read into the process and a send make two. A NIC that offloads TLS takes the pages themselves only on a socket
+    that sets <code>TLS_TX_ZEROCOPY_RO</code>, a promise that the file won't change while it is sent, which ioxide
+    doesn't make for you; without it the kernel copies them once. Measured on loopback, it cuts the CPU a 1 MiB file
+    costs by about 30%, and a 4 KiB one costs more that way (<a href="files.html#splice">Static files</a>).</p>
 
     <h2>kTLS: performance</h2>
     <p><b>Measured against plaintext, not against each other.</b> Requests per second, 4 reactors,
