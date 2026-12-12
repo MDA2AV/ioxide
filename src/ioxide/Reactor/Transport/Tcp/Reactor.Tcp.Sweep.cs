@@ -18,12 +18,8 @@ public sealed unsafe partial class Reactor
     private readonly int _sendTimeoutMs;
 
     /// <summary>
-    /// Native.MonotonicMs, refreshed once per loop pass rather than read per completion.
-    ///
-    /// The stamps this feeds are read by a sweep that runs four times a second, so a clock good to
-    /// one batch of completions is far finer than anything that consumes it - while reading the
-    /// real one per CQE put a vDSO call on both the recv and the send hot path, three per request,
-    /// and measured as a 4-9% throughput cost on the small-response samples.
+    /// Native.MonotonicMs, refreshed once per loop pass rather than read per completion: the stamps this feeds are read
+    /// by a sweep that runs four times a second, while a read per CQE cost 4-9% of throughput on small responses.
     /// </summary>
     internal long NowMs = Native.MonotonicMs;
 
@@ -165,33 +161,21 @@ public sealed unsafe partial class Reactor
     /// End one connection the sweep has condemned - and nothing more than that.
     /// </summary>
     /// <remarks>
-    /// shutdown() is what the PEER sees, and it is also what releases the connection: a
-    /// TcpConnection is held by two refs, the handler's and the reactor's, and the reactor's is
-    /// given up only when its outstanding operation completes. For an idle connection that is a
-    /// multishot recv against a peer saying nothing, which otherwise never completes; for a stalled
-    /// one it is a SEND the peer's closed window is holding, which otherwise never completes
-    /// either. Shutting the socket down ends both.
+    /// shutdown() is what the PEER sees, and it is also what releases the connection: the reactor's ref is given up only
+    /// when its outstanding operation completes, a multishot recv against a peer saying nothing or a SEND the peer's
+    /// closed window is holding, and shutting the socket down ends both. MarkClosed wakes a handler parked on a read or a
+    /// flush NOW, rather than one io_uring round trip later.
     ///
-    /// MarkClosed is what wakes a handler parked on a read or a flush NOW, with the closed state its
-    /// loop already knows how to handle, rather than one io_uring round trip later. The send being
-    /// timed out ends when shutdown() fails it: the slab is the kernel's until then.
+    /// It also cancels the connection's recv, because the shutdown alone doesn't always end it: a peer still sending
+    /// when the shutdown lands gets a reset, and the kernel can then leave a busy multishot recv uncompleted for good
+    /// (seen on 6.14, under a flood), holding the connection until the reactor stops. The cancel's -ECANCELED runs
+    /// CloseFromRecv, the same teardown the recv's own end runs. A recv that ended first leaves the cancel nothing to
+    /// find, and a recv that ends on its own afterwards is torn down instead of armed again (OnRecvEnded).
     ///
-    /// It also cancels the connection's recv, because the shutdown alone doesn't always end it. A peer still
-    /// sending when the shutdown lands gets a reset, and the kernel can then leave a multishot recv that was
-    /// busy at that moment uncompleted for good (seen on 6.14, under a flood). That holds the connection, its
-    /// descriptor and its slot until the reactor stops. The cancel's -ECANCELED runs CloseFromRecv, the same
-    /// teardown the recv's own end runs. A recv that ended first leaves the cancel nothing to find, and a recv
-    /// that ends on its own afterwards is torn down instead of armed again (OnRecvEnded).
-    ///
-    /// What this deliberately does NOT do is clear the table slot or release a ref. The teardown
-    /// those completions already run (CloseFromRecv, and the send path's res &lt;= 0 branch) is the
-    /// one that gets the refcount right, and it only runs once the kernel has finished with the
-    /// connection's slab. Releasing the reactor's ref here instead would let the connection reach
-    /// zero - and be recycled, with its slab freed or resized - while a SEND the kernel has not
-    /// given back still points into it.
-    ///
-    /// A parked recv (RearmStarvedRecvs) has no completion to wait for, and nothing to cancel, so
-    /// <see cref="TcpSweep"/> runs that teardown itself.
+    /// What this deliberately does NOT do is clear the table slot or release a ref: the teardown those completions run
+    /// (CloseFromRecv, and the send path's res &lt;= 0 branch) waits until the kernel has finished with the connection's
+    /// slab, which a release here could have recycled under a SEND still pointing into it. A parked recv has no
+    /// completion to wait for, so <see cref="TcpSweep"/> runs that teardown itself.
     /// </remarks>
     private void TcpSweepClose(TcpConnection conn)
     {
