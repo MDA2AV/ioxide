@@ -60,8 +60,7 @@ public sealed unsafe class Ring : IDisposable
     private static int SetupWithMemlockRetry(uint entries, IoUringParams* parameters)
     {
         // 5, 10, 20, 40, 80ms. Sized from the measured reclaim latency of a SINGLE ring - median
-        // ~20ms, tail 47ms under load - not from a burst, where one ring is always coming back
-        // within a few ms and a 30ms budget looked sufficient.
+        // ~20ms, tail 47ms under load.
         const int attempts = 6;
 
         int fd = io_uring_setup(entries, parameters);
@@ -80,7 +79,7 @@ public sealed unsafe class Ring : IDisposable
         => (int)((entries * (64 + 4) + entries * 2 * 16 + 4096) / 1024);
 
     // A failed setup in terms a host can act on: a bare "errno 22" sends people to limits and
-    // permissions first, when the usual cause is a kernel older than the setup flags (#270).
+    // permissions first, when the usual cause is a kernel older than the setup flags.
     internal static string DescribeSetupFailure(int errno, uint entries, string kernelRelease)
     {
         string failed = $"io_uring_setup failed with errno {errno} for a ring of {entries} entries on Linux {kernelRelease}";

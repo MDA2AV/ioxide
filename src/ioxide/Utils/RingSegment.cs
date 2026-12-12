@@ -3,8 +3,8 @@ using System.Buffers;
 namespace ioxide.utils;
 
 /// <summary>
-/// One segment of a multi-buffer ReadOnlySequence&lt;byte&gt; built by the
-/// TcpConnectionPipeReader when a single read spans more than one recv buffer.
+/// One segment of a multi-buffer ReadOnlySequence&lt;byte&gt; built by
+/// RingMemoryExtensions.ToReadOnlySequence when a snapshot spans more than one recv buffer.
 /// BufferId is carried for debugging; buffer return is driven off the held
 /// item list, not the segments.
 /// </summary>
