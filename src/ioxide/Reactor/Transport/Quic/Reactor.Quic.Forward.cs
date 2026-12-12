@@ -6,12 +6,12 @@ namespace ioxide;
 
 /// <summary>
 /// Cross-reactor delivery for QUIC: a datagram that lands on a reactor which does not own the
-/// connection it names is handed to the one that does. Issue #205.
+/// connection it names is handed to the one that does.
 ///
 /// Every reactor binds the QUIC port with SO_REUSEPORT and the kernel chooses between them by
 /// hashing the sender's address, which stops being the right answer the moment that address changes
 /// - a NAT rebind re-hashes to a reactor that has never heard of the connection, and its
-/// short-header packets used to be dropped.
+/// short-header packets would be dropped.
 ///
 /// The connection cannot move to meet the packet: the ngtcp2 conn, the picotls session and the
 /// streams are owned by one reactor thread. So the packet moves instead, over

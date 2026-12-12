@@ -7,23 +7,18 @@ namespace ioxide;
 /// outbound request is resumed inline on its own reactor thread, with no synchronization context
 /// and no cross-thread handoff.
 ///
-/// Two shapes, one mechanism:
+/// The first outbound connect opens a client UDP socket on an EPHEMERAL port (the kernel picks it),
+/// arms it on this reactor's ring, and joins the DCID demux, whether the reactor serves QUIC too or
+/// not. Being a client requires no listener, no fixed port and no connection factory.
 ///
-///   proxy      - the app already serves QUIC, so outbound connections share the configured QUIC
-///                socket and route back through the same DCID demux. Nothing extra is opened.
-///   standalone - no <see cref="ServerConfig.Quic"/> at all. The first outbound connect opens a
-///                client UDP socket on an EPHEMERAL port (the kernel picks it), arms it on this
-///                reactor's ring, and joins the same demux. Being a client requires no listener,
-///                no fixed port and no connection factory.
-///
-/// The one requirement that makes routing work either way: the connection ID the client asks the
+/// The one requirement that makes routing work: the connection ID the client asks the
 /// peer to address it by must be exactly <see cref="QuicLocalCidLength"/> bytes, because
 /// short-header packets carry no CID length on the wire and the demux slices that many.
 /// </summary>
 public sealed unsafe partial class Reactor
 {
-    // Index into _udpFds of the socket outbound connections use: the configured QUIC socket in the
-    // proxy shape, a lazily opened ephemeral one in the standalone shape. -1 = not resolved yet.
+    // Index into _udpFds of the socket outbound connections use, an ephemeral one opened on first
+    // use. -1 = not opened yet.
     private int _quicClientSocketIndex = -1;
 
     /// <summary>CID length a client with no QuicOptions mints - 8 bytes, matching the demux slice.</summary>
@@ -60,7 +55,7 @@ public sealed unsafe partial class Reactor
         return _udpFds[_quicClientSocketIndex];
     }
 
-    /// <summary>The local port outbound connections send from (ephemeral when standalone).</summary>
+    /// <summary>The local port outbound connections send from, an ephemeral one; 0 before the first opens it.</summary>
     public ushort QuicLocalPort => _quicClientSocketIndex >= 0 ? _udpFdPorts[_quicClientSocketIndex] : (ushort)0;
 
     /// <summary>CID length this reactor's demux slices - a client's own CID must match it.</summary>
