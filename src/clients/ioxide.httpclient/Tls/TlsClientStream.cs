@@ -13,10 +13,6 @@ namespace ioxide.httpclient;
 /// <remarks>
 /// Reactor thread only, and one operation at a time in each direction - the same contract the
 /// underlying <see cref="RingSocket"/> has, since each direction owns a single completion source.
-///
-/// The BoringSSL calls live in small synchronous helpers rather than inline: an <c>unsafe</c> method
-/// cannot contain an await, and the alternative (pointers held across a suspension) is exactly the
-/// shape that goes wrong when a continuation resumes on a different stack.
 /// </remarks>
 public sealed class TlsClientStream : IDisposable
 {
@@ -30,12 +26,8 @@ public sealed class TlsClientStream : IDisposable
     private readonly nint _wbio;   // ciphertext OUT: BoringSSL -> socket
 
     // One staging buffer PER DIRECTION, which is not an optimisation - it is required. RingSocket
-    // deliberately allows one send and one recv to be in flight at once (separate completion
-    // sources), and HTTP/2 uses exactly that: its pump sits parked in RecvAsync while a request
-    // submitted from elsewhere drains egress. With a single shared buffer those two hand the
-    // kernel the same address for a recv and a send simultaneously, so inbound record bytes land
-    // in the middle of an outbound record. The corruption only appears under concurrent
-    // multiplexed load, which is the one workload h2 exists for.
+    // allows one send and one recv to be in flight at once (separate completion sources), and with
+    // a single shared buffer inbound record bytes would land in the middle of an outbound record.
     private readonly nint _inbound;
     private readonly nint _outbound;
 
@@ -60,9 +52,8 @@ public sealed class TlsClientStream : IDisposable
     {
         TlsClientOptions options = context.Options;
 
-        // Everything from here to the constructor is unowned: the stream that would free it does
-        // not exist yet, and ClientTransport hands the socket over on the understanding that the
-        // stream closes it on failure. So each step that can throw unwinds explicitly.
+        // Everything from here to the constructor is unowned, the socket included (the caller hands
+        // it over for the stream to close on failure), so each step that can throw unwinds explicitly.
         if (context.IsDisposed)
         {
             socket.Dispose();   // a RingHttpClient its reactor's stop disposed freed the context while this connect ran
@@ -122,8 +113,7 @@ public sealed class TlsClientStream : IDisposable
     }
 
     // SNI and the verification name are two different things and both are needed: SNI tells the
-    // origin which certificate to send, SSL_set1_host checks the one it actually sent. Setting only
-    // the first is the classic way to end up with encryption and no authentication.
+    // origin which certificate to send, SSL_set1_host checks the one it actually sent.
     private static unsafe void ConfigureNames(nint ssl, TlsClientOptions options, string serverName)
     {
         // An address is not a host name: it is checked against the certificate's iPAddress names
@@ -244,14 +234,10 @@ public sealed class TlsClientStream : IDisposable
         int written = SslWrite(buffer, length, out int err);
         if (written <= 0)
         {
-
             // WANT_READ on a WRITE means TLS 1.3 post-handshake traffic (a KeyUpdate, a session
-            // ticket) has to be read before the write can proceed. Deliberately not handled by
-            // reading here: RingSocket has ONE receive completion source, and in a full-duplex
-            // client the read side belongs to someone else - h2's pump sits parked on it. Issuing
-            // a recv from the send path would alias that source, which is the same class of bug as
-            // sharing a staging buffer. Whoever owns the read side feeds the BIO; the caller
-            // retries.
+            // ticket) has to be read before the write can proceed. Not read here: RingSocket has ONE
+            // receive completion source, and whoever owns the read side may be parked on it. That
+            // owner feeds the BIO; the caller retries.
             if (err == BoringSsl.SSL_ERROR_WANT_READ)
             {
                 throw new IOException(
@@ -305,9 +291,8 @@ public sealed class TlsClientStream : IDisposable
             int received = await _socket.RecvAsync(_inbound, CiphertextBufferSize);
             if (received <= 0)
             {
-                // A peer that vanished without close_notify is a truncation, but callers already
-                // treat 0 as end-of-stream and the HTTP layers above detect a short response
-                // themselves, so it is reported the same way rather than thrown.
+                // A peer that vanished without close_notify is a truncation, returned as the socket
+                // reported it rather than thrown: the HTTP layer above detects a short response itself.
                 _peerClosed = true;
                 return received;
             }
@@ -342,7 +327,7 @@ public sealed class TlsClientStream : IDisposable
         }
     }
 
-    // --- the pointer-facing edge ----------------------------------------------------------------
+    // --- the pointer-facing edge (no await inside any of these) ---------------------------------
 
     private static unsafe nint AllocateCiphertextBuffer() => (nint)NativeMemory.Alloc(CiphertextBufferSize);
 
@@ -380,13 +365,10 @@ public sealed class TlsClientStream : IDisposable
         }
         _disposed = true;
 
-        // A best-effort close_notify so the peer can tell a finished stream from a truncated one.
-        // It reaches the write BIO but is not flushed: this is teardown, and nothing here awaits.
-        //
-        // Not on a handshake that never finished, though. There is no session to end, and
-        // SSL_shutdown says so by failing and leaving "shutdown while in init" on the error queue -
-        // which belongs to the reactor, not to this connection, so it becomes the next pooled
-        // connection's fatal error.
+        // SSL_shutdown's close_notify reaches the write BIO but is not flushed: this is teardown,
+        // and nothing here awaits. Not on a handshake that never finished: SSL_shutdown fails there
+        // and leaves "shutdown while in init" on the error queue, which belongs to the reactor, not
+        // to this connection, so it would become the next pooled connection's fatal error.
         if (!_peerClosed && BoringSsl.SSL_in_init(_ssl) == 0)
         {
             if (BoringSsl.SSL_shutdown(_ssl) < 0)
