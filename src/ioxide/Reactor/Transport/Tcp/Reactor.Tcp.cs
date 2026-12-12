@@ -565,18 +565,7 @@ public sealed unsafe partial class Reactor
     }
 
     // A ring per connection: a buffer in it the kernel can still fill, at its head part filled or behind it untouched.
-    private bool HasFreeBuffer(TcpConnection conn)
-    {
-        bool[]? done = conn.KernelDone;
-        for (int bid = 0; done is not null && bid < done.Length; bid++)
-        {
-            if (!done[bid])
-            {
-                return true;
-            }
-        }
-        return false;
-    }
+    private bool HasFreeBuffer(TcpConnection conn) => conn.KernelDone is { } done && done.AsSpan().Contains(false);
 
     // Nobody will read a connection its handler let go, and its recv needs a buffer to reach the peer's close, which
     // is what tears it down. So what it holds goes back.
