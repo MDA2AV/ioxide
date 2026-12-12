@@ -1,8 +1,5 @@
 using System.Buffers;
 
-using System.Runtime.CompilerServices;
-
-
 namespace ioxide.httpclient;
 
 /// <summary>
