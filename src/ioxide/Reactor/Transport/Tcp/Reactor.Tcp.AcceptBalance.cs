@@ -16,6 +16,9 @@ public sealed unsafe partial class Reactor
     /// <summary>How much less busy, in points, the one it hands a socket to has to be: within this the two count as even.</summary>
     private const int ForwardGapPercent = 10;
 
+    /// <summary>A reading older than this is a reactor stuck in something, which is handed nothing.</summary>
+    private const int ReadingStaleMs = 2 * TickMs;
+
     // The reactors sharing one ServerConfig, by ShardIndex. Empty with the option off, which is all an accept looks at then.
     private static readonly ConditionalWeakTable<ServerConfig, Reactor?[]> AcceptFleets = new();
     private Reactor?[] _acceptFleet = [];
@@ -102,7 +105,7 @@ public sealed unsafe partial class Reactor
 
     // Its last reading; none for a reactor that is stopping, stuck in something (its tick overdue), or out of group ids.
     private int LoadAsTarget(Reactor? reactor)
-        => reactor is null || reactor._stopRequested || NowMs - Volatile.Read(ref reactor._cpuReadAtMs) > LoadStaleMs
+        => reactor is null || reactor._stopRequested || NowMs - Volatile.Read(ref reactor._cpuReadAtMs) > ReadingStaleMs
             || (reactor._incremental && Volatile.Read(ref reactor._freeGidCount) <= 0)
             ? int.MaxValue
             : Volatile.Read(ref reactor._cpuPercent);
