@@ -127,6 +127,8 @@ public sealed unsafe partial class Reactor
         _port = _tcp.Port;
         _ringEntries = config.RingEntries;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.OpSlots);
+        ArgumentOutOfRangeException.ThrowIfNegative(config.PassSliceMs, "config.PassSliceMs");
+        _passSliceMs = config.PassSliceMs;
 
         // Here rather than at first use, which for most of these is the first accept, inside CQE
         // dispatch, where a bad value ends or hangs the reactor (#102).

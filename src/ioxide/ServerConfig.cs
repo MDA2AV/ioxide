@@ -19,6 +19,22 @@ public sealed record ServerConfig
     public uint RingEntries { get; init; } = 8192;
 
     /// <summary>
+    /// How long, in milliseconds, a reactor goes on through the completions of one pass before it hands the kernel the
+    /// sends those completions queued and runs the tickers that are due. 5 by default; 0 turns it off.
+    ///
+    /// A pass runs every completion the ring has ready before its next wait, and the sends they queue reach the kernel
+    /// only at that wait, the tickers run only after it: with quick handlers, microseconds later. A handler that holds its
+    /// reactor (CPU work done inline, a call that blocks) stretches the pass, and a response queued before it waits for
+    /// the rest of the pass, done or not. With a slice it waits at most for the handler that runs past the slice: a
+    /// handler is never stopped part way, so a 5 ms one still holds what came before it for 5 ms.
+    ///
+    /// Read on ioxide's millisecond clock (CLOCK_MONOTONIC_COARSE, a vDSO read of about 2 ns after each completion of a
+    /// pass but its last), so the slice is only as fine as the kernel's tick. What is posted to the reactor runs outside
+    /// it, between passes.
+    /// </summary>
+    public int PassSliceMs { get; init; } = 5;
+
+    /// <summary>
     /// Slots each reactor's table of in-flight ring operations starts with: every timer, and every
     /// socket or file operation of the pg, redis, HTTP and file clients, holds one until it
     /// completes. The table doubles when it runs out, so this only sets where that first happens.

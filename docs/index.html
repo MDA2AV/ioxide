@@ -241,6 +241,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -467,6 +468,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -669,6 +671,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -866,6 +869,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -1003,6 +1007,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -1468,6 +1473,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -1652,6 +1658,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -1747,6 +1754,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -1833,6 +1841,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -1949,6 +1958,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                                              // io_uring rings/threads - one per core
     RingEntries    = 8192,                                                  // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                                     // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                                 // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                                             // bytes per shared recv buffer
     RecvSlots      = 4096,                                                  // shared recv buffer-ring depth
@@ -2843,6 +2853,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,
     RingEntries    = 8192,                                  // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                     // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                 // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -3024,6 +3035,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,   // one ring per reactor, one reactor per core
     RingEntries    = 8192,       // io_uring SQ/CQ depth
+    PassSliceMs    = 5,          // ms a pass runs its completions before it sends what they queued
     DualStack      = false,      // IPv4-only sockets; true binds dual-stack IPv6 (::)
     RecvBufferSize = 32 * 1024,  // bytes per slot in the shared TCP recv ring
     RecvSlots      = 4096,       // slots in that shared recv ring
@@ -3290,6 +3302,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -3461,6 +3474,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                          // io_uring rings/threads - one per core
     RingEntries    = 8192,                              // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                 // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                             // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                         // bytes per shared recv buffer
     RecvSlots      = 4096,                              // shared recv buffer-ring depth
@@ -3630,6 +3644,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,  // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -3737,6 +3752,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,  // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                 // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -3846,6 +3862,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,  // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -3985,6 +4002,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -4217,6 +4235,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -4384,6 +4403,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -4611,6 +4631,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -4831,6 +4852,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -4994,6 +5016,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,  // io_uring rings/threads - one per core
     RingEntries    = 8192,                                                        // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                                           // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                                       // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                                                   // bytes per shared recv buffer
     RecvSlots      = 4096,                                                        // shared recv buffer-ring depth
@@ -5084,6 +5107,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,  // io_uring rings/threads - one per core
     RingEntries    = 8192,                                                        // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                                           // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                                       // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                                                   // bytes per shared recv buffer
     RecvSlots      = 4096,                                                        // shared recv buffer-ring depth
@@ -5188,6 +5212,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,   // io_uring rings/threads - one per core
     RingEntries    = 8192,                                                        // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                                           // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                                       // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                                                   // bytes per shared recv buffer
     RecvSlots      = 4096,                                                        // shared recv buffer-ring depth
@@ -5285,6 +5310,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,   // io_uring rings/threads - one per core
     RingEntries    = 8192,                                                        // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                                           // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                                       // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                                                   // bytes per shared recv buffer
     RecvSlots      = 4096,                                                        // shared recv buffer-ring depth
@@ -5420,6 +5446,7 @@ var config = new ServerConfig
 {
     ReactorCount = reactors,
     RingEntries  = 8192,                         // SQ/CQ depth per ring
+    PassSliceMs  = 5,                            // ms a pass runs its completions before it sends what they queued
     DualStack    = false,
     Incremental  = null,                         // per-connection recv rings (6.12+) - see Tcp/Incremental
 
@@ -5535,6 +5562,7 @@ var config = new ServerConfig
 {
     ReactorCount = reactors,
     RingEntries  = 8192,                         // SQ/CQ depth per ring
+    PassSliceMs  = 5,                            // ms a pass runs its completions before it sends what they queued
     DualStack    = false,
     Incremental  = null,                         // per-connection recv rings (6.12+) - see Tcp/Incremental
 
@@ -5655,6 +5683,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,  // one ring per reactor, one reactor per core
     RingEntries    = 8192,       // io_uring SQ/CQ depth
+    PassSliceMs    = 5,          // ms a pass runs its completions before it sends what they queued
     DualStack      = false,      // IPv4-only listeners; true binds dual-stack IPv6 (::)
     RecvBufferSize = 32 * 1024,  // bytes per slot in the shared TCP recv ring
     RecvSlots      = 4096,       // slots in that shared recv ring
@@ -5902,6 +5931,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,
     RingEntries    = 8192,       // SQ/CQ depth per ring
+    PassSliceMs    = 5,          // ms a pass runs its completions before it sends what they queued
     DualStack      = false,      // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,  // bytes per shared recv buffer
     RecvSlots      = 4096,       // shared recv buffer-ring depth
@@ -6182,6 +6212,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,
     RingEntries    = 8192,       // SQ/CQ depth per ring
+    PassSliceMs    = 5,          // ms a pass runs its completions before it sends what they queued
     DualStack      = false,      // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,  // bytes per shared recv buffer
     RecvSlots      = 4096,       // shared recv buffer-ring depth
@@ -6386,6 +6417,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,
     RingEntries    = 8192,       // SQ/CQ depth per ring
+    PassSliceMs    = 5,          // ms a pass runs its completions before it sends what they queued
     DualStack      = false,      // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,  // bytes per shared recv buffer
     RecvSlots      = 4096,       // shared recv buffer-ring depth
@@ -6554,6 +6586,7 @@ var config = new ServerConfig
 {
     ReactorCount = reactors,
     RingEntries  = 8192,                         // io_uring SQ/CQ depth
+    PassSliceMs  = 5,                            // ms a pass runs its completions before it sends what they queued
     DualStack    = false,                        // true = one AF_INET6 socket takes v6 + v4-mapped
 
     // Shared recv ring - the default mode, used while Incremental is null.
@@ -6683,6 +6716,7 @@ var config = new ServerConfig
 {
     ReactorCount = reactors,
     RingEntries  = 8192,                         // io_uring SQ/CQ depth
+    PassSliceMs  = 5,                            // ms a pass runs its completions before it sends what they queued
     DualStack    = false,                        // true = one AF_INET6 socket takes v6 + v4-mapped
 
     // Shared recv ring - the default mode, used while Incremental is null.
@@ -6866,6 +6900,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -7099,6 +7134,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,  // io_uring rings/threads - one per core
     RingEntries    = 8192,                                                        // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                                           // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                                       // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                                                   // bytes per shared recv buffer
     RecvSlots      = 4096,                                                        // shared recv buffer-ring depth
@@ -7306,6 +7342,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                             // io_uring rings/threads - one per core
     RingEntries    = 8192,                                 // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                    // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                            // bytes per shared recv buffer
     RecvSlots      = 4096,                                 // shared recv buffer-ring depth
@@ -7517,6 +7554,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,                                                    // io_uring rings/threads - one per core
     RingEntries    = 8192,                                                        // SQ/CQ depth per ring
+    PassSliceMs    = 5,                                                           // ms a pass runs its completions before it sends what they queued
     DualStack      = false,                                                       // true = one IPv6 socket also accepts IPv4-mapped
     RecvBufferSize = 32 * 1024,                                                   // bytes per shared recv buffer
     RecvSlots      = 4096,                                                        // shared recv buffer-ring depth
