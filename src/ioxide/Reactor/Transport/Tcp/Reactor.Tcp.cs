@@ -453,10 +453,10 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    // A socket accepted here, or by a busier reactor that reserved its group id here (reserved), becomes a connection of
-    // this reactor's, and its handler starts. The mode branch picks the buffer-ring wiring; _incremental is readonly for
-    // the reactor's lifetime, so it predicts perfectly.
-    private void StartConnection(int clientFd, ushort port, bool reserved = false)
+    // A socket accepted here, or by a busier reactor that handed it here, becomes a connection of this reactor's, and its
+    // handler starts. The mode branch picks the buffer-ring wiring; _incremental is readonly for the reactor's lifetime,
+    // so it predicts perfectly.
+    private void StartConnection(int clientFd, ushort port)
     {
         // A ring per connection holds a delivery per buffer at most in its queue (TryExtendRecv), sized for them.
         TcpConnection conn = _pool.TryPop(out var pooled)
@@ -468,14 +468,9 @@ public sealed unsafe partial class Reactor
         ushort bgid;
         if (_incremental)
         {
-            // No ring at the gid cap or short of locked memory: shed this connection, not the reactor. One handed here has
-            // its gid reserved, so only locked memory can have run out, which the setup reports for the others.
-            if (!SetupConnectionBufRing(conn, reserved))
+            // No ring at the gid cap or short of locked memory: shed this connection, not the reactor.
+            if (!SetupConnectionBufRing(conn))
             {
-                if (reserved)
-                {
-                    ReportNoLockedMemory();
-                }
                 _pool.Push(conn);   // never tracked nor handed out
                 close(clientFd);
                 return;

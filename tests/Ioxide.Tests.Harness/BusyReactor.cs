@@ -46,14 +46,21 @@ public sealed class BusyReactor : IDisposable
     public static void AwaitReading(Reactor reactor, int percent = 90)
     {
         int busiest = 0;
-        if (!SpinWait.SpinUntil(() => (busiest = Math.Max(busiest, CpuPercent(reactor))) >= percent, 10_000))
+        if (!SpinWait.SpinUntil(() => (busiest = Math.Max(busiest, Volatile.Read(ref CpuPercentOf(reactor)))) >= percent, 10_000))
         {
             throw new SkipException($"reactor {reactor.ShardIndex} read {busiest}% of a CPU at most, short of {percent}%");
         }
     }
 
-    /// <summary>The share of its last tick its thread was on a CPU, as it read it.</summary>
-    public static int CpuPercent(Reactor reactor) => Volatile.Read(ref CpuPercentOf(reactor));
+    /// <summary>At the end of a test that expects nothing to be handed on: skipped unless the reactor still reads busy.</summary>
+    public static void SkipUnlessStill(Reactor reactor, int percent = 50)
+    {
+        int now = Volatile.Read(ref CpuPercentOf(reactor));
+        if (now < percent)
+        {
+            throw new SkipException($"reactor {reactor.ShardIndex} read {now}% of a CPU by the end, short of {percent}%");
+        }
+    }
 
     public void Dispose()
     {

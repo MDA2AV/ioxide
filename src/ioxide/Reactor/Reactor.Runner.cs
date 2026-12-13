@@ -92,6 +92,8 @@ public sealed unsafe partial class Reactor
         }
         catch (Exception e) when (OnFault is not null)
         {
+            LeaveAcceptFleet();   // first: no socket is handed to it while OnFault runs
+
             // A refused ring takes no op from here on, from OnFault on this thread either, where one would reach no ring.
             // Only then: after any other fault a connection handed over while OnFault runs is still taken, for the teardown
             // to close.

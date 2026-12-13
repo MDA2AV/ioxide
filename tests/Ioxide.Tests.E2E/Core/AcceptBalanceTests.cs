@@ -50,12 +50,10 @@ internal static class AcceptBalanceTests
                         clients.Add(Moves.Connect(fleet.Port));
                         SpinWait.SpinUntil(() => fleet.A.AcceptsForwarded >= 3, 20);
                     }
-                    Assert.True(ArrivingAt(fleet.B) >= 3, $"{ArrivingAt(fleet.B)} sockets on their way, of {fleet.A.AcceptsForwarded} handed on");
                     fleet.B.Stop();
                 }
 
                 Assert.True(fleet.Threads[1].Join(5_000), "the stop never ended");
-                Assert.Equal(0, ArrivingAt(fleet.B));
                 Assert.Equal(0, Moves.SlotsOn(fleet.B));   // nothing of them was set up there
                 foreach (Socket client in clients)
                 {
@@ -89,39 +87,10 @@ internal static class AcceptBalanceTests
                     // the kernel gave it to the reactor with no room, which shed it
                 }
             }
+            BusyReactor.SkipUnlessStill(fleet.A);   // else it had room of its own, and nothing would go anyway
             Assert.True(servedByA == 5, $"the busy reactor served {servedByA} of what it accepted");
             Assert.Equal(0L, fleet.A.AcceptsForwarded);
         }, !TestServer.KernelAtLeast(6, 12));
-
-        // Within 10 points of each other the two count as even. A machine busy with other things can keep them further apart
-        // than that, and then it is the machine the test would measure.
-        runner.Test("accept balance: reactors evenly busy hand nothing on", () =>
-        {
-            using var fleet = new MoveFleet(2, MoveFleet.Tell, On(), moves: false);
-            using var busyA = new BusyReactor(fleet.A);
-            using var busyB = new BusyReactor(fleet.B);
-            BusyReactor.AwaitReading(fleet.A);
-            BusyReactor.AwaitReading(fleet.B);
-
-            int lowest = 100, highest = 0;
-            for (int i = 0; i < 40; i++)
-            {
-                using Socket client = Moves.Connect(fleet.Port);
-                Assert.Equal($"hello {i:D2}", MoveFleet.Exchange(client, $"hello {i:D2}")[1..]);
-                foreach (Reactor reactor in fleet.Reactors)
-                {
-                    int reading = BusyReactor.CpuPercent(reactor);
-                    (lowest, highest) = (Math.Min(lowest, reading), Math.Max(highest, reading));
-                }
-                Thread.Sleep(20);
-            }
-            long forwarded = fleet.A.AcceptsForwarded + fleet.B.AcceptsForwarded;
-            if (forwarded > 0 && highest - lowest >= 10)
-            {
-                throw new SkipException($"the two read from {lowest}% to {highest}%");
-            }
-            Assert.Equal(0L, forwarded);
-        });
     }
 
     private static ServerConfig On(ServerConfig? config = null)
@@ -144,9 +113,4 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_cpuReadAtMs")]
     private static extern ref long CpuReadAtOf(Reactor reactor);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_arriving")]
-    private static extern ref int ArrivingField(Reactor reactor);
-
-    private static int ArrivingAt(Reactor reactor) => Volatile.Read(ref ArrivingField(reactor));
 }

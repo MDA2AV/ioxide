@@ -50,6 +50,16 @@ internal static class AcceptBalanceTests
             }
         });
 
+        runner.Test("accept balance: a busy reactor hands on the share of what it accepts it is busier by", () =>
+        {
+            foreach ((int[] loads, int low, int high) in new (int[], int, int)[] { ([100, 0], 2_000, 2_000), ([100, 50], 800, 1_200), ([90, 80], 120, 330) })
+            {
+                Reactor[] fleet = Fleet(loads);
+                int handed = Enumerable.Range(0, 2_000).Count(_ => ForwardAccept(fleet[0], -1, 8080));
+                Assert.True(handed >= low && handed <= high, $"at [{string.Join(", ", loads)}] {handed} of 2,000 were handed on");
+            }
+        });
+
         runner.Test("accept balance: nothing goes between reactors that are evenly busy", () =>
         {
             foreach (int[] loads in new[] { new[] { 80, 80, 80, 80 }, [100, 95, 91, 100], [60, 55, 51, 59] })
@@ -129,7 +139,7 @@ internal static class AcceptBalanceTests
             Assert.True(AcceptFleetOf(b)[0] is null, "it did not leave");
         });
 
-        runner.Test("accept balance: in incremental mode a socket goes only to a reactor with a group id left, which is reserved for it", () =>
+        runner.Test("accept balance: in incremental mode a socket goes only to a reactor with a group id left", () =>
         {
             var config = new ServerConfig
             {
@@ -138,12 +148,9 @@ internal static class AcceptBalanceTests
             Reactor[] fleet = Fleet(config, 100, 0);
             FreeGidsOf(fleet[1]) = 1;
             Assert.True(ForwardAccept(fleet[0], -1, 8080), "it kept a socket the other had room for");
-            Assert.True(FreeGidsOf(fleet[1]) == 0 && ArrivingOf(fleet[1]) == 1 && fleet[0].AcceptsForwarded == 1,
-                $"{FreeGidsOf(fleet[1])} gids left, {ArrivingOf(fleet[1])} on their way, {fleet[0].AcceptsForwarded} forwarded");
-
+            FreeGidsOf(fleet[1]) = 0;
             Assert.True(!ForwardAccept(fleet[0], -1, 8080), "it handed a socket to one with no room for it");
-            Assert.True(FreeGidsOf(fleet[1]) == 0 && ArrivingOf(fleet[1]) == 1 && fleet[0].AcceptsForwarded == 1,
-                "a socket it kept was counted on its way");
+            Assert.True(fleet[0].AcceptsForwarded == 1, "a socket it kept was counted as handed on");
         });
 
         // Told it isn't stopping, the busy one posts the socket after its teardown has drained the queue for the last time.
@@ -201,9 +208,6 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_stopRequested")]
     private static extern ref bool StopRequestedOf(Reactor reactor);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_arriving")]
-    private static extern ref int ArrivingOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_postsClosed")]
     private static extern ref bool PostsClosedOf(Reactor reactor);

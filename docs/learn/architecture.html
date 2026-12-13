@@ -167,15 +167,13 @@
     lives.</p>
 
     <h2 id="balance-accepts">New connections and busy reactors</h2>
-    <p>The kernel hands each new connection to one reactor's listener by a hash of its addresses, so every
-    reactor gets about as many, however busy it is. With <code>Tcp.BalanceAccepts</code> (off by default)
-    each reactor reads, every tick, how much of it its thread spent on a CPU, and one that read half or more
-    hands each socket it accepts to the lighter of two other reactors picked at random, if that one read 10
-    points or more less; never to one that is stopping or whose tick is overdue. Only the descriptor travels,
-    through the other reactor's post queue, before the connection has a buffer, a recv or a handler: that
-    reactor sets it up, and its handler, a TLS handshake included, runs there from the start. It places new
-    connections only, so it suits a server whose connections come and go; a connection that turns busy once
-    placed is what <code>Tcp.Rebalance</code> moves.</p>
+    <p>The kernel hands each new connection to a reactor's listener by a hash of its addresses, however busy
+    that reactor is. With <code>Tcp.BalanceAccepts</code> (off by default) a reactor that spent half or more
+    of its last tick on a CPU hands each socket it accepts to the lighter of two other reactors picked at
+    random, if that one read 10 points or more less: not to the lightest of all, which every busy reactor
+    would pile onto until the next tick. Only the descriptor travels, through the other reactor's post queue,
+    before the connection has a buffer, a recv or a handler, so its handler, a TLS handshake included, runs
+    there from the start. A connection that turns busy once placed is what <code>Tcp.Rebalance</code> moves.</p>
 
     <h2 id="rebalance">Connections that change reactors</h2>
     <p>The kernel spreads connections over the listeners as they connect, so the busy ones can end up

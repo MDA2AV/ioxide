@@ -229,22 +229,18 @@ public sealed record TcpOptions
     public int RebalanceIntervalMs { get; init; } = 60_000;
 
     /// <summary>
-    /// Let a busy reactor hand a connection it accepts to a less busy one, among those sharing the
-    /// <see cref="ServerConfig"/>, before anything of the connection exists. Off by default.
+    /// Let a busy reactor hand a socket it accepts to a less busy one of the same <see cref="ServerConfig"/>, which sets the
+    /// connection up and runs its handler, a TLS handshake included, from the start. Off by default.
     ///
-    /// The kernel spreads new connections over the reactors by a hash of their addresses, so each gets about as many
-    /// whatever its load. With this on, each reactor reads every tick (~250 ms) how much of it its thread spent on a CPU.
-    /// One that read half or more hands each socket it accepts to the lighter of two other reactors picked at random, if
-    /// that one read 10 points or more less, and never to one that is stopping or whose tick is overdue. Only the socket
-    /// goes: the other reactor sets the connection up, and its handler, a TLS handshake included, runs there from the
-    /// start.
+    /// The kernel spreads new connections over the reactors by a hash of their addresses, whatever each one's load. With
+    /// this on, a reactor whose thread spent half or more of its last tick (~250 ms) on a CPU hands each socket it accepts
+    /// to the lighter of two other reactors picked at random, if that one read 10 points or more less.
     /// </summary>
     /// <remarks>
-    /// It places new connections only, so it suits a server whose connections come and go, and does nothing for a fixed
-    /// set of long-lived ones. A connection that turns busy once placed stays where it is: load that shifts among
-    /// established connections is what <see cref="Rebalance"/> moves, and the two can be on together. A reactor goes by its
-    /// thread's time on a CPU, so one whose handlers block reads less busy than it is. In incremental mode a connection is
-    /// handed only to a reactor with a group id left for it (<see cref="IncrementalOptions.MaxConnections"/>).
+    /// It places new connections only, so it does nothing for a fixed set of long-lived ones; moving a connection that
+    /// turns busy once placed is what <see cref="Rebalance"/> does, and the two can be on together. A reactor whose
+    /// handlers block reads less busy than it is. In incremental mode a socket goes only to a reactor with a group id left
+    /// (<see cref="IncrementalOptions.MaxConnections"/>).
     /// </remarks>
     public bool BalanceAccepts { get; init; } = false;
 }

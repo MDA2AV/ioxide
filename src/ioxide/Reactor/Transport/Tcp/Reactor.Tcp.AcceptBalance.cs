@@ -66,20 +66,13 @@ public sealed unsafe partial class Reactor
         _cpuNsAtRead = cpuNs;
     }
 
-    // False, and the socket stays. Its gid there is reserved first, and its arrival counted, so that a stop there waits for
-    // it or turns it away.
+    // False, and the socket stays. A stop there closes it, from the queue if need be (DrainStoppedPosts). Of what it accepts
+    // it hands on the share it is busier by: all of it next to an idle reactor, half next to one half as busy. All of it
+    // every time would leave the two swapped at the next tick when what it accepts is what keeps it busy.
     private bool ForwardAccept(int fd, ushort port)
     {
-        if (LessBusyPeer() is not { } target || (_incremental && !target.TryReserveGid()))
+        if (LessBusyPeer() is not { } target || Random.Shared.Next(_cpuPercent) >= _cpuPercent - Volatile.Read(ref target._cpuPercent))
         {
-            return false;
-        }
-        if (!target.ExpectArrival())
-        {
-            if (_incremental)
-            {
-                target.UnreserveGid();
-            }
             return false;
         }
 
@@ -107,9 +100,10 @@ public sealed unsafe partial class Reactor
         return Math.Min(firstLoad, secondLoad) > own - ForwardGapPercent ? null : firstLoad <= secondLoad ? first : second;
     }
 
-    // Its last reading; none for a reactor that is stopping, or stuck in something, its tick overdue.
+    // Its last reading; none for a reactor that is stopping, stuck in something (its tick overdue), or out of group ids.
     private int LoadAsTarget(Reactor? reactor)
         => reactor is null || reactor._stopRequested || NowMs - Volatile.Read(ref reactor._cpuReadAtMs) > LoadStaleMs
+            || (reactor._incremental && Volatile.Read(ref reactor._freeGidCount) <= 0)
             ? int.MaxValue
             : Volatile.Read(ref reactor._cpuPercent);
 
@@ -122,16 +116,11 @@ public sealed unsafe partial class Reactor
     // One that comes once the stop has begun is closed, as an accept is from the stop on.
     private void StartForwarded(Accepted accepted)
     {
-        Interlocked.Decrement(ref _arriving);
         if (_stopRequested)
         {
-            if (_incremental)
-            {
-                UnreserveGid();
-            }
             close(accepted.Fd);
             return;
         }
-        StartConnection(accepted.Fd, accepted.Port, reserved: true);
+        StartConnection(accepted.Fd, accepted.Port);
     }
 }
