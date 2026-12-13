@@ -31,8 +31,9 @@ internal static class RebalanceTests
             Reactor.Assignment? assignment = AssignmentOf(fleet[0]);
             Assert.True(assignment is { Count: 2 } && ReferenceEquals(assignment.Takers[0], fleet[1]) && ReferenceEquals(assignment.Takers[1], fleet[3]),
                 "94 does not give to the two at 20");
-            Assert.Equal(200L, assignment.Budget[0]);   // half of 54 points: 20, up to the average, and the 7 left
+            Assert.Equal(200L, assignment!.Budget[0]);   // half of 54 points: 20, up to the average, and the 7 left
             Assert.Equal(70L, assignment.Budget[1]);
+            Assert.Equal(0.027, assignment.PickPerWeight);   // the 270 to go, over its squared weights' 10,000
             Assert.True(GiverOf(fleet[2]) is null && GiverOf(fleet[4]) is null, "30 or 36 was given to, with nothing left to give");
         });
 
@@ -81,16 +82,23 @@ internal static class RebalanceTests
             Assert.True(GiverOf(fleet[9]) is null && GiverOf(fleet[10]) is null, "a ninth taker was given to");
         });
 
-        runner.Test("rebalance: the average counts a saturated reactor by its load, so its takers are filled up to where the load evens out", () =>
+        runner.Test("rebalance: a saturated giver sheds all of its distance from the average, filling its takers up to where they would give", () =>
         {
-            Reactor[] fleet = Fleet([1_000, 1_000, .. Enumerable.Repeat(11, 62)]);   // an average of 41
+            Reactor[] fleet = Fleet([100, 100, .. Enumerable.Repeat(11, 62)]);   // an average of 13, given from 23
             TickAt(fleet[2], Look + 1);
-            Assert.True(AssignmentOf(fleet[0]) is { Count: 8 } a && AssignmentOf(fleet[1]) is { Count: 8 } b && a.Budget[7] == 300 && b.Budget[7] == 300,
-                "the two saturated ones don't give eight takers 30 points each");
+            Assert.True(AssignmentOf(fleet[0]) is { Count: 8 } a && a.Budget[0] == 120 && a.Budget[7] == 30 && AssignmentOf(fleet[1]) is { Count: 8 },
+                "a saturated one does not give its 87 points, 12 to each taker");
 
-            fleet = Fleet([100, 100, .. Enumerable.Repeat(11, 62)]);   // readings that stop at 100: an average of 13
-            TickAt(fleet[2], Look + 1);
-            Assert.Equal(20L, AssignmentOf(fleet[0])!.Budget[0]);
+            fleet = Fleet([94, .. Enumerable.Repeat(11, 63)]);   // an average of 12, and not saturated: up to the average
+            TickAt(fleet[1], Look + 1);
+            Assert.True(AssignmentOf(fleet[0]) is { Count: 8 } b && b.Budget[7] == 10, "one not saturated filled its takers past the average");
+        });
+
+        runner.Test("rebalance: a saturated reactor gives to idle ones however busy the others are", () =>
+        {
+            Reactor[] fleet = Fleet([.. Enumerable.Repeat(100, 60), 0, 0, 0, 0]);   // an average of 93: 10 over it is past 100
+            TickAt(fleet[60], Look + 1);
+            Assert.True(Enumerable.Range(60, 4).All(i => GiverOf(fleet[i]) is not null), "an idle reactor was left idle next to saturated ones");
         });
 
         runner.Test("rebalance: a reactor already given to is not given to by another, and the next idlest is", () =>
@@ -139,9 +147,15 @@ internal static class RebalanceTests
             Assert.Equal(Look + 4, FleetOf(fleet[0]).NextLook);
         });
 
-        runner.Test("rebalance: a giver that gave nothing is left out until the look at the interval, and its taker is another's", () =>
+        runner.Test("rebalance: a giver that gave nothing gives more at its next round, and at the most it is left out until the look at the interval", () =>
         {
             Reactor[] fleet = Fleet(94, 90, 0);   // an average of 61
+            TickAt(fleet[0], Look + 1);
+            TickAt(fleet[0], Look + 2);   // gave nothing at half its distance
+            Assert.True(GainOf(fleet[0]) == 0.75 && RestUntilOf(fleet[0]) < Look + 4, $"a gain of {GainOf(fleet[0])}, resting till {RestUntilOf(fleet[0]) - Look}");
+
+            fleet = Fleet(94, 90, 0);
+            GainOf(fleet[0]) = 1;
             TickAt(fleet[0], Look + 1);   // pairs, and takes its own pairing up
             Assert.True(GivingOf(fleet[0]) is { } giving && ReferenceEquals(giving.Takers[0], fleet[2]), "the busiest does not give to the idle one");
             TickAt(fleet[0], Look + 2);   // gave nothing: one connection is all its load, say
@@ -175,11 +189,11 @@ internal static class RebalanceTests
             Assert.Equal(Look + 16, FleetOf(fleet[0]).NextLook);
         });
 
-        runner.Test("rebalance: a reactor weighs over the second tick before a look if the first read it 10 over the average, or saturated, and not while it gives or rests", () =>
+        runner.Test("rebalance: a reactor weighs over the second tick before a look if the first read it 10 over the average, or saturated, and not while it rests", () =>
         {
             foreach ((int first, int average, bool giving, bool resting, bool weighs) in new[]
             {
-                (50, 30, false, false, true), (35, 30, false, false, false), (100, 95, false, false, true), (100, 30, true, false, false), (50, 30, false, true, false),
+                (50, 30, false, false, true), (35, 30, false, false, false), (100, 95, false, false, true), (100, 30, true, false, true), (50, 30, false, true, false),
             })
             {
                 Reactor reactor = Fleet(0, 0)[0];
@@ -188,8 +202,7 @@ internal static class RebalanceTests
                 fleet.Average = average;
                 if (giving)
                 {
-                    GivingOf(reactor) = Assign(Look);
-                    GivingTicksOf(reactor) = 100;
+                    GivingOf(reactor) = Assign(Look);   // a round, over at its next tick
                 }
                 if (resting)
                 {
@@ -202,14 +215,27 @@ internal static class RebalanceTests
                 Busy(reactor, first);
                 TickAt(reactor, Look + 7);
                 string what = $"{FirstOf(reactor)}% over the first tick, against {average}{(giving ? ", giving" : "")}{(resting ? ", resting" : "")}";
-                Assert.True(WeighWindowOf(reactor) == weighs && WeighingOf(reactor) == (weighs || giving), $"{what}: weighs {!weighs}");
+                Assert.True(WeighWindowOf(reactor) == weighs && WeighingOf(reactor) == weighs, $"{what}: weighs {!weighs}");
                 Thread.Sleep(20);   // the second tick asleep
                 TickAt(reactor, Look + 8);
-                Assert.True(!MeasuringOf(reactor) && WeighingOf(reactor) == giving, "it went on measuring past the look");
+                Assert.True(!MeasuringOf(reactor) && !WeighingOf(reactor), "it went on measuring past the look");
                 Assert.Equal(Look + 8, LoadLookOf(reactor));
                 Assert.Equal(weighs ? Look + 8 : Look, WeighedForOf(reactor));
                 Assert.Equal(Math.Max(FirstOf(reactor), LoadOf(reactor)), PeakOf(reactor));
             }
+        });
+
+        runner.Test("rebalance: a reactor whose look was paired without it stops measuring for it, and measures for the next", () =>
+        {
+            Reactor reactor = Fleet(0, 0)[0];
+            FleetOf(reactor).NextLook = Look + 8;
+            TickAt(reactor, Look + 6);
+            Assert.True(MeasuringOf(reactor), "it did not measure for the look");
+            FleetOf(reactor).NextLook = Look + 12;   // paired by another before this one read: the next look is three ticks on
+            TickAt(reactor, Look + 9);
+            Assert.True(!MeasuringOf(reactor) && LoadLookOf(reactor) == Look, "it went on measuring for a look that was gone");
+            TickAt(reactor, Look + 10);
+            Assert.True(MeasuringOf(reactor) && WeighLookOf(reactor) == Look + 12, "it did not measure for the next look");
         });
 
         runner.Test("rebalance: a fleet's first look is the next whole interval by the clock, the same for every reactor", () =>
@@ -237,9 +263,9 @@ internal static class RebalanceTests
 
     private static void RegisterGiving(Runner runner)
     {
-        runner.Test("rebalance: a giver gives for one tick, a saturated one for four, and then lets its takers go", () =>
+        runner.Test("rebalance: a giver gives until its next tick, saturated or not, and then lets its takers go", () =>
         {
-            foreach ((int own, int ticks) in new[] { (94, 1), (100, 4) })
+            foreach ((int own, int ticks) in new[] { (94, 1), (100, 1) })
             {
                 Reactor[] fleet = Fleet(own, 0);
                 for (int tick = 1; tick <= ticks; tick++)
@@ -316,22 +342,25 @@ internal static class RebalanceTests
                 && ReferenceEquals(to[3], rig.Others[1]) && ReferenceEquals(to[4], rig.Others[1]), "not dealt in turn, or past a taker's room");
         });
 
-        runner.Test("rebalance: the heavier a connection, the likelier it goes", () =>
+        runner.Test("rebalance: a connection goes as the chances its weight adds up reach one, so the heavier the likelier, and the ones that go spread over those that come by", () =>
         {
             using Rig rig = new();
-            TcpConnection[] light = rig.Connections(2_000), heavy = rig.Connections(40);
-            rig.Give(20_000, cycleWeightSq: 2_000 * 10 * 10 + 40 * 1_000 * 1_000);   // a chance of about one in two for 1,000 and one in 200 for 10
-            foreach ((TcpConnection a, int i) in light.Select((conn, i) => (conn, i)))
+            TcpConnection[] even = rig.Connections(8);
+            rig.Give(1_000, pickPerWeight: 0.0026);   // a little over a quarter of a chance each for 100
+            foreach (TcpConnection conn in even)
             {
-                rig.Weigh(a, 10);
-                if (i % 50 == 0)
-                {
-                    rig.Weigh(heavy[i / 50], 1_000);
-                }
+                rig.Weigh(conn, 100);
             }
-            int heavyGone = heavy.Count(conn => conn.MoveState != TcpConnection.MoveNone);
-            int lightGone = light.Count(conn => conn.MoveState != TcpConnection.MoveNone);
-            Assert.True(heavyGone >= 5 && lightGone <= 40, $"{heavyGone} of 40 heavy ones went, and {lightGone} of 2,000 light ones");   // about 20 and 10
+            Assert.Equal("01000100", string.Concat(even.Select(conn => conn.MoveState == TcpConnection.MoveNone ? '0' : '1')));
+
+            using Rig mixed = new();
+            TcpConnection[] conns = mixed.Connections(8);
+            mixed.Give(600, pickPerWeight: 1.0 / 600);   // half a chance for 300, a sixtieth for 10
+            foreach ((TcpConnection conn, int i) in conns.Select((conn, i) => (conn, i)))
+            {
+                mixed.Weigh(conn, i % 2 == 0 ? 10 : 300);
+            }
+            Assert.Equal("01000100", string.Concat(conns.Select(conn => conn.MoveState == TcpConnection.MoveNone ? '0' : '1')));
         });
 
         runner.Test("rebalance: nothing goes to a taker whose ticker has not run since", () =>
@@ -347,21 +376,32 @@ internal static class RebalanceTests
             Assert.True(conns.All(conn => conn.MoveState == TcpConnection.MoveNone), "one went to a reactor stuck in something");
         });
 
-        runner.Test("rebalance: pinned connections, ones that are over, and ones that moved a moment ago stay, and the rest go for them", () =>
+        runner.Test("rebalance: pinned connections and ones that are over stay, and the next that come by go for them", () =>
         {
             using Rig rig = new();
-            TcpConnection[] conns = rig.Connections(5);
+            TcpConnection[] conns = rig.Connections(4);
             conns[0].Pinned = true;
             conns[1].MarkClosed();
-            conns[2].MoveSinceMs = rig.Reactor.NowMs - 1_000;   // came here a second ago
-            conns[3].MoveSinceMs = rig.Reactor.NowMs - 5_000;
-            rig.Give(1_000);
+            rig.Give(20, pickPerWeight: 0.1);   // the first two to come by would go
             foreach (TcpConnection conn in conns)
             {
-                rig.Weigh(conn, 1);
+                rig.Weigh(conn, 10);
             }
-            Assert.True(conns.Take(3).All(conn => conn.MoveState == TcpConnection.MoveNone), "a pinned one, one that is over, or one that just moved went");
-            Assert.True(conns[3].MoveState == TcpConnection.MoveCancelling && conns[4].MoveState == TcpConnection.MoveCancelling, "the others stayed for them");
+            Assert.True(conns[0].MoveState == TcpConnection.MoveNone && conns[1].MoveState == TcpConnection.MoveNone, "a pinned one, or one that is over, went");
+            Assert.True(conns[2].MoveState == TcpConnection.MoveCancelling && conns[3].MoveState == TcpConnection.MoveCancelling, "the next two did not go for them");
+        });
+
+        runner.Test("rebalance: a connection a taker can't take goes to the next", () =>
+        {
+            using Rig rig = new(takers: 2);
+            TcpConnection[] conns = rig.Connections(2);
+            StopRequestedOf(rig.Others[0]) = true;   // stopping since the pairing: it is given nothing
+            rig.Give([1_000, 1_000]);
+            foreach (TcpConnection conn in conns)
+            {
+                rig.Weigh(conn, 10);
+            }
+            Assert.True(conns.All(conn => ReferenceEquals(conn.MoveTo, rig.Others[1])), "a connection the first taker couldn't take stayed");
         });
 
         runner.Test("rebalance: a connection is weighed afresh on the reactor it came to", () =>
@@ -381,11 +421,11 @@ internal static class RebalanceTests
                 Reactor reactor = Fleet(0, 0)[0];
                 FleetOf(reactor).Average = 50;
                 GainOf(reactor) = gain;
-                JudgeGainOf(reactor) = true;
+                GaveOf(reactor) = true;
                 BeginMeasuring(reactor, Look);
                 Busy(reactor, reads);
                 ReadLoad(reactor, Look);
-                Assert.True(GainOf(reactor) == after && !JudgeGainOf(reactor), $"a gain of {gain} read {LoadOf(reactor)}% after a give: {GainOf(reactor)}");
+                Assert.True(GainOf(reactor) == after && !GaveOf(reactor), $"a gain of {gain} read {LoadOf(reactor)}% after a give: {GainOf(reactor)}");
             }
         });
     }
@@ -433,23 +473,6 @@ internal static class RebalanceTests
             Assert.True(conn.Weight == 150 && conn.WeighedTick == Look, $"{conn.Weight} for look {conn.WeighedTick}");
         });
 
-        runner.Test("rebalance: a saturated reactor's load is its reading over the share of its connections that came by, and those still waiting weigh as they did", () =>
-        {
-            foreach (bool saturated in new[] { true, false })
-            {
-                using Rig rig = new();
-                TcpConnection[] conns = rig.Connections(8);
-                BeginMeasuring(rig.Reactor, Look);
-                WeighWindowOf(rig.Reactor) = true;
-                rig.Weigh(conns[0], 100);
-                rig.Weigh(conns[1], 100);   // a quarter of them came by
-                Busy(rig.Reactor, saturated ? 100 : 0);
-                ReadLoad(rig.Reactor, Look);
-                Assert.True(saturated ? LoadOf(rig.Reactor) == 400 : LoadOf(rig.Reactor) < 10, $"{LoadOf(rig.Reactor)}%");
-                Assert.Equal(saturated ? 80_000.0 : 20_000.0, CycleWeightSqOf(rig.Reactor));
-                Assert.Equal(Look, WeighedForOf(rig.Reactor));
-            }
-        });
     }
 
     private static void RegisterFleet(Runner runner)
@@ -604,7 +627,7 @@ internal static class RebalanceTests
     }
 
     // Reactors of one fleet, with an interval of 2 s, that read these loads for Look and weighed for it: a point of load
-    // weighs 10.
+    // weighs 10, and the squares of the weights add up to 10,000.
     private static Reactor[] Fleet(params int[] loads)
     {
         var config = new ServerConfig { ReactorCount = loads.Length, Udp = null, Tcp = new TcpOptions { Rebalance = true, RebalanceIntervalMs = 2_000 } };
@@ -628,7 +651,8 @@ internal static class RebalanceTests
         PeakOf(reactor) = percent;
         LoadLookOf(reactor) = look;
         WeighedForOf(reactor) = look;
-        WeightPerPointOf(reactor) = 10;
+        WeightOf(reactor) = 10L * percent;
+        WeightSqOf(reactor) = 10_000;
     }
 
     private static void TickAt(Reactor reactor, long tick)
@@ -685,10 +709,10 @@ internal static class RebalanceTests
         public void Weigh(TcpConnection conn, long took) => WeighOf(Reactor, conn, took);
 
         // Giving for Look, the first takers this much each: of the connections that come by, every one that fits goes,
-        // or one with a chance by these squared weights.
-        public void Give(long room, double cycleWeightSq = 1) => Give([room], cycleWeightSq);
+        // or one as the chances its weight adds up reach one.
+        public void Give(long room, double pickPerWeight = 1) => Give([room], pickPerWeight);
 
-        public void Give(long[] rooms, double cycleWeightSq = 1)
+        public void Give(long[] rooms, double pickPerWeight = 1)
         {
             Reactor.Assignment assignment = Assign(Look, Others[..rooms.Length]);
             rooms.CopyTo(assignment.Budget, 0);
@@ -696,7 +720,7 @@ internal static class RebalanceTests
             {
                 TickedAtOf(taker) = Native.MonotonicMs;
             }
-            CycleWeightSqOf(Reactor) = cycleWeightSq;
+            assignment.PickPerWeight = pickPerWeight;
             BeginGiving(Reactor, assignment, Look + 1);
             Assert.True(GivingOf(Reactor) is not null, "the rig's reactor does not give");
         }
@@ -772,11 +796,11 @@ internal static class RebalanceTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_weighLook")]
     private static extern ref long WeighLookOf(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_weightPerPoint")]
-    private static extern ref double WeightPerPointOf(Reactor reactor);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_weight")]
+    private static extern ref long WeightOf(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_cycleWeightSq")]
-    private static extern ref double CycleWeightSqOf(Reactor reactor);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_weightSq")]
+    private static extern ref double WeightSqOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_weighedFor")]
     private static extern ref long WeighedForOf(Reactor reactor);
@@ -787,9 +811,6 @@ internal static class RebalanceTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_giving")]
     private static extern ref Reactor.Assignment? GivingOf(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_givingTicks")]
-    private static extern ref int GivingTicksOf(Reactor reactor);
-
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_giver")]
     private static extern ref Reactor? GiverOf(Reactor reactor);
 
@@ -799,8 +820,8 @@ internal static class RebalanceTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_gain")]
     private static extern ref double GainOf(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_judgeGain")]
-    private static extern ref bool JudgeGainOf(Reactor reactor);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_gave")]
+    private static extern ref bool GaveOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_stopRequested")]
     private static extern ref bool StopRequestedOf(Reactor reactor);

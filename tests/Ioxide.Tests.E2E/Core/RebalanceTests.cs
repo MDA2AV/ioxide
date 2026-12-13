@@ -49,14 +49,16 @@ internal static class RebalanceTests
             Assert.Equal(0L, load.ServedBy(1));
         });
 
-        runner.Test("rebalance: a connection that alone keeps its reactor busy stays", () =>
+        runner.Test("rebalance: a connection that alone keeps its reactor busy stays, among silent ones too", () =>
         {
             using var fleet = new MoveFleet(2, conn => Work(conn, 5 * WorkUs), On());
+            (Socket Client, TcpConnection Conn)[] silent = Enumerable.Range(0, 20).Select(_ => fleet.Connect()).ToArray();
             (Socket client, TcpConnection _) = fleet.Connect();
             using var load = new Load([client]);
             Thread.Sleep(LongEnoughMs);
             load.AssertRuns();
             Assert.Equal(0L, fleet.A.ConnectionsGiven);
+            Assert.True(silent.All(pair => ReferenceEquals(pair.Conn.Reactor, fleet.A)), "a silent connection was given away");
         });
 
         runner.Test("rebalance: connections that are silent stay where they are", () =>

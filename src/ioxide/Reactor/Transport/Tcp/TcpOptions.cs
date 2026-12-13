@@ -168,12 +168,11 @@ public sealed record TcpOptions
     /// connections silent, a server does half of what it could. With this on, the reactors look at their loads
     /// together, every <see cref="RebalanceIntervalMs"/>: each reads how busy it was over the same two ticks (~250 ms
     /// each), on a CPU or kept from waiting for completions. At any load, one 10 points or more over their average then
-    /// gives to ones under it, the idlest first, filling each at most up to the average: a share of its distance from
-    /// the average, half at first, less after a give that overshot and more after one that fell short. A saturated
-    /// reactor, whose reading stops at 100, is taken to be as far behind as the share of its connections it got through
-    /// says. The connections that go are picked at random, the heavier the likelier, and dealt out among the takers, and
-    /// one that moved stays where it went for 4 s. While a look pairs anyone the next follows three ticks later. A
-    /// connection that alone keeps a reactor busy stays: it can't be split.
+    /// gives connections to ones under it, a share of its distance from the average at a time, filling each at most up
+    /// to the average. A saturated one, 95% or more, whose reading can't say how far behind it is, gives all of its
+    /// distance at once, and fills its takers up to where they would give. While a look pairs anyone the next follows
+    /// three ticks later. A connection that alone keeps a reactor busy stays: it can't be split. Nothing moves between
+    /// reactors that are evenly saturated.
     /// </summary>
     /// <remarks>
     /// A connection moves as TCP has it, whatever protocol is on it, and the peer notices nothing: while a read of its
@@ -225,7 +224,7 @@ public sealed record TcpOptions
     /// ~250 ms, three at the least. A minute by default, for a server whose load takes far longer than that to go uneven.
     /// Each look reads the two ticks before it; between looks a reactor pays nothing for any of this. A look that pairs
     /// reactors has the next follow it three ticks later, until the loads are even. A benchmark that changes the load every
-    /// few seconds wants a short interval: with 750 ms a reactor's load is spread over the others in two seconds or so.
+    /// few seconds wants a short interval: with 750 ms a saturated reactor's load is spread over the others in a few seconds.
     /// </summary>
     public int RebalanceIntervalMs { get; init; } = 60_000;
 }

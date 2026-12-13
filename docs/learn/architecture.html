@@ -176,12 +176,13 @@
     Once every reading is in, one reactor takes the fleet's average and pairs each reactor 10 points or
     more above it with ones below it, the idlest first, so the load evens out at any level. A giver
     sheds a share of its distance from the average, half at first, less after a give that overshot and
-    more after one that fell short, and fills each taker at most up to the average; a saturated one,
-    whose reading stops at 100, goes by the share of its connections it got through. The connections
-    that go are picked at random, the heavier the likelier, and dealt round-robin to the takers, so that
-    no taker gets a run of connections that send together; one that moved stays where it went for 4 s.
-    While a look pairs anyone the next follows three ticks later; one that could give none sits out
-    until the next look at the interval. Between looks a reactor pays nothing for any of this. With the
+    more after one that fell short or moved nothing, and fills each taker at most up to the average. A
+    saturated one, whose reading stops at 100 however far behind it is, gives from 95%, all of its
+    distance at once, and fills its takers up to where they would give. The connections that go are
+    spread over all that come by, the heavier the likelier, and dealt round-robin to the takers, so
+    that no taker gets a run of connections that send together. While a look pairs anyone the next
+    follows three ticks later; one that could give none at its full share sits out until the next look
+    at the interval. Between looks a reactor pays nothing for any of this. With the
     option off a connection can't move, and hands its buffers back as it did before connections could;
     on, each one handed back is counted, and checked for one that comes back after the connection's
     life, whose next life can be on another reactor.</p>
