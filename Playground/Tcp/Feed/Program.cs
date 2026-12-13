@@ -53,6 +53,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 0,                              // off: a subscriber sends nothing after its request
         SendTimeoutMs    = 5_000,                          // close a client whose flush takes this long; the feed flushes one client at a time
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 

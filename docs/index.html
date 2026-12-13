@@ -258,6 +258,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -485,6 +486,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -687,6 +689,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -883,6 +886,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -1020,6 +1024,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -1486,6 +1491,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -1670,6 +1676,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -1765,6 +1772,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -1851,6 +1859,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -1967,6 +1976,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -2859,6 +2869,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
     Udp = new UdpOptions { RecvSlots = udpRecvSlots, Gro = gro },
     Quic = new QuicOptions
@@ -3308,6 +3319,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -3479,6 +3491,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                         // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                      // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                      // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                       // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -3648,6 +3661,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -3755,6 +3769,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -3873,6 +3888,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // unused in this mode: a connection&#x27;s queue gets incRecvSlots entries
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -4003,6 +4019,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -4235,6 +4252,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -4402,6 +4420,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -4629,6 +4648,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -4849,6 +4869,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -5012,6 +5033,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -5102,6 +5124,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -5204,6 +5227,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -5301,6 +5325,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -5671,6 +5696,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                         // per-connection SPSC recv queue depth (power of two)
         ReadTimeoutMs    = 60_000,                      // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                      // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                       // true = a busy reactor hands what it accepts to a less busy one
     },
     Udp = new UdpOptions
     {
@@ -5920,6 +5946,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                                // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                             // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                             // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                              // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 string upstreamName = upstreamSni;    // sent as SNI, checked against the cert
@@ -6200,6 +6227,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                                // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                             // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                             // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                              // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 string upstreamName = upstreamSni;    // sent as SNI, checked against the cert
@@ -6572,6 +6600,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                  // per-connection SPSC queue, power of two
         ReadTimeoutMs    = 60_000,               // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,               // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -6701,6 +6730,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                  // per-connection SPSC queue, power of two
         ReadTimeoutMs    = 60_000,               // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,               // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -6884,6 +6914,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -7117,6 +7148,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                                                   // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                                                // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                                                // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                                                 // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -7324,6 +7356,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                            // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                         // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                         // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                          // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 
@@ -7535,6 +7568,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                                                   // per-connection recv completion queue depth
         ReadTimeoutMs    = 60_000,                                                // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,                                                // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                                                 // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 

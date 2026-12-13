@@ -71,7 +71,7 @@ public sealed unsafe partial class Reactor : IRingHost
 
     /// <summary>
     /// The per-connection TCP handler, invoked once per accepted connection (CQE accept path), on the reactor that
-    /// accepted it.
+    /// accepted it, or on the less busy one that reactor handed it to (<see cref="TcpOptions.BalanceAccepts"/>).
     /// </summary>
     /// <remarks>
     /// It is given the connection alone. Under <see cref="TcpOptions.Rebalance"/> the connection can change reactors at

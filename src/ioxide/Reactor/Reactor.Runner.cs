@@ -82,6 +82,7 @@ public sealed unsafe partial class Reactor
         {
             AddTicker(TcpSweep);
             JoinFleet();
+            JoinAcceptFleet();
         }
 
         StartTicker();
@@ -201,6 +202,7 @@ public sealed unsafe partial class Reactor
         _loopOver = true;   // nor does TcpSweepClose cancel a recv: the ring may take no more SQEs
         CloseAll();
         LeaveFleet();
+        LeaveAcceptFleet();
 
         // Taken away before it is closed, and its writers waited out: closing under one would
         // free the number and let that writer's 8 bytes land in whatever socket took it next.

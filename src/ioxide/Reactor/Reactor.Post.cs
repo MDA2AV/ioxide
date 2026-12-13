@@ -65,9 +65,9 @@ public sealed unsafe partial class Reactor
     }
 
     // A switch waiting on a stopped reactor resumes on the thread pool, where its GetResult throws, instead of
-    // waiting forever, as does a continuation posted like one (ReactorSwitch.Resume). A connection given to it is closed.
-    // What came through a connection's host goes on from the thread pool. Every other post is dropped: it would never
-    // have run.
+    // waiting forever, as does a continuation posted like one (ReactorSwitch.Resume). A connection given to it is closed,
+    // and so is a socket a busier reactor accepted for it. What came through a connection's host goes on from the thread
+    // pool. Every other post is dropped: it would never have run.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void DrainStoppedPosts()
     {
@@ -89,6 +89,10 @@ public sealed unsafe partial class Reactor
             else if (item.Callback == Arrive)
             {
                 AbandonArrival((Arrival)item.State!);
+            }
+            else if (item.Callback == StartAccepted)
+            {
+                Native.close(((Accepted)item.State!).Fd);
             }
         }
     }

@@ -66,6 +66,7 @@ var config = new ServerConfig
         RecvQueueEntries = 128,                  // per-connection SPSC queue, power of two
         ReadTimeoutMs    = 60_000,               // close a connection whose read waits this long on a silent peer; 0 = off
         SendTimeoutMs    = 60_000,               // close a connection whose flush takes this long to go out; 0 = off
+        BalanceAccepts   = false,                // true = a busy reactor hands what it accepts to a less busy one
     },
 };
 

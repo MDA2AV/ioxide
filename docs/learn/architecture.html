@@ -166,6 +166,17 @@
     memory is freed). Pooled connections keep their slab and buffer-ring allocations across
     lives.</p>
 
+    <h2 id="balance-accepts">New connections and busy reactors</h2>
+    <p>The kernel hands each new connection to one reactor's listener by a hash of its addresses, so every
+    reactor gets about as many, however busy it is. With <code>Tcp.BalanceAccepts</code> (off by default)
+    each reactor reads, every tick, how much of it its thread spent on a CPU, and one that read half or more
+    hands each socket it accepts to the lighter of two other reactors picked at random, if that one read 10
+    points or more less; never to one that is stopping or whose tick is overdue. Only the descriptor travels,
+    through the other reactor's post queue, before the connection has a buffer, a recv or a handler: that
+    reactor sets it up, and its handler, a TLS handshake included, runs there from the start. It places new
+    connections only, so it suits a server whose connections come and go; a connection that turns busy once
+    placed is what <code>Tcp.Rebalance</code> moves.</p>
+
     <h2 id="rebalance">Connections that change reactors</h2>
     <p>The kernel spreads connections over the listeners as they connect, so the busy ones can end up
     on a few reactors while the others' cores stay unused. With <code>Tcp.Rebalance</code> (off by
@@ -255,6 +266,7 @@
       <tr><td><code>Tcp.RecvQueueResumeAt</code></td><td>16</td><td>shared mode: slices queued at or under which the paused recv is armed again, as the handler reads; past it, a recv that ended stays down too</td></tr>
       <tr><td><code>Tcp.Rebalance</code></td><td>false</td><td>a busy reactor gives <a href="#rebalance">connections to one that is not</a></td></tr>
       <tr><td><code>Tcp.RebalanceIntervalMs</code></td><td>60000</td><td>how often the reactors look at their loads together, with <code>Tcp.Rebalance</code>; at least three ticks</td></tr>
+      <tr><td><code>Tcp.BalanceAccepts</code></td><td>false</td><td>a busy reactor hands <a href="#balance-accepts">what it accepts to a less busy one</a></td></tr>
       <tr><td><code>Udp.Ports</code></td><td>[]</td><td>raw UDP sockets; datagrams reach <code>Reactor.OnDatagram</code></td></tr>
       <tr><td><code>Udp.Address</code></td><td>null</td><td>the address the UDP ports bind; null = every interface</td></tr>
       <tr><td><code>Udp.RecvSlots</code></td><td>16</td><td>shared UDP provided-buffer ring depth (in-flight datagrams)</td></tr>
