@@ -160,19 +160,20 @@ public sealed record TcpOptions
     public int SendTimeoutMs { get; init; } = 60_000;
 
     /// <summary>
-    /// Let a busy reactor give connections to one that is not, among those sharing the <see cref="ServerConfig"/>. Off by
-    /// default.
+    /// Let a busy reactor give connections to ones that are less so, among those sharing the <see cref="ServerConfig"/>.
+    /// Off by default.
     ///
     /// The kernel spreads connections over the reactors as they connect, before any of them has asked for anything.
     /// When the busy ones happen to be on a few reactors, the others' cores stay unused: with two of four reactors'
     /// connections silent, a server does half of what it could. With this on, the reactors look at their loads
     /// together, every <see cref="RebalanceIntervalMs"/>: each reads how busy it was over the same two ticks (~250 ms
-    /// each), on a CPU or kept from waiting for completions. The busiest is then paired with the idlest, the next
-    /// busiest with the next idlest, and so on, while the one is busy three quarters or more and the other 30 points
-    /// less, and each gives its taker connections worth half the difference, and no more than that share of them. While
-    /// a look pairs anyone the next follows three ticks later, and spreading one reactor's load over N takes about
-    /// log2(N) of those. A connection that alone keeps a reactor busy stays: it can't be split. Nothing moves between
-    /// reactors that are all busy, however unevenly.
+    /// each), on a CPU or kept from waiting for completions. At any load, one 10 points or more over their average then
+    /// gives to ones under it, the idlest first, filling each at most up to the average: a share of its distance from
+    /// the average, half at first, less after a give that overshot and more after one that fell short. A saturated
+    /// reactor, whose reading stops at 100, is taken to be as far behind as the share of its connections it got through
+    /// says. The connections that go are picked at random, the heavier the likelier, and dealt out among the takers, and
+    /// one that moved stays where it went for 4 s. While a look pairs anyone the next follows three ticks later. A
+    /// connection that alone keeps a reactor busy stays: it can't be split.
     /// </summary>
     /// <remarks>
     /// A connection moves as TCP has it, whatever protocol is on it, and the peer notices nothing: while a read of its

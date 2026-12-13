@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using static ioxide.Native;
 
@@ -12,20 +13,38 @@ namespace ioxide;
 /// The reactors of one <see cref="ServerConfig"/> look at their loads together, every
 /// <see cref="TcpOptions.RebalanceIntervalMs"/>, at the same moments by the clock. Over each of the two ticks before a look
 /// each one reads how busy it is: the share of the tick its thread spent on a CPU, or kept from waiting for completions if
-/// that is more. One that read busy at the last look also weighs its connections meanwhile, by the time their recv
-/// completions take. Once every reading is in, the first reactor to get to it pairs the busiest, by its last tick, with the
-/// idlest, by the busier of its two, so not one quiet for a moment between bursts; then the next busiest with the next
-/// idlest, and so on, for as long as the one is busy and the other at least 30 points less so. Each giver then gives its
-/// taker, for a tick, connections worth half the difference, each as it next completes a recv. While a look pairs anyone
-/// the next comes three ticks later, as one round leaves the next one to do; otherwise at the interval.
+/// that is more. One that may give at the look weighs its connections over the second tick, by the time their recv
+/// completions take. Once every reading is in, the first reactor to get to it takes the fleet's average, and pairs each
+/// reactor <see cref="DeadbandPercent"/> points or more above it with ones below it, the idlest first, so the load evens
+/// out at any level and in steps: a giver sheds a share of its distance from the average, its gain, and fills each taker
+/// at most up to the average. Connections go at random, the heavier the likelier, dealt round-robin to the takers, so that
+/// no taker gets a run of connections that send together. While a look pairs anyone the next comes three ticks later;
+/// otherwise at the interval.
 /// </remarks>
 public sealed unsafe partial class Reactor
 {
-    /// <summary>The share of a tick on a CPU, in percent, from which a reactor gives connections away.</summary>
-    private const int BusyPercent = 75;
+    /// <summary>
+    /// How far above the fleet's average load, in points, a reactor gives connections away, to ones below the average.
+    /// </summary>
+    private const int DeadbandPercent = 10;
 
-    /// <summary>How far below that share, in points, one has to be to be given them.</summary>
-    private const int GapPercent = 30;
+    /// <summary>
+    /// From this reading on a reactor is saturated: its reading can't say how far behind it is, so its load is taken to be
+    /// the reading over the share of its connections it got through in the tick.
+    /// </summary>
+    private const int SaturatedPercent = 95;
+
+    /// <summary>The most takers one giver deals connections to in a round.</summary>
+    private const int MaxTakers = 8;
+
+    /// <summary>A saturated giver gives over this many ticks, in each of which other connections come by.</summary>
+    private const int SaturatedGivingTicks = 4;
+
+    /// <summary>A connection that moved stays where it went this long, so the same ones don't go back and forth.</summary>
+    private const int MoveCooldownMs = 4_000;
+
+    // The share of its distance from the average a giver sheds: a give that overshot halves it, one that fell short grows it.
+    private const double GainStart = 0.5, GainMin = 0.125, GainMax = 1;
 
     /// <summary>A taker whose last tick is older is stuck in something: nothing more is given to it.</summary>
     private const int LoadStaleMs = 2 * TickMs;
@@ -49,6 +68,18 @@ public sealed unsafe partial class Reactor
 
         /// <summary>The last look whose pairs are made: by one reactor, the first to get to it.</summary>
         public long Paired = long.MinValue;
+
+        /// <summary>Its members' mean load at the last look paired, in percent.</summary>
+        public int Average;
+    }
+
+    // A look's pairing of one giver: its takers, and the weight that may still go to each.
+    internal sealed class Assignment(long look)
+    {
+        public readonly long Look = look;
+        public readonly Reactor[] Takers = new Reactor[MaxTakers];
+        public readonly long[] Budget = new long[MaxTakers];
+        public int Count;
     }
 
     private static readonly ConditionalWeakTable<ServerConfig, Fleet> Fleets = new();
@@ -56,7 +87,8 @@ public sealed unsafe partial class Reactor
     private Reactor?[] _fleet = [];   // its members, for ReturnLate too
     private int _lookTicks;           // TcpOptions.RebalanceIntervalMs, in ticks
 
-    // Its reading for a look: how busy it was over the last tick before it, and over the busier of the two.
+    // Its reading for a look: how busy it was over the last tick before it, and over the busier of the two. A saturated
+    // one's is its load as its weights tell it, which can be over 100.
     private int _loadPercent;
     private int _loadPeak;
     private int _firstPercent = -1;           // of the first of the two, while it reads the second
@@ -65,8 +97,7 @@ public sealed unsafe partial class Reactor
     private long _loadTimestamp;
     private long _tickedAtMs;                 // when its ticker last ran, whatever it did
 
-    // Over the ticks before a look: its passes are timed, and its receives weighed if it read busy at the look before, or
-    // over the first of the two ticks.
+    // Over the ticks before a look its passes are timed, and over the second its receives weighed if it may give at the look.
     private bool _measuring;
     private bool _weighWindow;
     private long _worked;                     // outside the ring's wait, in Stopwatch ticks
@@ -76,20 +107,23 @@ public sealed unsafe partial class Reactor
     private bool _weighing;
     private long _weighLook;                  // the look the weights being taken are for
     private long _weight;                     // of its receives so far, for that look
-    private long _windowWeight;               // of its receives over the tick of the last look it weighed for
+    private double _weightSq;                 // the squares of its connections' weights so far, summed
+    private int _weighedConns;                // how many of its connections came by
+    private double _weightPerPoint;           // at the last look it weighed for: what a point of its load weighs
+    private double _cycleWeightSq;            // and the squares of the weights of those that send, summed: as came by, or for a
+                                              // saturated one with those still waiting
     private long _weighedFor = long.MinValue; // that look
 
-    private Reactor? _assigned;               // a taker a look paired it with, not taken up yet
-    private int _assignedGap;
-    private long _assignedLook;
-    private Reactor? _taker;                  // given to, for the tick after it took the pairing up
-    private Reactor? _giver;                  // the one giving to this reactor
-    private long _givingLook;
-    private long _budget;                     // of weight, what may still be given to _taker
-    private double _share;                    // of the connections that come by, the one in so many that goes
-    private double _credit;                   // towards the next of them
+    private Assignment? _assignment;          // a look's pairing, not taken up yet
+    private Assignment? _giving;              // the one it gives by, for _givingTicks more ticks
+    private int _givingTicks;
+    private int _dealNext;                    // the taker the next connection to go is offered to first
+    private double _pickPerWeight;            // of one that comes by, the chance per unit of its weight that it goes
     private bool _gave;
+    private Reactor? _giver;                  // the one giving to this reactor
     private long _restUntil = long.MinValue;  // a giver that could give nothing isn't paired before this look
+    private double _gain = GainStart;
+    private bool _judgeGain;                  // its next reading says whether its last give overshot
     private Reactor[]? _pairing;              // scratch
 
     // Before the loop, once the reactor is all there to be given connections.
@@ -114,15 +148,15 @@ public sealed unsafe partial class Reactor
     // had reserved on other reactors goes back.
     private void LeaveFleet()
     {
-        ReleaseTaker();
+        ReleaseTakers();
 
-        // A pairing it hasn't taken up lets its taker go too, as its next tick would have, so the taker's _giver no longer
-        // keeps this reactor alive. A look on another thread that read this one as live before it stopped can still write a
+        // A pairing it hasn't taken up lets its takers go too, as its next tick would have, so their _giver no longer keeps
+        // this reactor alive. A look on another thread that read this one as live before it stopped can still write a
         // pairing after this, whether it was stopped or faulted (a fault sets _stopRequested only in Teardown, which widens
         // that window); Pair sees that its giver left.
-        if (Interlocked.Exchange(ref _assigned, null) is { } assigned)
+        if (Interlocked.Exchange(ref _assignment, null) is { } assignment)
         {
-            LetGo(assigned);
+            LetGo(assignment);
         }
         foreach (TcpConnection? conn in _slots.AsSpan(0, _slotsUsed))
         {
@@ -145,6 +179,10 @@ public sealed unsafe partial class Reactor
         Fleet fleet = _fleetOf!;
         long now = NowMs / TickMs;
         Volatile.Write(ref _tickedAtMs, NowMs);
+        if (_giving is not null && --_givingTicks == 0)
+        {
+            EndGiving(now);   // first: a giver that is done may weigh for the next look from this tick on
+        }
 
         long look = Volatile.Read(ref fleet.NextLook);
         if (now >= look - ReadTicks && now < look && !_measuring)
@@ -155,11 +193,14 @@ public sealed unsafe partial class Reactor
         {
             _firstPercent = Reading();   // the first of the two ticks
             StartReading();
-            if (!_weighWindow && _firstPercent >= BusyPercent && !_stopRequested)
-            {
-                _weighWindow = true;   // busy since the look before: its weights are for the second tick alone
-                _weight = 0;
-            }
+
+            // It weighs over the second if it may give at the look: well above the average, or saturated, whose load only its
+            // weights tell. Not while it gives, which looks at what comes by for that, nor while it rests.
+            _weighWindow = !_stopRequested && _giving is null && _restUntil <= look
+                && (_firstPercent >= SaturatedPercent || _firstPercent >= Volatile.Read(ref fleet.Average) + DeadbandPercent);
+            _weight = 0;
+            _weightSq = 0;
+            _weighedConns = 0;
         }
         else if (now >= look && _measuring)
         {
@@ -173,25 +214,20 @@ public sealed unsafe partial class Reactor
             Pair(fleet, look, now);
         }
 
-        if (_taker is not null)
+        if (_giving is null && Interlocked.Exchange(ref _assignment, null) is { } assignment)
         {
-            EndGiving(now);
-        }
-        else if (Volatile.Read(ref _assigned) is { } taker)
-        {
-            BeginGiving(taker, now);
+            BeginGiving(assignment, now);
         }
 
-        _weighing = (_measuring && _weighWindow) || _taker is not null;
+        _weighing = (_measuring && _weighWindow) || _giving is not null;
     }
 
     private void BeginMeasuring(long look)
     {
         _measuring = true;
         _firstPercent = -1;
-        _weighWindow = _loadPercent >= BusyPercent && !_stopRequested;
+        _weighWindow = false;   // till the first tick says
         _weighLook = look;
-        _weight = 0;
         StartReading();
         _passFrom = _loadTimestamp;
     }
@@ -217,79 +253,124 @@ public sealed unsafe partial class Reactor
         _measuring = false;
         if (_weighWindow)
         {
-            _windowWeight = _weight;
+            _weightPerPoint = _weight / Math.Max(1.0, last);
+            _cycleWeightSq = _weightSq;
             _weighedFor = look;
+
+            // A saturated reactor's reading stops at 100 however far behind it is. Its load is told by the share of its
+            // connections that came by in the tick, 500 for one that got through a fifth, and those still waiting are taken
+            // to weigh as the ones that came by.
+            if (last >= SaturatedPercent)
+            {
+                double coverage = Math.Clamp((double)_weighedConns / Math.Max(1, TcpLive), 0.05, 1);
+                last = (int)(last / coverage);
+                _cycleWeightSq /= coverage;
+            }
+        }
+
+        // The first reading after a give: below the average it gave too much, still above it it could give more.
+        if (_judgeGain && _giving is null)
+        {
+            _judgeGain = false;
+            int average = Volatile.Read(ref _fleetOf!.Average);
+            if (last < average - DeadbandPercent)
+            {
+                _gain = Math.Max(GainMin, _gain / 2);
+            }
+            else if (last >= average + DeadbandPercent)
+            {
+                _gain = Math.Min(GainMax, _gain * 1.5);
+            }
         }
         Volatile.Write(ref _loadPercent, last);
         Volatile.Write(ref _loadPeak, Math.Max(last, _firstPercent));
         Volatile.Write(ref _loadLook, look);   // last: whoever sees it sees the reading
     }
 
-    // Busiest with idlest, while one is busy and the other far enough below, by readings of the same ticks: givers by their
-    // last tick, takers by the busier of their two. A busy one that weighed nothing (it wasn't busy at the look before) is
-    // left for the next look, which comes soon.
+    // By readings of the same ticks: givers by their last tick, the busiest first; takers by the busier of their two, so not
+    // one quiet for a moment between bursts, the idlest first. A giver that weighed nothing for this look is left for the
+    // next, which comes soon.
     private void Pair(Fleet fleet, long look, long now)
     {
         int size = fleet.Members.Length;
-        Reactor[] givers = _pairing ??= new Reactor[2 * size];
+        Reactor[] scratch = _pairing ??= new Reactor[2 * size];
+        long sum = 0;
+        int read = 0;
+        foreach (Reactor? reactor in fleet.Members)
+        {
+            if (ReadFor(reactor, look))
+            {
+                sum += reactor._loadPercent;
+                read++;
+            }
+        }
+        int average = (int)(sum / Math.Max(1, read));
+
         int giving = 0, taking = 0;
         foreach (Reactor? reactor in fleet.Members)
         {
-            if (reactor is not null && !reactor._stopRequested && Volatile.Read(ref reactor._loadLook) == look)
+            if (!ReadFor(reactor, look))
             {
-                if (reactor._loadPercent >= BusyPercent)
-                {
-                    givers[giving++] = reactor;
-                }
-                if (reactor._loadPeak + GapPercent <= 100)
-                {
-                    givers[size + taking++] = reactor;
-                }
+                continue;
+            }
+            if (reactor._loadPercent >= average + DeadbandPercent && Volatile.Read(ref reactor._giving) is null)
+            {
+                scratch[giving++] = reactor;
+            }
+            if (reactor._loadPeak < average)
+            {
+                scratch[size + taking++] = reactor;
             }
         }
-        Sort(givers.AsSpan(0, giving), static (a, b) => b._loadPercent - a._loadPercent);   // busiest first
-        Span<Reactor> takers = givers.AsSpan(size, taking);
-        Sort(takers, static (a, b) => a._loadPeak - b._loadPeak);                            // idlest first
+        Volatile.Write(ref fleet.Average, average);
+        Sort(scratch.AsSpan(0, giving), static (a, b) => b._loadPercent - a._loadPercent);
+        Sort(scratch.AsSpan(size, taking), static (a, b) => a._loadPeak - b._loadPeak);
 
         bool soon = false;
         int next = 0;
         for (int i = 0; i < giving && next < taking; i++)
         {
-            Reactor giver = givers[i], taker = takers[next];
-            int gap = giver._loadPercent - taker._loadPeak;
-            if (gap < GapPercent)
-            {
-                break;
-            }
+            Reactor giver = scratch[i];
             if (Volatile.Read(ref giver._restUntil) > look)
             {
-                continue;   // the next busiest, to the same idle one
-            }
-
-            // Being given to, unless its giver is stopping or no longer the fleet's member in its place (it left, or a
-            // reactor restarted there replaced it): such a one gives to nobody any more.
-            if (Volatile.Read(ref taker._giver) is { } held && !held._stopRequested
-                && ReferenceEquals(fleet.Members[held._id], held))
-            {
-                next++;
-                i--;
                 continue;
             }
-            soon = true;
             if (Volatile.Read(ref giver._weighedFor) != look)
             {
+                soon = true;
                 continue;   // it weighs at the next look
             }
 
-            Volatile.Write(ref taker._giver, giver);
-            giver._assignedGap = gap;
-            giver._assignedLook = look;
-            Volatile.Write(ref giver._assigned, taker);
-            next++;
+            double shed = giver._gain * (giver._loadPercent - average);
+            var assignment = new Assignment(look);
+            while (shed >= 1 && next < taking && assignment.Count < MaxTakers)
+            {
+                // Being given to, unless its giver is stopping or no longer the fleet's member in its place (it left, or a
+                // reactor restarted there replaced it): such a one gives to nobody any more.
+                Reactor taker = scratch[size + next++];
+                if (Volatile.Read(ref taker._giver) is { } held && !held._stopRequested
+                    && ReferenceEquals(fleet.Members[held._id], held))
+                {
+                    continue;
+                }
+                int points = (int)Math.Min(average - taker._loadPeak, shed);
+                Volatile.Write(ref taker._giver, giver);
+                assignment.Takers[assignment.Count] = taker;
+                assignment.Budget[assignment.Count++] = (long)(points * giver._weightPerPoint);
+                shed -= points;
+            }
+            if (assignment.Count > 0)
+            {
+                Volatile.Write(ref giver._assignment, assignment);
+                soon = true;
+            }
         }
 
         Volatile.Write(ref fleet.NextLook, soon ? now + RoundTicks : NextRegularLook(now));
     }
+
+    private static bool ReadFor([NotNullWhen(true)] Reactor? reactor, long look)
+        => reactor is not null && !reactor._stopRequested && Volatile.Read(ref reactor._loadLook) == look;
 
     // Insertion: a fleet is a few reactors.
     private static void Sort(Span<Reactor> reactors, Comparison<Reactor> order)
@@ -306,40 +387,57 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    private void BeginGiving(Reactor taker, long now)
+    private void BeginGiving(Assignment assignment, long now)
     {
-        Volatile.Write(ref _assigned, null);
-        if (_stopRequested || now > _assignedLook + 2)   // stuck past its round, or stopping: it isn't its any more
+        if (_stopRequested || now > assignment.Look + 2)   // stuck past its round, or stopping: they aren't its any more
         {
-            LetGo(taker);
+            LetGo(assignment);
             return;
         }
 
-        _taker = taker;
-        _givingLook = _assignedLook;
-        _budget = _windowWeight * _assignedGap / (2 * Math.Max(1, _loadPercent));
-        _share = _assignedGap / (2.0 * Math.Max(1, _loadPercent));
-        _credit = 0.5;
+        // Each connection goes with a chance in proportion to its weight, such that over a whole cycle of them those that go
+        // add up to what is to go: by the squares of the weights of all of them.
+        long total = 0;
+        for (int i = 0; i < assignment.Count; i++)
+        {
+            total += assignment.Budget[i];
+        }
+        _pickPerWeight = total / Math.Max(1.0, _cycleWeightSq);
+        _givingTicks = _loadPercent >= SaturatedPercent ? SaturatedGivingTicks : 1;
+        _dealNext = 0;
         _gave = false;
+        Volatile.Write(ref _giving, assignment);
     }
 
-    // A tick of giving is over. One that could give nothing (one connection is all its load, or pinned ones are) isn't
-    // paired again before the next look at the interval, so the taker is the others'.
+    // A round of giving is over. One that could give nothing (one connection is all its load, or pinned ones are) isn't
+    // paired again before the next look at the interval, so its takers are the others'.
     private void EndGiving(long now)
     {
-        if (!_gave)
+        if (_gave)
+        {
+            _judgeGain = true;
+        }
+        else
         {
             Volatile.Write(ref _restUntil, NextRegularLook(now));
         }
-        ReleaseTaker();
+        ReleaseTakers();
     }
 
-    private void ReleaseTaker()
+    private void ReleaseTakers()
     {
-        if (_taker is { } taker)
+        if (_giving is { } giving)
         {
-            _taker = null;
-            LetGo(taker);
+            Volatile.Write(ref _giving, null);
+            LetGo(giving);
+        }
+    }
+
+    private void LetGo(Assignment assignment)
+    {
+        for (int i = 0; i < assignment.Count; i++)
+        {
+            LetGo(assignment.Takers[i]);
         }
     }
 
@@ -380,38 +478,57 @@ public sealed unsafe partial class Reactor
     // first comes by: by what it weighed for that look, or by what this completion took if it weighed nothing then.
     private void Weigh(TcpConnection conn, long took)
     {
-        if (_taker is not null)
+        if (_giving is { } giving)
         {
-            if (conn.WeighedTick != -_givingLook)
+            if (conn.WeighedTick != -giving.Look)
             {
-                long weighs = conn.WeighedTick == _givingLook ? conn.Weight : took;
-                conn.WeighedTick = -_givingLook;
-                Give(conn, weighs);
+                long weighs = conn.WeighedTick == giving.Look ? conn.Weight : took;
+                conn.WeighedTick = -giving.Look;
+                Give(conn, weighs, giving);
             }
             return;
         }
 
-        if (conn.WeighedTick != _weighLook)
+        long had = 0;
+        if (conn.WeighedTick == _weighLook)
+        {
+            had = conn.Weight;
+        }
+        else
         {
             conn.WeighedTick = _weighLook;
-            conn.Weight = 0;
+            _weighedConns++;
         }
-        conn.Weight += took;
+        conn.Weight = had + took;
+        _weightSq += (2.0 * had + took) * took;
         _weight += took;
     }
 
-    // A tenth over the budget is near enough: an idle reactor reads a little over 0, and of two that weigh the same neither
-    // would go to it. Of all that come by, no more go than the share of the load that is to go, so ones whose work after an
-    // await weighs nothing don't all go at once.
-    private void Give(TcpConnection conn, long weighs)
+    // At random, the heavier the likelier, and not one that moved a moment ago; dealt round-robin to the takers with room
+    // for it, so that connections which send together go to different ones. A tenth over a taker's room is near enough:
+    // of two that weigh the same, neither would go to one with room for one of them, as measured, otherwise.
+    private void Give(TcpConnection conn, long weighs, Assignment giving)
     {
-        _credit += _share;
-        if (_credit >= 1 && weighs <= _budget + (_budget / 10) && NowMs - Volatile.Read(ref _taker!._tickedAtMs) <= LoadStaleMs
-            && StartMove(conn, _taker))
+        if (NowMs - conn.MoveSinceMs < MoveCooldownMs || Random.Shared.NextDouble() >= _pickPerWeight * weighs)
         {
-            _credit -= 1;
-            _budget -= weighs;
-            _gave = true;
+            return;
+        }
+        for (int k = 0; k < giving.Count; k++)
+        {
+            int i = (_dealNext + k) % giving.Count;
+            Reactor taker = giving.Takers[i];
+            long room = giving.Budget[i];
+            if (weighs > room + room / 10 || NowMs - Volatile.Read(ref taker._tickedAtMs) > LoadStaleMs)
+            {
+                continue;
+            }
+            if (StartMove(conn, taker))
+            {
+                giving.Budget[i] = room - weighs;
+                _dealNext = i + 1;
+                _gave = true;
+            }
+            return;
         }
     }
 }

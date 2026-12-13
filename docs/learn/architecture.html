@@ -171,12 +171,15 @@
     on a few reactors while the others' cores stay unused. With <code>Tcp.Rebalance</code> (off by
     default) the reactors look at their loads together every <code>Tcp.RebalanceIntervalMs</code>
     (a minute by default; shorter for benchmarks), at the same moments by the clock. Each reads how busy
-    it was over the two ticks before (on a CPU, or kept from waiting for completions), and one that is
-    busy weighs its connections meanwhile, by the time their recv completions take. Once every reading is
-    in, one reactor pairs the busiest, by its last tick, with the idlest, by the busier of its two, the
-    next busiest with the next idlest, and so on, while the one is busy three quarters or more and the
-    other 30 points less. Each giver then gives its
-    taker, for a tick, connections worth half the difference, and no more than that share of them.
+    it was over the two ticks before (on a CPU, or kept from waiting for completions), and one that may
+    give at the look weighs its connections over the second, by the time their recv completions take.
+    Once every reading is in, one reactor takes the fleet's average and pairs each reactor 10 points or
+    more above it with ones below it, the idlest first, so the load evens out at any level. A giver
+    sheds a share of its distance from the average, half at first, less after a give that overshot and
+    more after one that fell short, and fills each taker at most up to the average; a saturated one,
+    whose reading stops at 100, goes by the share of its connections it got through. The connections
+    that go are picked at random, the heavier the likelier, and dealt round-robin to the takers, so that
+    no taker gets a run of connections that send together; one that moved stays where it went for 4 s.
     While a look pairs anyone the next follows three ticks later; one that could give none sits out
     until the next look at the interval. Between looks a reactor pays nothing for any of this. With the
     option off a connection can't move, and hands its buffers back as it did before connections could;

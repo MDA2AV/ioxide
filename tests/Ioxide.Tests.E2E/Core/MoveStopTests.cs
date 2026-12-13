@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using ioxide;
@@ -227,7 +228,12 @@ internal static class MoveStopTests
             using var fleet = new MoveFleet(2, MoveFleet.Tell, MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 64, Rebalance = true }));
             Moves.On(fleet.A, () =>
             {
-                TakerOf(fleet.A) = fleet.B;
+                // Giving to B, by a pairing that is private to ioxide.
+                Type type = typeof(Reactor).GetNestedType("Assignment", BindingFlags.NonPublic)!;
+                object giving = Activator.CreateInstance(type, 0L)!;
+                ((Reactor[])type.GetField("Takers")!.GetValue(giving)!)[0] = fleet.B;
+                type.GetField("Count")!.SetValue(giving, 1);
+                typeof(Reactor).GetField("_giving", BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(fleet.A, giving);
                 GiverOf(fleet.B) = fleet.A;
             });
             fleet.A.Stop();
@@ -496,9 +502,6 @@ internal static class MoveStopTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_giver")]
     private static extern ref Reactor? GiverOf(Reactor reactor);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_taker")]
-    private static extern ref Reactor? TakerOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_fleet")]
     private static extern ref Reactor?[] FleetOf(Reactor reactor);

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using ioxide;
@@ -176,8 +177,8 @@ internal static class RebalanceTests
         }
     }
 
-    // Waits for what the balance is to bring about. A reactor that never reads 75% of a CPU, its share on a machine busy with
-    // other things, has nothing to balance by: the test is skipped rather than failed.
+    // Waits for what the balance is to bring about. A reactor that never reads 20% of a CPU, its share on a machine busy with
+    // other things, is never 10 points over the average of it and an idle one: the test is skipped rather than failed.
     private static void AwaitGiven(Reactor giver, Func<bool> done, Func<string> what)
     {
         int busiest = 0;
@@ -189,9 +190,9 @@ internal static class RebalanceTests
         {
             return;
         }
-        if (busiest < 75)
+        if (busiest < 20)
         {
-            throw new SkipException($"reactor {giver.ShardIndex} read {busiest}% of a CPU at most, short of the 75% from which it gives");
+            throw new SkipException($"reactor {giver.ShardIndex} read {busiest}% of a CPU at most, short of the 20% from which it gives");
         }
         Assert.True(false, what());
     }
@@ -214,7 +215,7 @@ internal static class RebalanceTests
             seen = look;
             int load = Volatile.Read(ref LoadOf(giver));
             busiest = Math.Max(busiest, load);
-            if (load < 75 || Volatile.Read(ref WeighedForOf(giver)) != look)
+            if (load < 20 || Volatile.Read(ref WeighedForOf(giver)) != look)
             {
                 continue;   // nothing to give by at this look
             }
@@ -223,12 +224,13 @@ internal static class RebalanceTests
             try
             {
                 // Its own next tick can't come now: the pairing is another reactor's, at its first tick past the look.
-                SpinWait.SpinUntil(() => Volatile.Read(ref AssignedOf(giver)) is not null, 2_000);
-                if (TakerOf(giver) is not null || Volatile.Read(ref LoadLookOf(giver)) != look || Volatile.Read(ref AssignedOf(giver)) is not { } taker)
+                SpinWait.SpinUntil(() => Pairing(giver, "_assignment") is not null, 2_000);
+                if (Pairing(giver, "_giving") is not null || Volatile.Read(ref LoadLookOf(giver)) != look || Pairing(giver, "_assignment") is not { } assignment)
                 {
-                    Console.WriteLine($"   look {look}: taken up {TakerOf(giver) is not null}, read again {Volatile.Read(ref LoadLookOf(giver)) != look}: the next look");
+                    Console.WriteLine($"   look {look}: taken up {Pairing(giver, "_giving") is not null}, read again {Volatile.Read(ref LoadLookOf(giver)) != look}: the next look");
                     continue;   // it ticked past the look before it was held, or the look paired it with nobody
                 }
+                Reactor taker = ((Reactor[])assignment.GetType().GetField("Takers")!.GetValue(assignment)!)[0];
                 Assert.True(ReferenceEquals(Volatile.Read(ref GiverOf(taker)), giver), "the taker does not name its giver");
 
                 using var faulted = new ManualResetEventSlim();
@@ -245,9 +247,9 @@ internal static class RebalanceTests
                 held?.Dispose();
             }
         }
-        if (busiest < 75)
+        if (busiest < 20)
         {
-            throw new SkipException($"reactor {giver.ShardIndex} read {busiest}% of a CPU at most, short of the 75% from which it gives");
+            throw new SkipException($"reactor {giver.ShardIndex} read {busiest}% of a CPU at most, short of the 20% from which it gives");
         }
         Assert.True(false, "no look paired the busy giver in 30 s");
         return null!;
@@ -293,14 +295,12 @@ internal static class RebalanceTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_weighedFor")]
     private static extern ref long WeighedForOf(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_assigned")]
-    private static extern ref Reactor? AssignedOf(Reactor reactor);
-
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_giver")]
     private static extern ref Reactor? GiverOf(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_taker")]
-    private static extern ref Reactor? TakerOf(Reactor reactor);
+    // A look's pairing of a giver, private to ioxide: the one not taken up yet, or the one it gives by.
+    private static object? Pairing(Reactor giver, string field)
+        => typeof(Reactor).GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(giver);
 
     private static ServerConfig On(ServerConfig? config = null)
     {
