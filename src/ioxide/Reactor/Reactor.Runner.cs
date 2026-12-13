@@ -85,6 +85,10 @@ public sealed unsafe partial class Reactor
         }
 
         StartTicker();
+        if (_passSliceMs > 0)
+        {
+            PassWatch.Watch(this);
+        }
 
             ranLoop = true;
             Loop();
@@ -199,6 +203,7 @@ public sealed unsafe partial class Reactor
         // A faulted loop never set it: UdpSendTo sends directly from here, as the ring may never be submitted again.
         _stopRequested = true;
         _loopOver = true;   // nor does TcpSweepClose cancel a recv: the ring may take no more SQEs
+        PassWatch.Unwatch(this);
         CloseAll();
         LeaveFleet();
 

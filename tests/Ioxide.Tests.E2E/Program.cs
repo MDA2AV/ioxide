@@ -60,6 +60,7 @@ internal static class Program
         StopDrainTests.Register(runner);
         ReactorStartTests.Register(runner);
         ReactorLoopTests.Register(runner);
+        PassSliceTests.Register(runner);
         UdpTests.Register(runner);
         QuicTests.Register(runner);
         QuicEngineTests.Register(runner);

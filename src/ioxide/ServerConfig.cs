@@ -19,6 +19,26 @@ public sealed record ServerConfig
     public uint RingEntries { get; init; } = 8192;
 
     /// <summary>
+    /// How long, in milliseconds, a reactor goes on through the completions of one pass before it hands the kernel the
+    /// sends those completions queued, and runs the rebalancer's tick if one is due (<see cref="TcpOptions.Rebalance"/>).
+    /// 5 by default; 0 turns it off.
+    ///
+    /// A pass runs every completion the ring has ready before its next wait, and the sends they queue reach the kernel
+    /// only at that wait, the tickers run only after it: with quick handlers, microseconds later. A handler that holds its
+    /// reactor (CPU work done inline, a call that blocks) stretches the pass, and a response queued before it waits for
+    /// the rest of the pass, done or not. With a slice it waits about the slice and the handler running when it ran out:
+    /// a handler is never stopped part way, so a 5 ms one still holds what came before it for 5 ms. Every other ticker
+    /// (the timeout sweeps, <see cref="Reactor.AddTicker"/>'s) still runs only between passes, after every completion
+    /// reaped with it is dispatched, and as often as without a slice: the rebalancer's tick has a turn of its own.
+    ///
+    /// A thread of ioxide's own, while a reactor with a slice runs, flags a pass past its slice: it wakes every
+    /// millisecond, reads the clock (CLOCK_MONOTONIC_COARSE, so the slice is as fine as the kernel's tick) and looks at
+    /// each reactor. The reactor pays a load of the flag after each completion of a pass but its last. What is posted to
+    /// the reactor runs outside the slice, between passes.
+    /// </summary>
+    public int PassSliceMs { get; init; } = 5;
+
+    /// <summary>
     /// Slots each reactor's table of in-flight ring operations starts with: every timer, and every
     /// socket or file operation of the pg, redis, HTTP and file clients, holds one until it
     /// completes. The table doubles when it runs out, so this only sets where that first happens.

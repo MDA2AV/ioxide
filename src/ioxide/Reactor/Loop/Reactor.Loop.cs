@@ -41,33 +41,31 @@ public sealed unsafe partial class Reactor
                     $"[r{_id}] io_uring_enter failed with errno {-rc}; this reactor cannot continue");
             }
 
-            NowMs = Native.MonotonicMs;   // one read per batch; see Reactor.Tcp.Sweep.cs
+            NowMs = Native.MonotonicMs;   // once a batch, and again past a slice; see Reactor.Tcp.Sweep.cs
+            BeginPass();
 
             // Picked once a batch, not per CQE, so no completion pays for the mode test, nor for whether this reactor is in a
-            // round of TcpOptions.Rebalance, which only a tick changes.
+            // round of TcpOptions.Rebalance, which only a tick changes. Picked again only after a pass outlives its slice
+            // (ServerConfig.PassSliceMs), whose tickers can have changed it.
             uint ready = _ring.CqReady();
-            if (_weighing)
+            uint done = 0;
+            while (done < ready)
             {
-                for (uint i = 0; i < ready; i++)
+                if (_weighing)
                 {
-                    DispatchWeighed(in _ring.CqeAt(i));
+                    done = DispatchWeighedFrom(done, ready);
                 }
-            }
-            else if (_incremental)
-            {
-                for (uint i = 0; i < ready; i++)
+                else if (_incremental)
                 {
-                    DispatchIncremental(in _ring.CqeAt(i));
+                    done = DispatchIncrementalFrom(done, ready);
                 }
-            }
-            else
-            {
-                for (uint i = 0; i < ready; i++)
+                else
                 {
-                    DispatchSharedRing(in _ring.CqeAt(i));
+                    done = DispatchSharedRingFrom(done, ready);
                 }
             }
             _ring.CqAdvance(ready);
+            EndPass();
 
             RunDueTickers();
         }

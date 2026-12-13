@@ -56,6 +56,7 @@ var config = new ServerConfig
 {
     ReactorCount   = reactors,   // one ring per reactor, one reactor per core
     RingEntries    = 8192,       // io_uring SQ/CQ depth
+    PassSliceMs    = 5,          // ms a pass runs its completions before it sends what they queued
     DualStack      = false,      // IPv4-only sockets; true binds dual-stack IPv6 (::)
     RecvBufferSize = 32 * 1024,  // bytes per slot in the shared TCP recv ring
     RecvSlots      = 4096,       // slots in that shared recv ring

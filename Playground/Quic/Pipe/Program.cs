@@ -54,6 +54,7 @@ var config = new ServerConfig
 {
     ReactorCount = reactors,
     RingEntries  = 8192,                         // SQ/CQ depth per ring
+    PassSliceMs  = 5,                            // ms a pass runs its completions before it sends what they queued
     DualStack    = false,
     Incremental  = null,                         // per-connection recv rings (6.12+) - see Tcp/Incremental
 

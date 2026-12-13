@@ -48,6 +48,7 @@ var config = new ServerConfig
 {
     ReactorCount = reactors,
     RingEntries  = 8192,                         // io_uring SQ/CQ depth
+    PassSliceMs  = 5,                            // ms a pass runs its completions before it sends what they queued
     DualStack    = false,                        // true = one AF_INET6 socket takes v6 + v4-mapped
 
     // Shared recv ring - the default mode, used while Incremental is null.
