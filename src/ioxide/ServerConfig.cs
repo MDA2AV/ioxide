@@ -29,7 +29,7 @@ public sealed record ServerConfig
     /// the rest of the pass, done or not. With a slice it waits about the slice and the handler running when it ran out:
     /// a handler is never stopped part way, so a 5 ms one still holds what came before it for 5 ms. Every other ticker
     /// (the timeout sweeps, <see cref="Reactor.AddTicker"/>'s) still runs only between passes, after every completion
-    /// reaped with it is dispatched.
+    /// reaped with it is dispatched, and as often as without a slice: the rebalancer's tick has a turn of its own.
     ///
     /// A thread of ioxide's own, while a reactor with a slice runs, flags a pass past its slice: it wakes every
     /// millisecond, reads the clock (CLOCK_MONOTONIC_COARSE, so the slice is as fine as the kernel's tick) and looks at

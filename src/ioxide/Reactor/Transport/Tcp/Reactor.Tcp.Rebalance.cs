@@ -107,8 +107,11 @@ public sealed unsafe partial class Reactor
 
         // The first look of a fleet: at the next whole interval by the clock, which every member finds the same.
         Interlocked.CompareExchange(ref _fleetOf.NextLook, NextRegularLook(Native.MonotonicMs / TickMs), long.MaxValue);
-        AddTicker(BalanceTick);
-        _passTicker = BalanceTick;   // and between two completions of a long pass (ServerConfig.PassSliceMs)
+        // One delegate for both: RunDueTickers knows it by reference, and leaves out a tick a long pass ran between two of
+        // its completions (ServerConfig.PassSliceMs).
+        Action tick = BalanceTick;
+        AddTicker(tick);
+        _passTicker = tick;
     }
 
     // For good: the config can outlive its reactors, and have others after them. Moves under way end here, and what they

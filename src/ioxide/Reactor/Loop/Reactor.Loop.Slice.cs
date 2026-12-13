@@ -16,8 +16,12 @@ public sealed unsafe partial class Reactor
     // The rebalancer's tick (TcpOptions.Rebalance), the one ticker a pass runs between two of its completions, as it comes
     // due: the rebalancer's own reading is the busiest reactor's, whose passes are the long ones. Every other ticker waits
     // for the pass to end: a timeout sweep run between two completions could judge a connection idle whose data is in the
-    // same batch, not yet dispatched.
+    // same batch, not yet dispatched. The same delegate is among the tickers: RunDueTickers knows it by reference.
     private Action? _passTicker;
+
+    // When _passTicker is next due, within a pass or at its end: a turn of its own, so that running it within a pass takes
+    // none from the other tickers, which a pass that keeps outliving the tick would otherwise starve.
+    private long _passTickDueMs;
 
     // PassWatch, every millisecond: a pass that began a slice or more ago is flagged.
     internal void WatchPass(long nowMs)
@@ -109,9 +113,9 @@ public sealed unsafe partial class Reactor
         }
 
         NowMs = Native.MonotonicMs;
-        if (_passTicker is not null && NowMs >= _nextTickMs)
+        if (_passTicker is not null && NowMs >= _passTickDueMs)
         {
-            _nextTickMs = NowMs + TickMs;   // the tick is taken: the other tickers wait for the next
+            _passTickDueMs = NowMs + TickMs;   // its own turn: the other tickers keep theirs, at the pass's end
             try
             {
                 _passTicker();

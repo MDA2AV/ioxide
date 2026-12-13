@@ -11,13 +11,14 @@ namespace Ioxide.Tests;
 /// <summary>
 /// A pass's slice (<see cref="ServerConfig.PassSliceMs"/>): a pass that outlives it hands the kernel the sends its
 /// completions queued, and runs the rebalancer's tick if one is due, between two completions, then goes on. Every other
-/// ticker waits for the pass to end.
+/// ticker waits for the pass to end, and keeps its turn there.
 /// </summary>
 /// <remarks>
 /// One batch, built by holding the reactor while the requests arrive: a quick request first, then slow ones, each of
 /// whose handlers holds the reactor for <see cref="SpinMs"/>. The order the kernel hands them over in is its own (its
 /// deferred task work), so the handlers write down the order they ran in, and a test whose quick request ran with too
-/// few slow ones after it has nothing to show and is skipped.
+/// few slow ones after it has nothing to show and is skipped. Passes back to back are waves of brief requests, each
+/// sent while the pass before it runs.
 /// </remarks>
 internal static class PassSliceTests
 {
@@ -26,6 +27,9 @@ internal static class PassSliceTests
     // What each slow request holds its reactor for, and how many of them are sent after the quick one.
     private const int SpinMs = 200;
     private const int Slow = 3;
+
+    // What each brief request holds its reactor for: many of them make a long pass with a slice between every two.
+    private const int BriefMs = 20;
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_passTicker")]
     private static extern ref Action? PassTickerOf(Reactor reactor);
@@ -71,6 +75,22 @@ internal static class PassSliceTests
             (double longest, int count) = LongestGapInPass(onStart: r => r.AddTicker(() => ticks.Enqueue(Stopwatch.GetTimestamp())), ticks);
             Assert.True(count == 0 && longest >= 5 * SpinMs - 100,
                 $"a ticker added with AddTicker ran {count} time(s) within a pass of 5 handlers of {SpinMs} ms (longest gap {longest:F0} ms)");
+        });
+
+        runner.Test("pass slice: long passes back to back, the rebalancer's tick running within them on a turn of its own, still give every other ticker its turn as each one ends", () =>
+        {
+            (double tickerGap, double passTickGap, int passTicks, double waveMs) = TickerGapsOverPasses();
+
+            // A ticker added with AddTicker runs between passes, so here as each one ends: at most a wave apart, the kernel
+            // handing a wave over in one pass or several. Losing its turn to the rebalancer's tick within them, it runs at
+            // one pass's end in several.
+            Assert.True(tickerGap < waveMs + Reactor.TickMs + 150,
+                $"{tickerGap:F0} ms went by without a ticker added with AddTicker, over waves of {waveMs:F0} ms of handlers back to back");
+
+            // The rebalancer's tick keeps its own pace within the passes and across their ends: about a tick and a handler.
+            Assert.True(passTicks > 0, "the rebalancer's tick never ran within the passes");
+            Assert.True(passTickGap < Reactor.TickMs + BriefMs + 100,
+                $"{passTickGap:F0} ms went by without the rebalancer's tick ({passTicks} in the passes)");
         });
 
         runner.Test("pass slice: a negative one is refused", () =>
@@ -143,8 +163,70 @@ internal static class PassSliceTests
         }
     }
 
-    // Answers 'Q' at once and 'S' after holding the reactor for SpinMs, inline in the completion that brought it, and
-    // writes down when each request's handler ran.
+    // Three waves of brief requests, each sent while the reactor works through the one before, so that the passes come
+    // back to back, with a slice between every two handlers; the kernel hands a wave over in one pass or several. From the
+    // first handler's start to the last one's end: the longest gap between two runs of a ticker added with AddTicker, and
+    // between two of the rebalancer's tick, the start and end counted as runs; how many times the rebalancer's tick ran;
+    // and a wave's length.
+    private static (double TickerGap, double PassTickGap, int PassTicks, double WaveMs) TickerGapsOverPasses()
+    {
+        const int perWave = 50, waves = 3;
+        var ran = new ConcurrentQueue<(char Request, long At)>();
+        var passTicks = new ConcurrentQueue<long>();
+        var tickerRuns = new ConcurrentQueue<long>();
+        (int port, Reactor reactor) = Start(passSliceMs: 5, ran, onStart: r =>
+        {
+            PassTickerOf(r) = () => passTicks.Enqueue(Stopwatch.GetTimestamp());
+            r.AddTicker(() => tickerRuns.Enqueue(Stopwatch.GetTimestamp()));
+        });
+
+        // Two sets taking turns: a set's handlers are back at their reads by the time its next wave comes.
+        Socket[] clients = ConnectAll(port, reactor, 2 * perWave);
+        Socket[][] sets = [clients[..perWave], clients[perWave..]];
+        try
+        {
+            SendHeld(reactor, sets[0].Select(c => (c, (byte)'B')));
+            for (int wave = 1; wave < waves; wave++)
+            {
+                // Into the pass before, well before it ends: what comes in during a pass waits for the next.
+                Thread.Sleep(wave == 1 ? 300 : perWave * BriefMs);
+                foreach (Socket client in sets[wave % 2])
+                {
+                    client.Send([(byte)'B']);
+                }
+            }
+            for (int wave = 0; wave < waves; wave++)
+            {
+                foreach (Socket client in sets[wave % 2])
+                {
+                    Answered(client, (byte)'b');
+                }
+            }
+
+            long[] starts = ran.Select(r => r.At).Order().ToArray();
+            Assert.True(starts.Length == waves * perWave, $"{starts.Length} of {waves * perWave} brief handlers ran");
+            long first = starts[0], last = starts[^1] + BriefMs * Stopwatch.Frequency / 1000;
+            return (LongestGap(tickerRuns, first, last), LongestGap(passTicks, first, last),
+                passTicks.Count(t => t > first && t < last), perWave * BriefMs);
+        }
+        finally
+        {
+            foreach (Socket client in clients)
+            {
+                client.Dispose();
+            }
+        }
+    }
+
+    // The longest gap, in ms, between two of the times from first to last, those two counted.
+    private static double LongestGap(IEnumerable<long> times, long first, long last)
+    {
+        long[] marks = times.Where(t => t > first && t < last).Order().Prepend(first).Append(last).ToArray();
+        return marks.Zip(marks.Skip(1), (a, b) => Stopwatch.GetElapsedTime(a, b).TotalMilliseconds).Max();
+    }
+
+    // Answers 'Q' at once, 'S' after holding the reactor for SpinMs and 'B' for BriefMs, inline in the completion that
+    // brought it, and writes down when each request's handler ran.
     private static (int Port, Reactor Reactor) Start(int passSliceMs, ConcurrentQueue<(char Request, long At)> ran,
         Action<Reactor>? onStart = null)
     {
@@ -154,15 +236,15 @@ internal static class PassSliceTests
             {
                 RecvSnapshot snapshot = await conn.ReadAsync();
                 int first = FirstByte(conn, snapshot);
-                if (first == 'S')
+                if (first == 'S' || first == 'B')
                 {
                     long now = Stopwatch.GetTimestamp();
-                    ran.Enqueue(('S', now));
-                    long until = now + SpinMs * Stopwatch.Frequency / 1000;
+                    ran.Enqueue(((char)first, now));
+                    long until = now + (first == 'S' ? SpinMs : BriefMs) * Stopwatch.Frequency / 1000;
                     while (Stopwatch.GetTimestamp() < until)
                     {
                     }
-                    conn.Write("s"u8);
+                    conn.Write(first == 'S' ? "s"u8 : "b"u8);
                     await conn.FlushAsync();
                 }
                 else if (first == 'Q')

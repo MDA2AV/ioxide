@@ -38,9 +38,18 @@ public sealed unsafe partial class Reactor
 
         for (int i = 0; i < _tickers.Count; i++)
         {
+            Action ticker = _tickers[i];
+            if (ReferenceEquals(ticker, _passTicker))
+            {
+                if (NowMs < _passTickDueMs)
+                {
+                    continue;   // it ran within the pass, on its own turn (Reactor.Loop.Slice.cs)
+                }
+                _passTickDueMs = NowMs + TickMs;
+            }
             try
             {
-                _tickers[i]();
+                ticker();
             }
             catch (Exception e)
             {
