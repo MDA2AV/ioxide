@@ -41,8 +41,8 @@ public sealed unsafe partial class Reactor
                     $"[r{_id}] io_uring_enter failed with errno {-rc}; this reactor cannot continue");
             }
 
-            NowMs = Native.MonotonicMs;   // one read per batch; see Reactor.Tcp.Sweep.cs
-            _passDeadlineMs = _passSliceMs > 0 ? NowMs + _passSliceMs : long.MaxValue;
+            NowMs = Native.MonotonicMs;   // once a batch, and again past a slice; see Reactor.Tcp.Sweep.cs
+            BeginPass();
 
             // Picked once a batch, not per CQE, so no completion pays for the mode test, nor for whether this reactor is in a
             // round of TcpOptions.Rebalance, which only a tick changes. Picked again only after a pass outlives its slice
@@ -65,6 +65,7 @@ public sealed unsafe partial class Reactor
                 }
             }
             _ring.CqAdvance(ready);
+            EndPass();
 
             RunDueTickers();
         }
