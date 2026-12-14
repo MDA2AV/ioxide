@@ -9,6 +9,6 @@ namespace ioxide;
 /// </summary>
 public interface IRingHostedPipe : IDuplexPipe
 {
-    /// <summary>The host that serves the pipe: its connection's <see cref="TcpConnection.RingHost"/>.</summary>
+    /// <summary>The host that serves the pipe: its connection's <see cref="TcpConnection.Reactor"/>.</summary>
     IRingHost RingHost { get; }
 }

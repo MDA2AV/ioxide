@@ -240,7 +240,7 @@ internal static class OffReactorH2FixTests
         {
             Reactor reactor = conn.Reactor;
             calls.Reactor = reactor;
-            calls.Host = conn.RingHost;
+            calls.Host = conn.Reactor;
             IDuplexPipe pipe = transport.Wrap(new TcpConnectionDualPipe(conn), reactor);
             if (startOffReactor)
             {

@@ -8,14 +8,11 @@ public sealed unsafe partial class TcpConnection
 {
     private readonly Reactor _reactor;
 
-    /// <summary>The reactor serving this connection, whose table it is in, for the object's every life.</summary>
-    public Reactor Reactor => _reactor;
-
     /// <summary>
-    /// The connection's reactor as the host of its posts and ring operations: <c>await new ReactorSwitch(connection.RingHost)</c>
-    /// gets back to it from any thread.
+    /// The reactor serving this connection, whose table it is in, for the object's every life:
+    /// <c>await new ReactorSwitch(connection.Reactor)</c> gets back to it from any thread.
     /// </summary>
-    public IRingHost RingHost => _reactor;
+    public Reactor Reactor => _reactor;
 
     public int ClientFd { get; private set; }
 
@@ -187,7 +184,7 @@ public sealed unsafe partial class TcpConnection
 
     // Posted to the connection's reactor, which ends it if it is still in that life. A stopped reactor drops it: a stop
     // ends its own.
-    internal void Abort(int generation) => RingHost.ScheduleOnReactor(s_abort, (this, generation));
+    internal void Abort(int generation) => _reactor.ScheduleOnReactor(s_abort, (this, generation));
 
     private static readonly Action<object?> s_abort = static order =>
     {
@@ -304,8 +301,7 @@ public sealed unsafe partial class TcpConnection
         return true;
     }
 
-    // A pipe writer's Complete: what is staged is sent, or dropped for a faulted end. Any thread: off the reactor its flush
-    // is one asked for there.
+    // A pipe writer's end: what is staged is sent, or dropped for a faulted end. Reactor thread.
     internal void SendOrDropStaged(bool send)
     {
         if (FlushOutstanding)

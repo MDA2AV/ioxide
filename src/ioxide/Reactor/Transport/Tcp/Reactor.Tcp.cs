@@ -156,8 +156,11 @@ public sealed unsafe partial class Reactor
         {
             // Transient buffer-group exhaustion, not a peer error (#93): the multishot terminated
             // (F_MORE clear), so park the connection; RearmStarvedRecvs resumes it when buffers
-            // return to the group.
-            OnStarvedRecv(conn, gen);
+            // return to the group. One the sweep closed parks too: CloseCondemnedStarved ends it there.
+            if (conn != null)
+            {
+                ParkUnlessPaused(conn, gen, ringEmpty: true);
+            }
             return;
         }
 
@@ -238,15 +241,6 @@ public sealed unsafe partial class Reactor
         ParkUnlessPaused(conn, gen, ringEmpty: false);
     }
 
-    // A connection the sweep closed parks too: CloseCondemnedStarved ends it there.
-    private void OnStarvedRecv(TcpConnection? conn, ushort gen)
-    {
-        if (conn != null)
-        {
-            ParkUnlessPaused(conn, gen, ringEmpty: true);
-        }
-    }
-
     // Shared ring: once a completion leaves RecvQueuePauseAt deliveries queued the recv pauses: what the peer sends waits in
     // the kernel, and TCP slows the peer down. One still armed is cancelled, and what it brings until its last completion is
     // queued too, in the entries left past the pause; one that ended with this completion is down already. Not one ended
@@ -324,7 +318,10 @@ public sealed unsafe partial class Reactor
         {
             // Per-connection group drained - e.g. a body larger than the ring while the handler
             // still holds buffers (#93). Park; the loop re-arms once a buffer recycles.
-            OnStarvedRecv(conn, gen);
+            if (conn != null)
+            {
+                ParkUnlessPaused(conn, gen, ringEmpty: true);
+            }
             return;
         }
 

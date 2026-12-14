@@ -91,11 +91,8 @@ public sealed class TlsConnectionDualPipe : IRingHostedPipe, IAsyncDisposable
     /// </summary>
     public PipeWriter Output => _writer;
 
-    /// <summary>The connection this is a pipe over.</summary>
-    public TcpConnection Connection => _conn;
-
-    /// <summary>The host that serves the pipe: the connection's <see cref="TcpConnection.RingHost"/>.</summary>
-    public IRingHost RingHost => _conn.RingHost;
+    /// <summary>The host that serves the pipe: the connection's <see cref="TcpConnection.Reactor"/>.</summary>
+    public IRingHost RingHost => _conn.Reactor;
 
     /// <summary>
     /// Whether the connection is still in the life this pipe was made for. Connections are pooled: once this is
@@ -108,7 +105,7 @@ public sealed class TlsConnectionDualPipe : IRingHostedPipe, IAsyncDisposable
         // The session and the reader are the reactor's: freeing them under its SSL_write is a use after free.
         try
         {
-            await new ReactorSwitch(_conn.RingHost);
+            await new ReactorSwitch(_conn.Reactor);
         }
         catch (ObjectDisposedException)
         {

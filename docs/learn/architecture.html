@@ -113,11 +113,11 @@
     <h2>Completion routing: tags and generations</h2>
     <p>Every SQE carries its routing in <code>user_data</code>:</p>
 <pre><code class="language-plaintext">[63:56] kind     accept · recv · send · wake · client · cancel · timer
-[47:32] gen      the number the reactor gave the connection with its slot
+[47:32] gen      the connection's generation at submit time
 [31:0]  slot     the connection's (accept: the listener's fd; client: the op's slot)</code></pre>
     <p>Dispatch is an array index (<code>slots[slot]</code>) plus a generation check. A connection
-    takes a slot when it comes to the reactor and gives it back when it is recycled, for the next one
-    to come, so the table is only as long as the most connections the reactor has held at once. An
+    takes a slot when it is accepted and gives it back when it is recycled, for the next one
+    accepted, so the table is only as long as the most connections the reactor has held at once. An
     fd would not do for an index: fds are numbered across the process, so every reactor's table
     would be as long as the highest one open anywhere. The generation is what makes slot reuse safe:
     a straggler CQE from the old life would otherwise reach the new tenant. Stale generation → the
@@ -177,11 +177,11 @@
     <p>The handler is given the connection alone: what belongs to a reactor it takes from the connection
     (<code>conn.Reactor</code>) or from the thread's reactor (<code>Reactor.Current</code>, <code>PgPool.Current</code>,
     <code>RingPool&lt;T&gt;.RentAsync()</code>). Code that runs elsewhere and has to get back to the connection's reactor
-    switches to it: <code>await new ReactorSwitch(conn.RingHost)</code>. A flush needs no switch: one asked for on any
+    switches to it: <code>await new ReactorSwitch(conn.Reactor)</code>. A flush needs no switch: one asked for on any
     thread is sent by the connection's reactor. An HTTP/2 stack over a pipe of another kind, such as one the application
     wraps around ioxide's, can't see its connection: <code>ioxide.http2</code> is served on the connection's reactor when
     the wrapper passes ioxide's pipe's host through (<code>IRingHostedPipe</code>), or when it is given the connection's
-    host (<code>new Http2Connection(pipe, conn.RingHost)</code>), and otherwise on the reactor <code>RunAsync</code> is
+    reactor (<code>new Http2Connection(pipe, conn.Reactor)</code>), and otherwise on the reactor <code>RunAsync</code> is
     called on. After a client's GOAWAY such a stack completes the pipe's output once its own GOAWAY is out, unless the
     client has gone first; over ioxide's pipes that is a FIN after what was sent, over TLS behind a close_notify, and a
     wrapper passes Complete through to ioxide's writer for it.</p>
@@ -249,7 +249,7 @@
       <tr><td><code>IOX-QUIC-003</code></td><td>connection-id steering: a reactor didn't bind in time, so datagrams are forwarded between reactors instead</td></tr>
       <tr><td><code>IOX-QUIC-004</code></td><td>connection-id steering couldn't be attached, so datagrams are forwarded between reactors instead</td></tr>
       <tr><th colspan="2">ioxide.http2</th></tr>
-      <tr><td><code>IOX-H2-001</code></td><td><code>RunAsync</code> began off the reactor over a pipe that gives no host, and none was passed: give it <code>conn.RingHost</code></td></tr>
+      <tr><td><code>IOX-H2-001</code></td><td><code>RunAsync</code> began off the reactor over a pipe that gives no host, and none was passed: give it <code>conn.Reactor</code></td></tr>
       <tr><td><code>IOX-H2-002</code></td><td>a request handler threw, with no fault hook set</td></tr>
       <tr><th colspan="2">ioxide.http3</th></tr>
       <tr><td><code>IOX-H3-001</code></td><td>a request handler threw, or answered null (ioxide.http3 has no fault hook); the request gets a 500, or its stream is reset once the head has gone</td></tr>

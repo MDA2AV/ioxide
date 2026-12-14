@@ -118,9 +118,9 @@ public IoUringSqe* GetSqe()
     <h3>user_data: the routing key</h3>
     <p>Every SQE carries a 64-bit <code>user_data</code> that comes back on its CQE, packed as
     <code>[kind:8 | generation:16 | slot:32]</code>. The slot is the connection's index in the
-    reactor's table, taken when it comes to the reactor and given back at recycle (for accept the low 32 bits are the
+    reactor's table, taken at accept and given back at recycle (for accept the low 32 bits are the
     listening fd, for client ops the op's slot). The <em>generation</em> is the crux of lifetime
-    safety: with the slot the reactor hands out its next number (<code>TagGen</code>), so a
+    safety: a pooled <code>Connection</code> takes the reactor's next number every time it is recycled, so a
     straggler CQE from a closed connection carries a stale generation and is detected and dropped
     instead of corrupting the slot's new tenant.
     Kinds: accept, recv, send, wake, client, cancel, timer.</p>
@@ -311,25 +311,25 @@ private void OnTimerTick()
 }</code></pre>
 
     <h3>Recycling</h3>
-    <p><code>Recycle</code> always runs on the connection's reactor: <code>MarkClosed</code> wakes any awaiters,
-    an <code>ASYNC_CANCEL</code> is submitted for the connection's multishot recv by the tag it was armed
-    under, leftover buffers return (shared) or
+    <p><code>Recycle</code> always runs on the reactor: <code>MarkClosed</code> wakes any awaiters,
+    an <code>ASYNC_CANCEL</code> is submitted for the connection's multishot recv tagged with the
+    <em>pre-bump</em> generation (so it matches the armed SQE), leftover buffers return (shared) or
     the per-connection ring unregisters (incremental), a TLS session its application never disposed is
-    disposed, the fd closes, the slot goes back for the next
-    connection to come, and <code>Clear()</code> bumps
-    the connection's own generation - invalidating every stale token and adapter at once - before the
+    disposed, the fd closes, the slot goes back to the next
+    accept, and <code>Clear()</code> bumps
+    the generation - invalidating every stale token and queued reference at once - before the
     connection is pushed back to the pool (or freed if the pool is at <code>PoolMax</code>).</p>
-<p class="src"><b>Reactor.cs / Connection.cs</b> · cancel by the tag, then bump the generation to void every stale token</p>
-<pre><code class="language-csharp">// Reactor.Recycle - cancel the armed recv before its slot goes to another connection:
-SubmitCancel(Tag(KindRecv, (ushort)conn.TagGen, conn.Slot));
+<p class="src"><b>Reactor.cs / Connection.cs</b> · cancel by the pre-bump generation, then bump it to void every stale token</p>
+<pre><code class="language-csharp">// Reactor.Recycle - cancel the armed recv BEFORE the generation moves, so it matches the SQE:
+SubmitCancel(Tag(KindRecv, (ushort)conn.Generation, conn.Slot));
 // ...
 conn.Clear();
 
 // Connection.Clear:
 internal void Clear()
 {
-    // Bump first: stale IVTS tokens now resolve to Closed().
-    Interlocked.Increment(ref _generation);
+    // Bump first: stale IVTS tokens now resolve to Closed(), stale CQEs fail the gen check.
+    Interlocked.Exchange(ref _generation, _reactor.NextTcpGeneration());
 
     Volatile.Write(ref _readWaiter, null);
     Volatile.Write(ref _closed, 0);

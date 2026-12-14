@@ -134,8 +134,8 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
     /// Ends the writing on the socket: what was written and not flushed goes out, then the FIN, behind any flush still in
     /// flight; the read side stays open. A faulted completion sends nothing more than the FIN, so it isn't dressed up as a
     /// whole answer. Under kTLS transmit a close_notify goes ahead of the FIN, once a clean completion's bytes are out.
-    /// From any thread: off the connection's reactor what was written is flushed from there and the rest of the end is
-    /// posted, and a Complete on the reactor that gets there first, as the TLS pipe's dispose, runs it. A writer kept past
+    /// From any thread: off the connection's reactor the end is posted there, and a Complete on the reactor that gets there
+    /// first, as the TLS pipe's dispose, runs it. A writer kept past
     /// its connection's life ends nothing. Writing after it throws <see cref="InvalidOperationException"/>, as a
     /// <see cref="Pipe"/>'s writer does.
     /// </summary>
@@ -153,12 +153,7 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
                 _unflushed = 0;
                 if (!_conn.Reactor.OnReactorThread)
                 {
-                    // Flushed from here, as FlushAsync would be; the rest of the end, posted, goes out behind it.
-                    if (IsValid())
-                    {
-                        _conn.SendOrDropStaged(send: exception is null);
-                    }
-                    _conn.RingHost.ScheduleOnReactor(s_end, this);
+                    _conn.Reactor.ScheduleOnReactor(s_end, this);
                     return;
                 }
             }

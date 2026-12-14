@@ -75,7 +75,7 @@ public sealed unsafe partial class Reactor : IRingHost
     /// </summary>
     /// <remarks>
     /// It is given the connection alone: what belongs to a reactor is taken where it is used, from the connection
-    /// (<see cref="TcpConnection.Reactor"/>, <see cref="TcpConnection.RingHost"/>) or from the thread's reactor
+    /// (<see cref="TcpConnection.Reactor"/>) or from the thread's reactor
     /// (<see cref="Current"/>, <c>PgPool.Current</c>, and <c>RingPool&lt;T&gt;.RentAsync()</c>, which rents from its pool).
     ///
     /// The returned task is the handler's hold on the connection. When it ends, returned or thrown, the reactor lets go

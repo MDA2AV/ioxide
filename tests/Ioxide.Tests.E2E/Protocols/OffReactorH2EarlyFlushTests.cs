@@ -79,7 +79,7 @@ internal static class OffReactorH2EarlyFlushTests
                 string text = captured.ToString();
                 int warnings = text.Split(LearnedWarning).Length - 1;
                 Assert.True(warnings == 1, $"two stacks took their reactor from a read, and the warning was written once: it was written {warnings} times");
-                Assert.True(text.Contains("new Http2Connection(pipe, conn.RingHost)", StringComparison.Ordinal),
+                Assert.True(text.Contains("new Http2Connection(pipe, conn.Reactor)", StringComparison.Ordinal),
                     $"the warning names the constructor that takes the host: {text.Trim()}");
             });
     }
@@ -113,7 +113,7 @@ internal static class OffReactorH2EarlyFlushTests
             // and late enough that the client's preface and request are in the connection's receive queue.
             await Task.Delay(300).ConfigureAwait(false);
 
-            await new Http2Connection(pipe, conn.RingHost).RunAsync(_ =>
+            await new Http2Connection(pipe, conn.Reactor).RunAsync(_ =>
             {
                 pipe.NoteDispatch();
                 return Http2Response.Text("ok");
@@ -143,7 +143,7 @@ internal static class OffReactorH2EarlyFlushTests
             await new RingTimer(other).DelayAsync(300);   // the preface and the request are in by now
             Assert.True(other.OnReactorThread, "RunAsync is called on the other reactor");
 
-            await new Http2Connection(pipe, conn.RingHost).RunAsync(_ =>
+            await new Http2Connection(pipe, conn.Reactor).RunAsync(_ =>
             {
                 pipe.NoteDispatch();
                 return Http2Response.Text($"{Reactor.Current?.ShardIndex}");
@@ -388,7 +388,7 @@ internal static class OffReactorH2EarlyFlushTests
                 Volatile.Write(ref _status, 1);
                 Volatile.Write(ref _settingsOut, 1);
                 using var ran = new ManualResetEventSlim();
-                _conn.RingHost.ScheduleOnReactor(_ =>
+                _conn.Reactor.ScheduleOnReactor(_ =>
                 {
                     try
                     {
@@ -415,7 +415,7 @@ internal static class OffReactorH2EarlyFlushTests
         {
             FlushResult flushed = await _inner;
             await Task.Delay(50);
-            await new ReactorSwitch(_conn.RingHost);
+            await new ReactorSwitch(_conn.Reactor);
             _result = flushed;
             Volatile.Write(ref _status, 1);
             Volatile.Write(ref _timingHeld, 1);

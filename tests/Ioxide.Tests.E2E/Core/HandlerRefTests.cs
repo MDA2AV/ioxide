@@ -88,7 +88,7 @@ internal static class HandlerRefTests
                 served.Enqueue(conn);
                 await Task.Run(static () => { });   // and resumes there
                 offReactor.Enqueue(!conn.Reactor.OnReactorThread);
-                conn.RingHost.ScheduleOnReactor(c => refsSeen.Enqueue(RefsOf((TcpConnection)c!)), conn);
+                conn.Reactor.ScheduleOnReactor(c => refsSeen.Enqueue(RefsOf((TcpConnection)c!)), conn);
             });
 
             using (Socket client = Connect(port))

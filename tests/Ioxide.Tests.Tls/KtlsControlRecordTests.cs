@@ -109,9 +109,9 @@ internal static class KtlsControlRecordTests
                 var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var accepted = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                (int port, Reactor reactor) = Start(kernelTx: true, kernelRx: true, async (pipe, session) =>
+                (int port, Reactor reactor) = Start(kernelTx: true, kernelRx: true, async (pipe, session, conn) =>
                 {
-                    accepted.TrySetResult(pipe.Connection);
+                    accepted.TrySetResult(conn);
                     report.TrySetResult(await ReadToEnd(pipe, session));
                     await answer.Task;   // the client's data past its end comes in meanwhile
                     pipe.Output.Write("answer"u8);
@@ -156,11 +156,11 @@ internal static class KtlsControlRecordTests
         runner.Test("tls (kTLS both ways): the connection a client half-closed serves the next client its pooled object goes to", () =>
         {
             var served = new List<TcpConnection>();
-            (int port, Reactor reactor) = Start(kernelTx: true, kernelRx: true, async (pipe, session) =>
+            (int port, Reactor reactor) = Start(kernelTx: true, kernelRx: true, async (pipe, session, conn) =>
             {
                 lock (served)
                 {
-                    served.Add(pipe.Connection);
+                    served.Add(conn);
                 }
                 string got = await ReadToEnd(pipe, session);
                 pipe.Output.Write(Encoding.ASCII.GetBytes($"answer to {got}"));
@@ -202,9 +202,9 @@ internal static class KtlsControlRecordTests
             var accepted = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
             var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            int port = Start(kernelTx: true, kernelRx: true, async (pipe, session) =>
+            int port = Start(kernelTx: true, kernelRx: true, async (pipe, session, conn) =>
             {
-                accepted.TrySetResult(pipe.Connection);
+                accepted.TrySetResult(conn);
                 report.TrySetResult(await ReadToEnd(pipe, session));
                 await answered.Task;   // still answering, as far as the connection knows
             });
@@ -242,9 +242,9 @@ internal static class KtlsControlRecordTests
             var accepted = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
             var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            (int port, _) = Start(kernelTx: true, kernelRx: true, async (pipe, session) =>
+            (int port, _) = Start(kernelTx: true, kernelRx: true, async (pipe, session, conn) =>
             {
-                accepted.TrySetResult(pipe.Connection);
+                accepted.TrySetResult(conn);
                 report.TrySetResult(await ReadToEnd(pipe, session));
                 await answered.Task;   // still answering, as far as the connection knows
                 pipe.Output.Write("answer"u8);
@@ -287,7 +287,7 @@ internal static class KtlsControlRecordTests
         runner.Test("tls (kTLS both ways): an alert record holding more than one alert isn't read as the client's close_notify", () =>
         {
             var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            int port = Start(kernelTx: true, kernelRx: true, async (pipe, session) =>
+            int port = Start(kernelTx: true, kernelRx: true, async (pipe, session, _) =>
             {
                 try
                 {
@@ -359,10 +359,10 @@ internal static class KtlsControlRecordTests
 
     // A server that says it is ready once the handshake, and with it any kTLS handoff, is done: what the client sends after
     // that reaches the kernel's TLS, where the mode is kTLS receive.
-    private static int Start(bool kernelTx, bool kernelRx, Func<TlsConnectionDualPipe, TlsSession, Task> part)
+    private static int Start(bool kernelTx, bool kernelRx, Func<TlsConnectionDualPipe, TlsSession, TcpConnection, Task> part)
         => Start(kernelTx, kernelRx, part, Shared).Port;
 
-    private static (int Port, Reactor Reactor) Start(bool kernelTx, bool kernelRx, Func<TlsConnectionDualPipe, TlsSession, Task> part,
+    private static (int Port, Reactor Reactor) Start(bool kernelTx, bool kernelRx, Func<TlsConnectionDualPipe, TlsSession, TcpConnection, Task> part,
         ServerConfig config)
     {
         TlsOptions options = Options(kernelTx, kernelRx);
@@ -376,7 +376,7 @@ internal static class KtlsControlRecordTests
         return new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = kernelTx, KernelRx = kernelRx };
     }
 
-    private static Func<TcpConnection, Task> Ready(Func<TlsConnectionDualPipe, TlsSession, Task> part) => async connection =>
+    private static Func<TcpConnection, Task> Ready(Func<TlsConnectionDualPipe, TlsSession, TcpConnection, Task> part) => async connection =>
     {
         TlsSession session;
         try
@@ -391,7 +391,7 @@ internal static class KtlsControlRecordTests
         await using var pipe = new TlsConnectionDualPipe(connection, session);
         pipe.Output.Write("ready\n"u8);
         await pipe.Output.FlushAsync();
-        await part(pipe, session);
+        await part(pipe, session, connection);
     };
 
     private static RawTlsStream ConnectReady(int port)
@@ -425,7 +425,7 @@ internal static class KtlsControlRecordTests
         ServerConfig config)
     {
         var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        (int port, Reactor reactor) = Start(kernelTx, kernelRx, async (pipe, session) =>
+        (int port, Reactor reactor) = Start(kernelTx, kernelRx, async (pipe, session, _) =>
         {
             var request = new StringBuilder();
             while (true)
@@ -529,7 +529,7 @@ internal static class KtlsControlRecordTests
     // batch; the handler answers inside the first and returns, and the pipe's end flushes the answer.
     private static (string Answer, bool CloseNotify) HalfCloseWithRequest(bool kernelTx, bool kernelRx)
     {
-        int port = Start(kernelTx, kernelRx, async (pipe, _) =>
+        int port = Start(kernelTx, kernelRx, async (pipe, _, _) =>
         {
             var request = new StringBuilder();
             while (request.Length < "request".Length)
@@ -562,7 +562,7 @@ internal static class KtlsControlRecordTests
     private static (string Server, string Answer) FatalAlert(bool kernelTx, bool kernelRx)
     {
         var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        int port = Start(kernelTx, kernelRx, async (pipe, session) =>
+        int port = Start(kernelTx, kernelRx, async (pipe, session, _) =>
         {
             bool ended = false;
             try
@@ -600,7 +600,7 @@ internal static class KtlsControlRecordTests
     private static (string First, string Second, string Server) KeyUpdateThenRequest(bool kernelTx, bool kernelRx)
     {
         var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        int port = Start(kernelTx, kernelRx, async (pipe, session) =>
+        int port = Start(kernelTx, kernelRx, async (pipe, session, _) =>
         {
             while (true)
             {

@@ -406,7 +406,7 @@ public sealed partial class Http2Connection : IDisposable
             Console.Error.WriteLine(
                 "[ioxide.http2] IOX-H2-001 RunAsync was begun off the reactor over a pipe that says no host, with none given: the "
                 + "stack took the reactor a read of it completed on, and what came before ran off it, unmarshalled. Give "
-                + "it the connection's host, new Http2Connection(pipe, conn.RingHost), or have the pipe pass ioxide's "
+                + "it the connection's reactor, new Http2Connection(pipe, conn.Reactor), or have the pipe pass ioxide's "
                 + "pipe's host through (IRingHostedPipe).");
         }
     }

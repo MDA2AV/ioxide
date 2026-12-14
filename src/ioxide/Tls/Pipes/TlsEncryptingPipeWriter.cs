@@ -99,7 +99,7 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
             // As a continuation: a reactor that has stopped, or stops before running it, hands it to the thread pool
             // instead of dropping it, so the caller hears of the stop rather than waiting forever.
             _core.Reset();
-            _conn.RingHost.ScheduleOnReactor(ReactorSwitch.Resume, _flushOnReactor);
+            _conn.Reactor.ScheduleContinuation(_flushOnReactor);
             return new ValueTask<FlushResult>(this, _core.Version);
         }
 
@@ -208,7 +208,7 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
             // first, its Complete runs it.
             if (Interlocked.CompareExchange(ref _state, Completing, Open) == Open && !_conn.Reactor.OnReactorThread)
             {
-                _conn.RingHost.ScheduleOnReactor(s_complete, this);
+                _conn.Reactor.ScheduleOnReactor(s_complete, this);
                 return;
             }
         }

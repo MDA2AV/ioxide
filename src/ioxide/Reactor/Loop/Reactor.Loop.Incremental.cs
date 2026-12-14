@@ -26,27 +26,14 @@ public sealed unsafe partial class Reactor
         }
 
         _returnQInc = new Mpsc<ulong>(1 << 16);
-        _freeGidCount = _maxConnections;
     }
 
-    // Gids not taken, readable from any thread, which the stack isn't. Only the reactor's thread writes it.
-    private int _freeGidCount;
-
-    private ushort AllocGid()
-    {
-        Volatile.Write(ref _freeGidCount, _freeGidCount - 1);
-        return _freeGids!.Pop();
-    }
-
-    private void FreeGid(ushort gid)
-    {
-        _freeGids!.Push(gid);
-        Volatile.Write(ref _freeGidCount, _freeGidCount + 1);
-    }
+    private ushort AllocGid() => _freeGids!.Pop();
+    private void   FreeGid(ushort gid) => _freeGids!.Push(gid);
 
     private bool SetupConnectionBufRing(TcpConnection conn)
     {
-        if (_freeGidCount == 0)
+        if (_freeGids!.Count == 0)
         {
             return false;   // at the gid cap (MaxConnections concurrent), where AllocGid would throw (#92)
         }
@@ -90,7 +77,7 @@ public sealed unsafe partial class Reactor
         }
         if (ret < 0)
         {
-            FreeGid(gid);   // as for ENOMEM: the caller sheds the connection
+            FreeGid(gid);   // as for ENOMEM: the accept sheds the connection
             throw new InvalidOperationException($"register pbuf_ring (inc) failed with errno {-ret}, gid={gid}");
         }
 

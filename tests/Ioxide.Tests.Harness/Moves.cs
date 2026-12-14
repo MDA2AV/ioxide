@@ -73,9 +73,6 @@ public static class Moves
     /// <summary>Accepted by a reactor and not recycled yet.</summary>
     public static int LiveOn(Reactor reactor) => TcpLiveOf(reactor);
 
-    /// <summary>Group ids a reactor has left (incremental mode).</summary>
-    public static int RoomOn(Reactor reactor) => FreeGidCountOf(reactor);
-
     /// <summary>The slots a reactor has handed out at some time.</summary>
     public static int SlotsOn(Reactor reactor) => SlotsUsedOf(reactor);
 
@@ -107,7 +104,4 @@ public static class Moves
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_TcpLive")]
     private static extern int TcpLiveOf(Reactor reactor);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_freeGidCount")]
-    private static extern ref int FreeGidCountOf(Reactor reactor);
 }

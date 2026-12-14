@@ -243,40 +243,39 @@ internal static class StopParkedTests
                 $"it ended {switched.Status}: {switched.Exception?.InnerException?.GetType().Name}");
         });
 
-        // A connection's host is its reactor: what a client yields or posts through it (PgPool, HttpClientPool) ends as on
-        // the reactor.
-        runner.Test("stop: a yield through a connection's host from another thread after the reactor stopped throws", () =>
+        // What a client yields or posts to its connection's reactor from another thread, as PgPool and HttpClientPool do.
+        runner.Test("stop: a yield to a connection's reactor from another thread after the reactor stopped throws", () =>
         {
             Task? yielded = null;
-            AfterTheStop((conn, _) => yielded = YieldThrough(conn.RingHost), "the yield");
+            AfterTheStop((conn, _) => yielded = YieldThrough(conn.Reactor), "the yield");
             Assert.True(yielded!.Exception?.InnerException is ObjectDisposedException,
                 $"it ended {yielded.Status}: {yielded.Exception?.InnerException?.GetType().Name}");
         });
 
-        runner.Test("stop: a post through a connection's host after the reactor stopped is dropped, and let go of", () =>
+        runner.Test("stop: a post to a connection's reactor after the reactor stopped is dropped, and let go of", () =>
         {
             using var ran = new ManualResetEventSlim();
             WeakReference? posted = null;
             AfterTheStop((conn, _) =>
             {
-                posted = PostHolding(conn.RingHost, ran);
+                posted = PostHolding(conn.Reactor, ran);
                 return Task.CompletedTask;
             }, "the post");
             Assert.True(!ran.Wait(300), "a post to a reactor that stopped ran");
             Assert.True(Collected(posted!), "a post to a reactor that stopped is still held");
         });
 
-        runner.Test("stop: control: a yield through a connection's host comes back after the turn, behind what was posted before it", () =>
+        runner.Test("stop: control: a yield to a connection's reactor comes back after the turn, behind what was posted before it", () =>
         {
             using var fleet = new MoveFleet(1, MoveFleet.Tell);
             (_, TcpConnection conn) = fleet.Connect();
-            Assert.True(ReferenceEquals(conn.RingHost, fleet.A), "the connection's host isn't its reactor");
+            Assert.True(ReferenceEquals(conn.Reactor, fleet.A), "the connection isn't on the reactor that accepted it");
             var order = new ConcurrentQueue<string>();
             Task? yielding = null;
             Moves.On(fleet.A, () =>
             {
-                conn.RingHost.ScheduleOnReactor(_ => order.Enqueue("posted"), null);
-                yielding = YieldThenSay(conn.RingHost, order);
+                conn.Reactor.ScheduleOnReactor(_ => order.Enqueue("posted"), null);
+                yielding = YieldThenSay(conn.Reactor, order);
                 order.Enqueue("returned");
             });
             Assert.True(yielding!.Wait(5_000), "the yield never came back");

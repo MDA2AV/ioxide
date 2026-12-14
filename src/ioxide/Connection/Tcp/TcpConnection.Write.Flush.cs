@@ -141,7 +141,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     // the connection is allowed to have outstanding. False when nothing was staged - the flush is
     // over before it started, and the listener slot was never touched. <paramref name="listener"/>
     // is the adapter parking on the flush, or this connection for FlushAsync's awaiter;
-    // <paramref name="gen"/> is the life the flush belongs to, which its awaiter's token carries.
+    // <paramref name="gen"/> is the generation the flush was queued under.
     private bool ArmFlush(IFlushListener listener, out int gen)
     {
         int target = WriteTail;
