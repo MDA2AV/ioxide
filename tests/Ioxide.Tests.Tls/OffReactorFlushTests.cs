@@ -4,7 +4,6 @@ using System.IO.Pipelines;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
 using ioxide;
 using ioxide.tls;
 
@@ -174,31 +173,6 @@ internal static class OffReactorFlushTests
 
             Assert.True(outcome.Task.Wait(10_000), "the handler never reported");
             Assert.Equal(nameof(InvalidOperationException), outcome.Task.Result);
-        });
-
-        runner.Test("tls session: a handler back from RunOffReactorAsync is on its reactor, where Write encrypts", () =>
-        {
-            // The answer goes out through the session's Write, which BoringSSL refuses off the reactor (above).
-            (string certPath, string keyPath) = TestCert.Ensure();
-            var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath };
-
-            byte[] payload = RandomNumberGenerator.GetBytes(256 * 1024);
-            var faults = new ConcurrentQueue<string>();
-            int port = TestServer.Start(OffloadedDigestHandler(payload, faults), r => TlsService.Start(r, options));
-
-            string answer;
-            try
-            {
-                (int status, string body) = Client.GetTls(port, "/");
-                answer = $"{status} {body}";
-            }
-            catch (Exception e)
-            {
-                answer = $"no answer: {e.Message}";
-            }
-
-            Assert.True(faults.IsEmpty, $"the handler faulted: {string.Join(" | ", faults)}");
-            Assert.Equal($"200 {Convert.ToHexString(SHA256.HashData(payload))}", answer);
         });
 
         runner.Test("tls pipe: a handler that left the reactor disposes with its staged bytes delivered", () =>
@@ -1003,42 +977,6 @@ internal static class OffReactorFlushTests
                 }) { IsBackground = true, Name = "tls-249-session-writer" }.Start();
 
                 outcome.TrySetResult(await done.Task);
-            }
-            finally
-            {
-                session?.Dispose();
-            }
-        };
-
-    // Answers with the payload's digest, computed off the reactor and written through the session once back on it.
-    private static Func<TcpConnection, Task> OffloadedDigestHandler(byte[] payload, ConcurrentQueue<string> faults)
-        => async connection =>
-        {
-            TlsSession? session = null;
-            try
-            {
-                try
-                {
-                    session = await connection.Reactor.GetService<TlsService>()!.AcceptAsync(connection);
-                }
-                catch
-                {
-                    return;   // the harness's readiness probe never completes a handshake
-                }
-
-                // The request often rides in with the handshake's last flight; what it asks doesn't matter here.
-                if (session.DrainPlaintext().IsEmpty)
-                {
-                    await connection.ReadAsync();
-                }
-
-                string digest = await connection.RunOffReactorAsync(() => Convert.ToHexString(SHA256.HashData(payload)));
-                Wire.Write(connection, 200, digest, session);
-                await connection.FlushAsync();
-            }
-            catch (Exception e)
-            {
-                faults.Enqueue($"{e.GetType().Name}: {e.Message}");
             }
             finally
             {

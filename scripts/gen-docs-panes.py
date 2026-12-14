@@ -165,9 +165,9 @@ PANES = {
         "Tcp/TaskRun", "TCP &middot; ordinary async", "ioxide",
         ["curl http://127.0.0.1:8080/"],
         "Proof that normal .NET async works inside a handler, and the way out for CPU-heavy work, "
-        "which run inline would stall every connection on the reactor: "
+        "which, run inline, would stall every connection on the reactor: "
         "<code>await conn.RunOffReactorAsync(...)</code> runs it on the thread pool and comes back "
-        "to the reactor serving the connection with its result. After any other await that ends "
+        "to the connection's reactor with its result. After any other await that ends "
         "elsewhere - <code>Task.Delay</code>, a BCL client - "
         "<code>await new ReactorSwitch(conn.RingHost)</code> comes back the same way. Back there, "
         "connection and pool state stay single-threaded without a lock even when a handler wanders."),

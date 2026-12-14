@@ -5,14 +5,12 @@ using ioxide.utils;
 using Playground.Shared;
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-//  taskrun - proof that ordinary .NET async works inside a handler. Each request runs its work on
-//  the thread pool with conn.RunOffReactorAsync, the way out for anything CPU-bound or not
-//  ring-native: a handler runs on its reactor's thread, so such work done there would stall every
-//  connection the reactor serves.
+//  taskrun - proof that ordinary .NET async works inside a handler. Each request awaits a
+//  Task.Run, which is the escape hatch for anything CPU-bound or not ring-native.
 //
-//  RunOffReactorAsync is Task.Run, then ReactorSwitch: the handler comes back HOME to the reactor
-//  with the result, so connection state stays single-threaded. The sample logs once if it is ever
-//  off the reactor after that - if that line never prints, the switch held.
+//  conn.RunOffReactorAsync is Task.Run, then a ReactorSwitch that brings the handler HOME to the
+//  reactor with the result, so connection state stays single-threaded. The sample logs once if it
+//  is ever off the reactor after that - if that line never prints, the switch held.
 //
 //      dotnet run -c Release --project Playground/Tcp/TaskRun
 //      curl http://127.0.0.1:8080/          # -> "hello world"
@@ -96,7 +94,7 @@ for (int i = 0; i < threads.Length; i++)
     threads[i].Start();
 }
 
-Console.WriteLine($"[taskrun] {config.ReactorCount} reactors on :{config.Tcp.Port} (each request runs its work off the reactor)");
+Console.WriteLine($"[taskrun] {config.ReactorCount} reactors on :{config.Tcp.Port} (each request awaits a Task.Run)");
 
 foreach (Thread thread in threads)
 {

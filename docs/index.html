@@ -1894,13 +1894,13 @@ for (int i = 0; i &lt; threads.Length; i++)
     threads[i].Start();
 }
 
-Console.WriteLine($&quot;[taskrun] {config.ReactorCount} reactors on :{config.Tcp.Port} (each request runs its work off the reactor)&quot;);
+Console.WriteLine($&quot;[taskrun] {config.ReactorCount} reactors on :{config.Tcp.Port} (each request awaits a Task.Run)&quot;);
 
 foreach (Thread thread in threads)
 {
     thread.Join();
 }</code></pre>
-    <p class="ex-foot">Proof that normal .NET async works inside a handler, and the way out for CPU-heavy work, which run inline would stall every connection on the reactor: <code>await conn.RunOffReactorAsync(...)</code> runs it on the thread pool and comes back to the reactor serving the connection with its result. After any other await that ends elsewhere - <code>Task.Delay</code>, a BCL client - <code>await new ReactorSwitch(conn.RingHost)</code> comes back the same way. Back there, connection and pool state stay single-threaded without a lock even when a handler wanders.</p>
+    <p class="ex-foot">Proof that normal .NET async works inside a handler, and the way out for CPU-heavy work, which, run inline, would stall every connection on the reactor: <code>await conn.RunOffReactorAsync(...)</code> runs it on the thread pool and comes back to the connection's reactor with its result. After any other await that ends elsewhere - <code>Task.Delay</code>, a BCL client - <code>await new ReactorSwitch(conn.RingHost)</code> comes back the same way. Back there, connection and pool state stay single-threaded without a lock even when a handler wanders.</p>
   </div>
   <div class="pane pane-h2cstls">
     <div class="pane-head">

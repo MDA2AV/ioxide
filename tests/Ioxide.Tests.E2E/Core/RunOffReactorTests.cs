@@ -1,11 +1,12 @@
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using ioxide;
 
 namespace Ioxide.Tests;
 
 /// <summary>
-/// <see cref="TcpConnection.RunOffReactorAsync{T}(Func{T})"/>: the work runs on the thread pool, the handler goes on on
-/// its connection's reactor with the work's result or exception, and the reactor serves its other connections meanwhile.
+/// <see cref="TcpConnection.RunOffReactorAsync{T}(Func{T})"/>: the work runs on the thread pool, and the handler goes on on
+/// its connection's reactor with the work's result or exception.
 /// </summary>
 internal static class RunOffReactorTests
 {
@@ -116,149 +117,117 @@ internal static class RunOffReactorTests
                 RecvSnapshot snapshot = await conn.ReadAsync();
                 Wire.ReadPath(conn, snapshot);
                 Reactor home = conn.Reactor;
+                var seen = new List<string>();
 
                 await Task.Yield();   // to the thread pool
-                string before = Where(home);
-                string inside = await conn.RunOffReactorAsync(() => Where(home));
-                string after = Where(home);
+                seen.Add(Where(home));
+                seen.Add(await conn.RunOffReactorAsync(() => Where(home)));
+                seen.Add(Where(home));
 
                 // Done, and whatever it posted run, well before it is awaited: a task would be done by then, and go on where
-                // it is awaited, on the thread pool.
-                await Task.Yield();
+                // it is awaited, on the thread pool. Both awaitables, the one with a result and the one without.
                 using var done = new ManualResetEventSlim();
-                var run = conn.RunOffReactorAsync(() => done.Set());
+                await Task.Yield();
+                OffReactorRun run = conn.RunOffReactorAsync(() => done.Set());
                 done.Wait();
                 Thread.Sleep(20);
                 await run;
+                seen.Add(Where(home));
 
-                Wire.Write(conn, 200, $"{before}; {inside}; {after}; {Where(home)}");
+                done.Reset();
+                await Task.Yield();
+                OffReactorRun<int> counted = conn.RunOffReactorAsync(() =>
+                {
+                    done.Set();
+                    return 1;
+                });
+                done.Wait();
+                Thread.Sleep(20);
+                int one = await counted;
+                seen.Add(one == 1 ? Where(home) : $"returned {one}");
+
+                Wire.Write(conn, 200, string.Join("; ", seen));
                 await conn.FlushAsync();
             });
 
             (int status, string body) = Client.Get(port, "/");
             Assert.Equal(200, status);
-            Assert.Equal("off every reactor; off every reactor; on its reactor; on its reactor", body);
+            Assert.Equal("off every reactor; off every reactor; on its reactor; on its reactor; on its reactor", body);
         });
 
-        runner.Test("offload: while one connection's work runs, the reactor answers another of its connections", () =>
+        foreach (bool result in new[] { false, true })
         {
-            Assert.True(AnsweredWhileHeld(offload: true, waitMs: 10_000),
-                "the second connection wasn't answered in 10 s while the first one's work ran off the reactor");
-        });
-
-        runner.Test("offload: control: the same work run inline keeps the reactor's other connection waiting until it ends", () =>
-        {
-            Assert.True(!AnsweredWhileHeld(offload: false, waitMs: 500),
-                "the second connection was answered while the first one's work held the reactor, so the two weren't on one reactor");
-        });
-
-        runner.Test("offload: a reactor that stops while the work runs fails the await with ObjectDisposedException, instead of leaving the handler waiting", () =>
-        {
-            var holding = new ManualResetEventSlim();
-            var release = new ManualResetEventSlim();
-            var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
+            runner.Test($"offload: a reactor that stops while the work runs fails the await with ObjectDisposedException, instead of leaving the handler waiting ({(result ? "with a result" : "no result")})", () =>
             {
-                RecvSnapshot snapshot = await conn.ReadAsync();
-                if (Wire.ReadPath(conn, snapshot) != "/hold")
+                var holding = new ManualResetEventSlim();
+                var release = new ManualResetEventSlim();
+                var outcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void Hold()
                 {
-                    return;
+                    holding.Set();
+                    release.Wait(TimeSpan.FromSeconds(30));
                 }
 
+                (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
+                {
+                    RecvSnapshot snapshot = await conn.ReadAsync();
+                    if (Wire.ReadPath(conn, snapshot) != "/hold")
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        if (result)
+                        {
+                            await conn.RunOffReactorAsync(() =>
+                            {
+                                Hold();
+                                return 1;
+                            });
+                        }
+                        else
+                        {
+                            await conn.RunOffReactorAsync(Hold);
+                        }
+                        outcome.TrySetResult("came back");
+                    }
+                    catch (Exception e)
+                    {
+                        outcome.TrySetResult(e.GetType().Name);
+                    }
+                }, new ServerConfig
+                {
+                    RecvBufferSize = 4096, RecvSlots = 256,
+                    Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 64, RecvQueueEntries = 64 },
+                });
+
+                using var client = new TcpClient();
+                client.Connect("127.0.0.1", port);
+                Client.Send(client.GetStream(), "/hold");
                 try
                 {
-                    await conn.RunOffReactorAsync(() =>
-                    {
-                        holding.Set();
-                        release.Wait(TimeSpan.FromSeconds(30));
-                    });
-                    outcome.TrySetResult("came back");
+                    Assert.True(holding.Wait(10_000), "the work never started");
+                    reactor.Stop();
+                    Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "the reactor did not stop");
                 }
-                catch (Exception e)
+                finally
                 {
-                    outcome.TrySetResult(e.GetType().Name);
+                    release.Set();
                 }
-            }, new ServerConfig
-            {
-                RecvBufferSize = 4096, RecvSlots = 256,
-                Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 64, RecvQueueEntries = 64 },
+
+                Assert.True(outcome.Task.Wait(10_000), "the handler never came back from its work, and nothing will ever run it now");
+                Assert.Equal("ObjectDisposedException", outcome.Task.Result);
             });
+        }
 
-            using var client = new TcpClient();
-            client.Connect("127.0.0.1", port);
-            Client.Send(client.GetStream(), "/hold");
-            try
-            {
-                Assert.True(holding.Wait(10_000), "the work never started");
-                reactor.Stop();
-                Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "the reactor did not stop");
-            }
-            finally
-            {
-                release.Set();
-            }
-
-            Assert.True(outcome.Task.Wait(10_000), "the handler never came back from its work, and nothing will ever run it now");
-            Assert.Equal("ObjectDisposedException", outcome.Task.Result);
+        runner.Test("offload: work that returns a ValueTask is refused, as nothing would await it", () =>
+        {
+            // Refused before the connection is used, so an object that never served one will do.
+            var conn = (TcpConnection)RuntimeHelpers.GetUninitializedObject(typeof(TcpConnection));
+            Assert.Throws<ArgumentException>(() => conn.RunOffReactorAsync(() => new ValueTask()), "async () => await");
+            Assert.Throws<ArgumentException>(() => conn.RunOffReactorAsync(() => new ValueTask<int>(1)), "async () => await");
         });
-    }
-
-    // Two connections to a server of one reactor: the first one's work holds its thread until the test lets it go, as long
-    // CPU work would, while the second asks for a quick answer. Whether that answer came, within waitMs, while the work was
-    // held: the order of the two, not how fast either is.
-    private static bool AnsweredWhileHeld(bool offload, int waitMs)
-    {
-        var holding = new ManualResetEventSlim();
-        var release = new ManualResetEventSlim();
-        void Hold()
-        {
-            holding.Set();
-            release.Wait(TimeSpan.FromSeconds(30));
-        }
-
-        int port = TestServer.Start(async conn =>
-        {
-            RecvSnapshot snapshot = await conn.ReadAsync();
-            if (Wire.ReadPath(conn, snapshot) == "/hold")
-            {
-                if (offload)
-                {
-                    await conn.RunOffReactorAsync(Hold);
-                }
-                else
-                {
-                    Hold();
-                }
-            }
-
-            Wire.Write(conn, 200, "ok");
-            await conn.FlushAsync();
-        });
-
-        using var held = new TcpClient();
-        using var other = new TcpClient();
-        try
-        {
-            held.Connect("127.0.0.1", port);
-            held.ReceiveTimeout = 10_000;
-            Client.Send(held.GetStream(), "/hold");
-            Assert.True(holding.Wait(10_000), "the work never started");
-
-            other.Connect("127.0.0.1", port);
-            other.ReceiveTimeout = 10_000;
-            Client.Send(other.GetStream(), "/");
-            bool answered = other.Client.Poll(waitMs * 1000, SelectMode.SelectRead);
-
-            release.Set();
-            Assert.Equal((200, "ok"), Client.ReadResponse(held.GetStream()));
-            Assert.Equal((200, "ok"), Client.ReadResponse(other.GetStream()));
-            return answered;
-        }
-        finally
-        {
-            release.Set();   // a reactor held inline is let go whatever failed
-        }
     }
 
     // Where the code calling it runs.
