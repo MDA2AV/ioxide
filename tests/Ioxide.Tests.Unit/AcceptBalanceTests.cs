@@ -4,21 +4,24 @@ using ioxide;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// Which reactor a busy one hands a socket it accepts to (<see cref="TcpOptions.BalanceAccepts"/>), on readings put there
-/// by hand: the reactors never run.
+/// Which reactor a busy one hands a socket it accepts to (<see cref="TcpOptions.AcceptBalance"/>), on readings put there
+/// by hand: the reactors never run. Each reactor plans at its tick (PlanForwards) and draws at each accept.
 /// </summary>
 internal static class AcceptBalanceTests
 {
+    // Every test sets what it tests; the rest is out of the way.
+    private static readonly AcceptBalanceOptions Open = new() { StartAfterMs = 0, MinLifetimeMs = 0 };
+
     public static void Register(Runner runner)
     {
         runner.Test("accept balance: off by default, and for a reactor alone, or numbered out of its fleet", () =>
         {
-            Assert.True(!new TcpOptions().BalanceAccepts, "on by default");
+            Assert.True(new TcpOptions().AcceptBalance is null, "on by default");
             foreach ((ServerConfig config, int id) in new[]
             {
                 (new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions() }, 0),
-                (new ServerConfig { ReactorCount = 1, Udp = null, Tcp = new TcpOptions { BalanceAccepts = true } }, 0),
-                (new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { BalanceAccepts = true } }, 2),
+                (new ServerConfig { ReactorCount = 1, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open } }, 0),
+                (new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open } }, 2),
             })
             {
                 var reactor = new Reactor(id, config);
@@ -27,82 +30,152 @@ internal static class AcceptBalanceTests
             }
         });
 
-        runner.Test("accept balance: a reactor busy half its tick or more hands to the lighter of two others, if 10 points or more below it", () =>
+        runner.Test("accept balance: a setting out of range is refused when the reactor is made", () =>
         {
-            foreach ((int[] loads, int? to) in new (int[], int?)[]
+            foreach (AcceptBalanceOptions bad in new[]
             {
-                ([90, 80], 1),
-                ([90, 81], null),
-                ([50, 40], 1),
-                ([49, 0], null),   // it has room of its own
-                ([100, 0, 60], 1),
-                ([100, 60, 0], 2),
-                ([100, 95, 92], null),
+                Open with { StartAfterMs = -1 }, Open with { MinLifetimeMs = -1 }, Open with { BusyFromPercent = 101 },
+                Open with { UnderMeanPercent = -1 }, Open with { LighterByPercent = 101 }, Open with { FillPercent = -1 },
             })
             {
-                Reactor[] fleet = Fleet(loads);
+                var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = bad } };
+                Assert.Throws<ArgumentOutOfRangeException>(() => new Reactor(0, config));
+            }
+        });
+
+        runner.Test("accept balance: a reactor hands nothing on before it has run StartAfterMs", () =>
+        {
+            Reactor[] fleet = Fleet(Open with { StartAfterMs = 10_000 }, [100, 0], keepStart: true);
+            long now = fleet[0].NowMs;
+            PlanForwards(fleet[0], now);
+            Assert.True(!ForwardAccept(fleet[0], -1, 8080), "it handed a socket on as soon as it started");
+            PlanForwards(fleet[0], now + 10_000);
+            Assert.True(ReferenceEquals(DrawTaker(fleet[0]), fleet[1]), "it kept its sockets past StartAfterMs");
+        });
+
+        runner.Test("accept balance: a reactor under BusyFromPercent, or under the mean, keeps what it accepts", () =>
+        {
+            foreach ((int busyFrom, int[] loads, bool gives) in new (int, int[], bool)[]
+            {
+                (50, [49, 0], false),
+                (50, [50, 0], true),
+                (30, [40, 0], true),
+                (50, [55, 90, 90, 0], false),   // the mean is 58
+                (50, [60, 90, 90, 0], true),    // the mean is 60
+            })
+            {
+                Reactor[] fleet = Fleet(Open with { BusyFromPercent = busyFrom }, loads);
+                Assert.True(GivingOf(fleet[0]) == gives,
+                    $"at [{string.Join(", ", loads)}] with BusyFromPercent {busyFrom} it {(gives ? "kept" : "handed on")} what it accepts");
+            }
+        });
+
+        runner.Test("accept balance: only a reactor UnderMeanPercent under the mean takes, and only LighterByPercent under the giver", () =>
+        {
+            foreach ((int underMean, int lighterBy, int[] loads, int? to) in new (int, int, int[], int?)[]
+            {
+                (5, 10, [100, 70, 20, 90], 2),   // the mean is 70: the one at 70 is not under it
+                (5, 10, [80, 80, 76, 84], null), // the mean is 80: 76 is 4 under
+                (5, 10, [100, 88, 84, 88], 2),   // the mean is 90: the two at 88 are 12 under the giver, but 2 under the mean
+                (5, 10, [80, 75, 85, 80], null), // 75 is under the mean, but only 5 under the giver
+                (5, 5, [80, 75, 85, 80], 1),
+                (0, 10, [80, 70, 90], 1),        // the mean is 80
+            })
+            {
+                Reactor[] fleet = Fleet(Open with { UnderMeanPercent = underMean, LighterByPercent = lighterBy }, loads);
                 for (int i = 0; i < 20; i++)
                 {
-                    Reactor? picked = LessBusyPeer(fleet[0]);
-                    Assert.True(to is { } peer ? ReferenceEquals(picked, fleet[peer]) : picked is null,
-                        $"at [{string.Join(", ", loads)}] the first one picked {picked?.ShardIndex.ToString() ?? "nobody"}, not {to?.ToString() ?? "nobody"}");
+                    Reactor? picked = GivingOf(fleet[0]) ? DrawTaker(fleet[0]) : null;
+                    Assert.True(to is { } taker ? ReferenceEquals(picked, fleet[taker]) : picked is null,
+                        $"at [{string.Join(", ", loads)}] it picked {picked?.ShardIndex.ToString() ?? "nobody"}, not {to?.ToString() ?? "nobody"}");
                 }
             }
         });
 
-        runner.Test("accept balance: a busy reactor hands on the share of what it accepts it is busier by", () =>
+        runner.Test("accept balance: the reactors that may take are drawn in proportion to how far under the mean they read", () =>
         {
-            foreach ((int[] loads, int low, int high) in new (int[], int, int)[] { ([100, 0], 2_000, 2_000), ([100, 50], 800, 1_200), ([90, 80], 120, 330) })
+            Reactor[] fleet = Fleet(Open, [100, 40, 10, 50]);   // the mean is 50: 10 and 40 under it
+            var picked = new int[4];
+            for (int i = 0; i < 5_000; i++)
             {
-                Reactor[] fleet = Fleet(loads);
-                int handed = Enumerable.Range(0, 2_000).Count(_ => ForwardAccept(fleet[0], -1, 8080));
-                Assert.True(handed >= low && handed <= high, $"at [{string.Join(", ", loads)}] {handed} of 2,000 were handed on");
+                picked[DrawTaker(fleet[0])!.ShardIndex]++;
             }
+            Assert.True(picked[0] == 0 && picked[3] == 0 && picked[1] is > 800 and < 1_200 && picked[2] is > 3_800 and < 4_200,
+                $"of 5,000: {picked[1]} to the one 10 under, {picked[2]} to the one 40 under, {picked[3]} to the one at the mean");
+        });
+
+        runner.Test("accept balance: a reactor is passed over once what it took since its reading fills FillPercent of its way to the mean", () =>
+        {
+            // 20 connections between them read 100 points: 5 a connection. The idle one is 50 under the mean.
+            foreach ((int fill, int room) in new[] { (50, 5), (100, 10) })
+            {
+                Reactor[] fleet = Fleet(Open with { FillPercent = fill }, [100, 0], live: [10, 10]);
+                for (int took = 0; took <= room; took++)
+                {
+                    SlotsUsedOf(fleet[1]) = 10 + took;
+                    Reactor? picked = DrawTaker(fleet[0]);
+                    Assert.True(took < room ? ReferenceEquals(picked, fleet[1]) : picked is null,
+                        $"with FillPercent {fill}, having taken {took}, it was {(picked is null ? "passed over" : "picked")}");
+                }
+            }
+        });
+
+        runner.Test("accept balance: a reactor whose connections live shorter than MinLifetimeMs keeps what it accepts", () =>
+        {
+            // 40 connections, 3 ending a tick: they live 40 / 3 ticks, 3.3 s. With 2 a tick, 5 s.
+            foreach ((int minLifetime, int endedPerTick, bool gives) in new[] { (4_000, 3, false), (4_000, 2, true), (0, 40, true) })
+            {
+                Reactor[] fleet = Fleet(Open with { MinLifetimeMs = minLifetime }, [100, 0], live: [40, 40]);
+                EndedPerTickOf(fleet[0]) = endedPerTick * 256;
+                PlanForwards(fleet[0], fleet[0].NowMs);
+                Assert.True(GivingOf(fleet[0]) == gives,
+                    $"with {endedPerTick} of 40 connections ending a tick and MinLifetimeMs {minLifetime} it {(gives ? "kept" : "handed on")} what it accepts");
+            }
+        });
+
+        runner.Test("accept balance: a reactor counts the connections that end between its readings", () =>
+        {
+            Reactor[] fleet = Fleet(Open, [0, 0]);
+            Reactor reactor = fleet[0];
+            StartedOf(reactor) += 10;   // 10 started since its last reading, and it has 4 more than then: 6 ended
+            SlotsUsedOf(reactor) += 4;
+            ReadLoad(reactor);
+            Assert.Equal(6 * 256 / 4, EndedPerTickOf(reactor));
+            ReadLoad(reactor);   // none since
+            Assert.Equal(6 * 256 / 4 * 3 / 4, EndedPerTickOf(reactor));
         });
 
         runner.Test("accept balance: nothing goes between reactors that are evenly busy", () =>
         {
             foreach (int[] loads in new[] { new[] { 80, 80, 80, 80 }, [100, 95, 91, 100], [60, 55, 51, 59] })
             {
-                Reactor[] fleet = Fleet(loads);
-                for (int i = 0; i < 200; i++)
+                Reactor[] fleet = Fleet(Open, loads);
+                foreach (Reactor from in fleet)
                 {
-                    Reactor from = fleet[i % fleet.Length];
-                    Assert.True(LessBusyPeer(from) is null, $"at [{string.Join(", ", loads)}] reactor {from.ShardIndex} handed a socket on");
+                    PlanForwards(from, from.NowMs);
+                    Assert.True(!GivingOf(from) || DrawTaker(from) is null, $"at [{string.Join(", ", loads)}] reactor {from.ShardIndex} handed a socket on");
                 }
             }
         });
 
-        runner.Test("accept balance: two others are picked at random: the idlest is handed the most, and one busier than both of the rest nothing", () =>
-        {
-            Reactor[] fleet = Fleet(100, 90, 60, 0);
-            var picked = new int[4];
-            for (int i = 0; i < 3_000; i++)
-            {
-                picked[LessBusyPeer(fleet[0])!.ShardIndex]++;
-            }
-            Assert.True(picked[1] == 0 && picked[3] > picked[2] && picked[2] > 0,
-                $"of 3,000: {picked[1]} to the one at 90, {picked[2]} to the one at 60, {picked[3]} to the idle one");
-        });
-
         runner.Test("accept balance: never to a reactor that is stopping, or whose tick is overdue, or that has left", () =>
         {
-            Reactor[] fleet = Fleet(100, 0, 0, 0);
+            Reactor[] fleet = Fleet(Open, [100, 0, 0, 0]);
             StopRequestedOf(fleet[1]) = true;
             CpuReadAtOf(fleet[2]) = fleet[0].NowMs - (2 * Reactor.TickMs) - 1;   // stuck since
             LeaveAcceptFleet(fleet[3]);
             for (int i = 0; i < 50; i++)
             {
-                Assert.True(LessBusyPeer(fleet[0]) is null, "a socket went to one that stops, is stuck, or has left");
+                Assert.True(DrawTaker(fleet[0]) is null, "a socket went to one that stops, is stuck, or has left");
             }
 
             CpuReadAtOf(fleet[2]) = fleet[0].NowMs - Reactor.TickMs;   // a tick late is no more than a busy pass
-            Assert.True(SpinWait.SpinUntil(() => ReferenceEquals(LessBusyPeer(fleet[0]), fleet[2]), 1_000), "it was taken for stuck");
+            Assert.True(SpinWait.SpinUntil(() => ReferenceEquals(DrawTaker(fleet[0]), fleet[2]), 1_000), "it was taken for stuck");
         });
 
         runner.Test("accept balance: a reactor reads the share of its last tick its thread was on a CPU", () =>
         {
-            var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { BalanceAccepts = true } };
+            var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open } };
             var reactor = new Reactor(0, config);
             JoinAcceptFleet(reactor);
             long until = Native.ThreadCpuNs + 100_000_000;
@@ -110,11 +183,11 @@ internal static class AcceptBalanceTests
             {
                 Thread.SpinWait(100);   // on a CPU for 100 ms, however long that takes on a busy machine
             }
-            ReadCpuPercent(reactor);
+            ReadLoad(reactor);
             int spun = CpuPercentOf(reactor);
             long spunAt = CpuReadAtOf(reactor);
             Thread.Sleep(200);
-            ReadCpuPercent(reactor);
+            ReadLoad(reactor);
             int slept = CpuPercentOf(reactor);
             Assert.True(spun > 30 && slept < 10, $"{spun}% for a tick spent spinning, and {slept}% for one spent asleep");
             Assert.True(CpuReadAtOf(reactor) >= spunAt + 200, "the reading's time stood still");
@@ -122,7 +195,7 @@ internal static class AcceptBalanceTests
 
         runner.Test("accept balance: a fleet is the reactors of one config; one that leaves it leaves the one restarted in its place", () =>
         {
-            var tcp = new TcpOptions { BalanceAccepts = true };
+            var tcp = new TcpOptions { AcceptBalance = Open };
             var one = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = tcp };
             Reactor a = new(0, one), b = new(1, one), other = new(0, one with { });
             JoinAcceptFleet(a);
@@ -143,12 +216,12 @@ internal static class AcceptBalanceTests
         {
             var config = new ServerConfig
             {
-                ReactorCount = 2, Udp = null, Incremental = new IncrementalOptions(), Tcp = new TcpOptions { BalanceAccepts = true },
+                ReactorCount = 2, Udp = null, Incremental = new IncrementalOptions(), Tcp = new TcpOptions { AcceptBalance = Open },
             };
-            Reactor[] fleet = Fleet(config, 100, 0);
-            FreeGidsOf(fleet[1]) = 1;
+            Reactor[] fleet = Fleet(config, [100, 0]);
+            GidsLeftOf(fleet[1]) = 1;
             Assert.True(ForwardAccept(fleet[0], -1, 8080), "it kept a socket the other had room for");
-            FreeGidsOf(fleet[1]) = 0;
+            GidsLeftOf(fleet[1]) = 0;
             Assert.True(!ForwardAccept(fleet[0], -1, 8080), "it handed a socket to one with no room for it");
             Assert.True(fleet[0].AcceptsForwarded == 1, "a socket it kept was counted as handed on");
         });
@@ -156,7 +229,7 @@ internal static class AcceptBalanceTests
         // Told it isn't stopping, the busy one posts the socket after its teardown has drained the queue for the last time.
         runner.Test("accept balance: a socket handed to a reactor whose teardown is over by the time it is posted is closed", () =>
         {
-            Reactor[] fleet = Fleet(100, 0);
+            Reactor[] fleet = Fleet(Open, [100, 0]);
             PostsClosedOf(fleet[1]) = true;
             int fd = Native.eventfd(0, 0);   // as good as a socket here
             Assert.True(ForwardAccept(fleet[0], fd, 8080), "it was not handed on");
@@ -164,11 +237,13 @@ internal static class AcceptBalanceTests
         });
     }
 
-    // Reactors of one config, joined, that read these loads just now.
-    private static Reactor[] Fleet(params int[] loads)
-        => Fleet(new ServerConfig { ReactorCount = loads.Length, Udp = null, Tcp = new TcpOptions { BalanceAccepts = true } }, loads);
+    // Reactors of one config, joined, that read these loads just now with these connections, each planned from them. Past
+    // StartAfterMs unless keepStart.
+    private static Reactor[] Fleet(AcceptBalanceOptions options, int[] loads, int[]? live = null, bool keepStart = false)
+        => Fleet(new ServerConfig { ReactorCount = loads.Length, Udp = null, Tcp = new TcpOptions { AcceptBalance = options } },
+            loads, live, keepStart);
 
-    private static Reactor[] Fleet(ServerConfig config, params int[] loads)
+    private static Reactor[] Fleet(ServerConfig config, int[] loads, int[]? live = null, bool keepStart = false)
     {
         Reactor[] fleet = loads.Select((_, i) => new Reactor(i, config)).ToArray();
         long now = Native.MonotonicMs;
@@ -177,7 +252,17 @@ internal static class AcceptBalanceTests
             JoinAcceptFleet(fleet[i]);
             CpuPercentOf(fleet[i]) = loads[i];
             CpuReadAtOf(fleet[i]) = now;
+            LiveAtReadOf(fleet[i]) = SlotsUsedOf(fleet[i]) = live?[i] ?? 10;
+            GidsLeftOf(fleet[i]) = 1;
+            if (!keepStart)
+            {
+                BalanceFromOf(fleet[i]) = 0;
+            }
             fleet[i].NowMs = now;
+        }
+        foreach (Reactor reactor in fleet)
+        {
+            PlanForwards(reactor, now);
         }
         return fleet;
     }
@@ -188,11 +273,14 @@ internal static class AcceptBalanceTests
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "LeaveAcceptFleet")]
     private static extern void LeaveAcceptFleet(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ReadCpuPercent")]
-    private static extern void ReadCpuPercent(Reactor reactor);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ReadLoad")]
+    private static extern void ReadLoad(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "LessBusyPeer")]
-    private static extern Reactor? LessBusyPeer(Reactor reactor);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "PlanForwards")]
+    private static extern void PlanForwards(Reactor reactor, long nowMs);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "DrawTaker")]
+    private static extern Reactor? DrawTaker(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ForwardAccept")]
     private static extern bool ForwardAccept(Reactor reactor, int fd, ushort port);
@@ -206,6 +294,24 @@ internal static class AcceptBalanceTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_cpuReadAtMs")]
     private static extern ref long CpuReadAtOf(Reactor reactor);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_liveAtRead")]
+    private static extern ref int LiveAtReadOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_slotsUsed")]
+    private static extern ref int SlotsUsedOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_started")]
+    private static extern ref int StartedOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_endedPerTick256")]
+    private static extern ref int EndedPerTickOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_balanceFromMs")]
+    private static extern ref long BalanceFromOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_giving")]
+    private static extern ref bool GivingOf(Reactor reactor);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_stopRequested")]
     private static extern ref bool StopRequestedOf(Reactor reactor);
 
@@ -213,5 +319,5 @@ internal static class AcceptBalanceTests
     private static extern ref bool PostsClosedOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_gidsLeftAtRead")]
-    private static extern ref int FreeGidsOf(Reactor reactor);
+    private static extern ref int GidsLeftOf(Reactor reactor);
 }

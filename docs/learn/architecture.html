@@ -167,12 +167,19 @@
 
     <h2 id="balance-accepts">New connections and busy reactors</h2>
     <p>The kernel hands each new connection to a reactor's listener by a hash of its addresses, however busy
-    that reactor is. With <code>Tcp.BalanceAccepts</code> (off by default) a reactor that spent half or more
-    of its last tick on a CPU hands each socket it accepts to the lighter of two other reactors picked at
-    random, if that one read 10 points or more less: not to the lightest of all, which every busy reactor
-    would pile onto until the next tick. Only the descriptor travels, through the other reactor's post queue,
-    before the connection has a buffer, a recv or a handler, so its handler, a TLS handshake included, runs
-    there from the start. A connection that turns busy once placed stays where it is.</p>
+    that reactor is. With <code>Tcp.AcceptBalance</code> (an <code>AcceptBalanceOptions</code>, off by default) a busy
+    reactor hands what it accepts to a less busy one. Once a tick each reactor reads the share of the tick its thread
+    spent on a CPU and, from all the readings, their mean. It hands sockets on while it reads at least
+    <code>BusyFromPercent</code> (50) and the mean, once it has run <code>StartAfterMs</code> (10 s: a load generator's
+    first burst stays where the kernel put it), and while its connections live <code>MinLifetimeMs</code> (4 s) or longer
+    on average: shorter ones come and go faster than the readings follow them, and the hash spreads them better. Each
+    socket goes to a reactor that read <code>UnderMeanPercent</code> (5) or more under the mean, drawn in proportion to
+    how far under, if it reads <code>LighterByPercent</code> (10) less than the giver and has room: what it took since its
+    last reading, at the average cost of a connection, short of <code>FillPercent</code> (50) percent of its way to the
+    mean. Every busy reactor reads the same loads, and that share keeps them from all filling the same one. Only the
+    descriptor travels, through the other reactor's post queue, before the connection has a buffer, a recv or a handler,
+    so its handler, a TLS handshake included, runs there from the start. A connection that turns busy once placed stays
+    where it is.</p>
 
     <h2>Wiring and services</h2>
     <p>Three seams connect an application: <code>TcpHandle</code> (the per-connection loop, given the
@@ -215,7 +222,7 @@
       <tr><td><code>Tcp.RecvQueueEntries</code></td><td>128</td><td>shared mode: per-connection slice queue depth; each queued slice holds a recv buffer; overflow closes the connection and readers see an error</td></tr>
       <tr><td><code>Tcp.RecvQueuePauseAt</code></td><td>32</td><td>shared mode: slices queued at which a connection's recv pauses, and what its peer sends waits in the kernel; a recv can bring about 99 more in a batch, so leave about 100 entries past it</td></tr>
       <tr><td><code>Tcp.RecvQueueResumeAt</code></td><td>16</td><td>shared mode: slices queued at or under which the paused recv is armed again, as the handler reads; past it, a recv that ended stays down too</td></tr>
-      <tr><td><code>Tcp.BalanceAccepts</code></td><td>false</td><td>a busy reactor hands <a href="#balance-accepts">what it accepts to a less busy one</a></td></tr>
+      <tr><td><code>Tcp.AcceptBalance</code></td><td>null</td><td>a busy reactor hands <a href="#balance-accepts">what it accepts to a less busy one</a></td></tr>
       <tr><td><code>Udp.Ports</code></td><td>[]</td><td>raw UDP sockets; datagrams reach <code>Reactor.OnDatagram</code></td></tr>
       <tr><td><code>Udp.Address</code></td><td>null</td><td>the address the UDP ports bind; null = every interface</td></tr>
       <tr><td><code>Udp.RecvSlots</code></td><td>16</td><td>shared UDP provided-buffer ring depth (in-flight datagrams)</td></tr>

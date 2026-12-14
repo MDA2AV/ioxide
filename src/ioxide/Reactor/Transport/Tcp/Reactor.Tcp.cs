@@ -377,7 +377,7 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    // Accept, both modes. A reactor busy enough hands the socket to a less busy one (TcpOptions.BalanceAccepts).
+    // Accept, both modes. A reactor busy enough hands the socket to a less busy one (TcpOptions.AcceptBalance).
     private void OnTcpAcceptCompletion(int listenFd, int res, bool more)
     {
         // From the stop on nothing is accepted, nor a listener armed again: the stop closed them.
@@ -459,6 +459,7 @@ public sealed unsafe partial class Reactor
         conn.ListenerPort = port;
         conn.BindSendOpFlags(_sendOpFlags);   // TcpOptions.SendWaitAll; the kTLS handoff clears it
         SubmitRecvMultishot(conn, (ushort)conn.Generation, bgid);
+        _started++;
 
         _ = RunHandlerAsync(conn);
     }

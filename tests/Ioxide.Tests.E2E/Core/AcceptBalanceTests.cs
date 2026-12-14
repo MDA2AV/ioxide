@@ -5,7 +5,7 @@ using ioxide;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// <see cref="TcpOptions.BalanceAccepts"/> next to a reactor kept busy: what the kernel hands that one, it hands on to one
+/// <see cref="TcpOptions.AcceptBalance"/> next to a reactor kept busy: what the kernel hands that one, it hands on to one
 /// with less to do, which serves it from the start.
 /// </summary>
 internal static class AcceptBalanceTests
@@ -65,6 +65,25 @@ internal static class AcceptBalanceTests
             }, skip);
         }
 
+        runner.Test("accept balance: a busy reactor hands nothing on before it has run StartAfterMs, and serves what it accepts", () =>
+        {
+            using var fleet = new MoveFleet(2, MoveFleet.Tell, On(options: new AcceptBalanceOptions { StartAfterMs = 60_000, MinLifetimeMs = 0 }));
+            using var busy = new BusyReactor(fleet.A);
+            BusyReactor.AwaitReading(fleet.A);
+
+            int servedByA = 0;
+            for (int i = 0; i < 40; i++)
+            {
+                using Socket client = Moves.Connect(fleet.Port);
+                string answer = MoveFleet.Exchange(client, $"hello {i:D2}");
+                Assert.Equal($"hello {i:D2}", answer[1..]);
+                servedByA += answer[0] == '0' ? 1 : 0;
+            }
+            BusyReactor.SkipUnlessStill(fleet.A);
+            Assert.True(servedByA > 0, "the kernel gave the busy reactor none of 40");
+            Assert.Equal(0L, fleet.A.AcceptsForwarded);
+        });
+
         runner.Test("accept balance: a reactor with no group id left is handed nothing, and the busy one serves what it accepts itself", () =>
         {
             using var fleet = new MoveFleet(2, MoveFleet.Tell, On(MoveFleet.Incremental(room: 4)));
@@ -93,10 +112,14 @@ internal static class AcceptBalanceTests
         }, !TestServer.KernelAtLeast(6, 12));
     }
 
-    private static ServerConfig On(ServerConfig? config = null)
+    // Balancing from the start, whatever the connections' lifetimes, unless told otherwise.
+    private static ServerConfig On(ServerConfig? config = null, AcceptBalanceOptions? options = null)
     {
         config ??= MoveFleet.Shared();
-        return config with { Tcp = config.Tcp! with { BalanceAccepts = true } };
+        return config with
+        {
+            Tcp = config.Tcp! with { AcceptBalance = options ?? new AcceptBalanceOptions { StartAfterMs = 0, MinLifetimeMs = 0 } },
+        };
     }
 
     private static void AssertClosed(Socket client)

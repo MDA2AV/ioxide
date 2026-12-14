@@ -6,7 +6,7 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// Keeps a reactor's thread on a CPU, 5 ms at a time, in between which it runs its loop as ever: accepts, completions and
-/// its ticks. What <see cref="TcpOptions.BalanceAccepts"/> goes by, without connections of its own to keep it busy.
+/// its ticks. What <see cref="TcpOptions.AcceptBalance"/> goes by, without connections of its own to keep it busy.
 /// </summary>
 public sealed class BusyReactor : IDisposable
 {

@@ -4,54 +4,73 @@ using static ioxide.Native;
 namespace ioxide;
 
 /// <summary>
-/// Which reactor serves a new connection (<see cref="TcpOptions.BalanceAccepts"/>). The kernel hands each one to a
+/// Which reactor serves a new connection (<see cref="TcpOptions.AcceptBalance"/>). The kernel hands each one to a
 /// reactor's listener by a hash of its addresses, however busy that reactor is. A busy one hands the socket on before the
 /// connection has anything that ties it to a reactor: no buffer, no recv, no handler.
 /// </summary>
 public sealed unsafe partial class Reactor
 {
-    /// <summary>Under this share of its last tick on a CPU a reactor has room for what it accepts, and serves it.</summary>
-    private const int ForwardFromPercent = 50;
-
-    /// <summary>How much less busy, in points, the one it hands a socket to has to be: within this the two count as even.</summary>
-    private const int ForwardGapPercent = 10;
-
     /// <summary>A reading older than this is a reactor stuck in something, which is handed nothing.</summary>
     private const int ReadingStaleMs = 2 * TickMs;
+
+    /// <summary>How many reactors a socket is offered to before the one that accepted it keeps it.</summary>
+    private const int TakerDraws = 4;
 
     // The reactors sharing one ServerConfig, by ShardIndex. Empty with the option off, which is all an accept looks at then.
     private static readonly ConditionalWeakTable<ServerConfig, Reactor?[]> AcceptFleets = new();
     private Reactor?[] _acceptFleet = [];
 
-    // The share of its last tick its thread was on a CPU, when the ticker read it, and the thread's CPU time then.
+    // What the others read of it, written at each tick: the share of the tick its thread was on a CPU, when, the
+    // connections it had then, and in incremental mode the group ids it had left.
     private int _cpuPercent;
     private long _cpuReadAtMs;
-    private long _cpuNsAtRead;
-
-    // In incremental mode, the group ids it had left then: one with none sheds what it is handed.
+    private int _liveAtRead;
     private int _gidsLeftAtRead;
+
+    // Its own: the thread's CPU time at the last tick, the connections it ever started, and those that ended per tick,
+    // smoothed over about a second (x256).
+    private long _cpuNsAtRead;
+    private int _started;
+    private int _startedAtRead;
+    private int _endedPerTick256;
+
+    // Its plan until the next tick: whether it hands sockets on, the mean of the readings, what a connection costs on
+    // average (points of a CPU), and the reactors that may take one, with their running weights.
+    private long _balanceFromMs;
+    private bool _giving;
+    private int _fleetMean;
+    private double _costPerConnection;
+    private int[] _takers = [];
+    private int[] _takerWeights = [];
+    private int _takerCount;
 
     private long _acceptsForwarded;
 
-    /// <summary>Connections this reactor accepted and handed to a less busy one (<see cref="TcpOptions.BalanceAccepts"/>).</summary>
+    /// <summary>Connections this reactor accepted and handed to a less busy one (<see cref="TcpOptions.AcceptBalance"/>).</summary>
     public long AcceptsForwarded => Volatile.Read(ref _acceptsForwarded);
 
     // An accepted socket on its way to the reactor that is to serve it, and the port it came in on.
     private sealed record Accepted(Reactor Target, int Fd, ushort Port);
 
+    // Read from another thread: a count that can be a step behind, which is all a share of room needs.
+    private int LiveForPeers => Volatile.Read(ref _slotsUsed) - _freeSlots.Count;
+
     // Before the loop.
     private void JoinAcceptFleet()
     {
-        if (!_tcp.BalanceAccepts || ShardCount <= 1 || (uint)_id >= (uint)ShardCount)
+        if (_tcp.AcceptBalance is not { } options || ShardCount <= 1 || (uint)_id >= (uint)ShardCount)
         {
             return;
         }
 
         _cpuNsAtRead = Native.ThreadCpuNs;
         _cpuReadAtMs = Native.MonotonicMs;
+        _balanceFromMs = _cpuReadAtMs + options.StartAfterMs;
+        _takers = new int[ShardCount];
+        _takerWeights = new int[ShardCount];
         _acceptFleet = AcceptFleets.GetValue(_config, static config => new Reactor?[config.ReactorCount]);
         Volatile.Write(ref _acceptFleet[_id], this);
-        AddTicker(ReadCpuPercent);
+        AddTicker(ReadLoad);
     }
 
     // At its teardown, unless a reactor restarted in its place has taken its slot.
@@ -63,25 +82,69 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    private void ReadCpuPercent()
+    // Each tick: its reading, then its plan until the next one.
+    private void ReadLoad()
     {
         long cpuNs = Native.ThreadCpuNs;
         long nowMs = Native.MonotonicMs;
+        int live = TcpLive;
+        int ended = Math.Max(0, _started - _startedAtRead - (live - _liveAtRead));   // started, less the growth in live ones
+        _endedPerTick256 = (3 * _endedPerTick256 + ended * 256) / 4;
+        _startedAtRead = _started;
         Volatile.Write(ref _cpuPercent, (int)((cpuNs - _cpuNsAtRead) / (10_000 * Math.Max(1, nowMs - _cpuReadAtMs))));
+        Volatile.Write(ref _liveAtRead, live);
         if (_incremental)
         {
             Volatile.Write(ref _gidsLeftAtRead, _freeGids!.Count);
         }
         Volatile.Write(ref _cpuReadAtMs, nowMs);
         _cpuNsAtRead = cpuNs;
+        PlanForwards(nowMs);
     }
 
-    // False, and the socket stays. A stop there closes it, from the queue if need be (DrainStoppedPosts). Of what it accepts
-    // it hands on the share it is busier by: all of it next to an idle reactor, half next to one half as busy. All of it
-    // every time would leave the two swapped at the next tick when what it accepts is what keeps it busy.
+    // From the readings of all: their mean, what a connection costs on average, who may take a socket (those far enough
+    // under the mean, weighted by how far), and whether this one hands sockets on at all (AcceptBalanceOptions).
+    private void PlanForwards(long nowMs)
+    {
+        AcceptBalanceOptions options = _tcp.AcceptBalance!;
+        Reactor?[] fleet = _acceptFleet;
+        int sum = 0, members = 0;
+        long live = 0;
+        foreach (Reactor? reactor in fleet)
+        {
+            if (reactor is not null)
+            {
+                sum += Volatile.Read(ref reactor._cpuPercent);
+                live += Volatile.Read(ref reactor._liveAtRead);
+                members++;
+            }
+        }
+
+        int mean = sum / Math.Max(1, members), count = 0, weight = 0;
+        for (int i = 0; i < fleet.Length; i++)
+        {
+            int under = fleet[i] is { } reactor && reactor != this ? mean - Volatile.Read(ref reactor._cpuPercent) : 0;
+            if (under > 0 && under >= options.UnderMeanPercent)
+            {
+                weight += under;
+                _takers[count] = i;
+                _takerWeights[count++] = weight;
+            }
+        }
+
+        _fleetMean = mean;
+        _costPerConnection = live > 0 ? (double)sum / live : 0;
+        _takerCount = count;
+        int own = _cpuPercent;
+        _giving = count > 0 && nowMs >= _balanceFromMs && own >= options.BusyFromPercent && own >= mean
+            // its connections' average lifetime, live / ended per ms, at least MinLifetimeMs
+            && (long)_endedPerTick256 * options.MinLifetimeMs <= (long)_liveAtRead * 256 * TickMs;
+    }
+
+    // False, and the socket stays. A stop there closes it, from the queue if need be (DrainStoppedPosts).
     private bool ForwardAccept(int fd, ushort port)
     {
-        if (LessBusyPeer() is not { } target || Random.Shared.Next(_cpuPercent) >= _cpuPercent - Volatile.Read(ref target._cpuPercent))
+        if (!_giving || DrawTaker() is not { } target)
         {
             return false;
         }
@@ -91,23 +154,36 @@ public sealed unsafe partial class Reactor
         return true;
     }
 
-    // While this one is busy: the lighter of two other reactors picked at random, if it is enough less busy. Not the
-    // lightest of all, which every busy reactor reading the same loads would pile onto until the next tick.
-    private Reactor? LessBusyPeer()
+    // A reactor drawn in proportion to how far under the mean it read, if it reads enough less than this one and has room:
+    // what it took since its last reading, at the average cost of a connection, short of FillPercent of its way to the
+    // mean. One that took nothing yet always has room.
+    private Reactor? DrawTaker()
     {
-        int own = _cpuPercent;
-        if (own < ForwardFromPercent)
+        AcceptBalanceOptions options = _tcp.AcceptBalance!;
+        int own = _cpuPercent, total = _takerWeights[_takerCount - 1];
+        for (int draw = 0; draw < TakerDraws; draw++)
         {
-            return null;
-        }
+            int x = Random.Shared.Next(total), k = 0;
+            while (_takerWeights[k] <= x)
+            {
+                k++;
+            }
 
-        Reactor?[] fleet = _acceptFleet;
-        int others = fleet.Length - 1;
-        int a = Random.Shared.Next(others);
-        int b = (a + 1 + Random.Shared.Next(others - 1)) % others;   // another one, where there are two
-        Reactor? first = fleet[a < _id ? a : a + 1], second = fleet[b < _id ? b : b + 1];
-        int firstLoad = LoadAsTarget(first), secondLoad = LoadAsTarget(second);
-        return Math.Min(firstLoad, secondLoad) > own - ForwardGapPercent ? null : firstLoad <= secondLoad ? first : second;
+            Reactor? taker = _acceptFleet[_takers[k]];
+            int reading = LoadAsTarget(taker);
+            if (reading > own - options.LighterByPercent)
+            {
+                continue;
+            }
+
+            double room = (_fleetMean - reading) * options.FillPercent / 100.0;
+            int took = taker!.LiveForPeers - Volatile.Read(ref taker._liveAtRead);
+            if (room > 0 && (took <= 0 || took * _costPerConnection < room))
+            {
+                return taker;
+            }
+        }
+        return null;
     }
 
     // Its last reading; none for a reactor that is stopping, stuck in something (its tick overdue), or out of group ids then.

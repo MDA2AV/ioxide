@@ -160,17 +160,15 @@ public sealed record TcpOptions
     public int SendTimeoutMs { get; init; } = 60_000;
 
     /// <summary>
-    /// Let a busy reactor hand a socket it accepts to a less busy one of the same <see cref="ServerConfig"/>, which sets the
-    /// connection up and runs its handler, a TLS handshake included, from the start. Off by default.
+    /// Lets a busy reactor hand a socket it accepts to a less busy one of the same <see cref="ServerConfig"/>, which sets the
+    /// connection up and runs its handler, a TLS handshake included, from the start. Null, the default, leaves every
+    /// connection on the reactor the kernel gave it to.
     ///
-    /// The kernel spreads new connections over the reactors by a hash of their addresses, whatever each one's load. With
-    /// this on, a reactor whose thread spent half or more of its last tick (~250 ms) on a CPU hands each socket it accepts
-    /// to the lighter of two other reactors picked at random, if that one read 10 points or more less.
+    /// The kernel spreads new connections over the reactors by a hash of their addresses, whatever each one's load.
+    /// <see cref="AcceptBalanceOptions"/> says when a reactor hands a socket on, and to which one.
     /// </summary>
     /// <remarks>
-    /// It places new connections only, so it does nothing for a fixed set of long-lived ones: a connection that turns busy
-    /// once placed stays where it is. A reactor whose handlers block reads less busy than it is. In incremental mode a socket goes only to a reactor with a group id left
-    /// (<see cref="IncrementalOptions.MaxConnections"/>).
+    /// In incremental mode a socket goes only to a reactor with a group id left (<see cref="IncrementalOptions.MaxConnections"/>).
     /// </remarks>
-    public bool BalanceAccepts { get; init; } = false;
+    public AcceptBalanceOptions? AcceptBalance { get; init; }
 }
