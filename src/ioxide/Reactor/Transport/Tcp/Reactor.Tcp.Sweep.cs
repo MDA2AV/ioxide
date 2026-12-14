@@ -206,7 +206,7 @@ public sealed unsafe partial class Reactor
         // that faulted on a full ring would have the cancel's SQE throw there, and skip the rest of the teardown.
         if (_ring is not null && !_loopOver)
         {
-            SubmitCancel(Tag(KindTcpRecv, (ushort)conn.TagGen, conn.Slot));
+            SubmitCancel(Tag(KindTcpRecv, (ushort)conn.Generation, conn.Slot));
         }
     }
 

@@ -292,7 +292,7 @@ public sealed unsafe partial class Reactor
     // instead, and RearmStarvedRecvs arms it once the list is empty. Not one whose connection has left the table since.
     internal void ResumeRecv(TcpConnection conn)
     {
-        ushort gen = (ushort)conn.TagGen;
+        ushort gen = (ushort)conn.Generation;
         if (ConnAt(conn.Slot, gen) != conn)
         {
             return;
@@ -432,7 +432,7 @@ public sealed unsafe partial class Reactor
             conn.InitRefs();
             conn.ListenerPort = PortOf(listenFd);
             conn.BindSendOpFlags(_sendOpFlags);   // TcpOptions.SendWaitAll; the kTLS handoff clears it
-            SubmitRecvMultishot(conn, (ushort)conn.TagGen, bgid);
+            SubmitRecvMultishot(conn, (ushort)conn.Generation, bgid);
 
             _ = RunHandlerAsync(conn);
         }

@@ -12,7 +12,7 @@ public sealed unsafe class SpscRecvRing
         public ushort Bid;
         public int Len;
         public bool HasBuffer;
-        public ushort Gen;   // the connection's tag generation when enqueued (incremental return guard)
+        public ushort Gen;   // connection generation when enqueued (incremental return guard)
 
         public ReadOnlySpan<byte> AsSpan() => new(Ptr, Len);
 

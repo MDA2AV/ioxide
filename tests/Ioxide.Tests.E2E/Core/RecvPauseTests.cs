@@ -327,7 +327,7 @@ internal static class RecvPauseTests
             Moves.On(server.A, () =>
             {
                 PauseOf(peer.Conn) = PauseCancelling;
-                RecvEnded(server.A, peer.Conn, (ushort)Moves.TagGenOf(peer.Conn));
+                RecvEnded(server.A, peer.Conn, (ushort)Moves.GenerationOf(peer.Conn));
             });
             Assert.Equal(PauseDown, Pause(peer.Conn));
             Assert.True(!On(server.A, () => LineOf(server.A).Contains(NameOf(peer.Conn))), "it was parked to be armed again");
@@ -392,7 +392,7 @@ internal static class RecvPauseTests
 
     internal static int Pause(TcpConnection conn) => Volatile.Read(ref PauseOf(conn));
 
-    internal static ulong NameOf(TcpConnection conn) => ((ulong)(ushort)Moves.TagGenOf(conn) << 32) | (uint)Moves.SlotOf(conn);
+    internal static ulong NameOf(TcpConnection conn) => ((ulong)(ushort)Moves.GenerationOf(conn) << 32) | (uint)Moves.SlotOf(conn);
 
     /// <summary>The default queue, buffers of <paramref name="buffer"/> bytes, <paramref name="slots"/> of them.</summary>
     internal static ServerConfig Config(TcpOptions? tcp = null, int buffer = 4096, int slots = 256) => new()

@@ -130,7 +130,7 @@ internal static class RecvPauseEndTests
             peer.SendQueued(PauseAt - 1);
             Moves.On(server.A, () =>
             {
-                PauseRecv(server.A, peer.Conn, (ushort)Moves.TagGenOf(peer.Conn), armed: true);
+                PauseRecv(server.A, peer.Conn, (ushort)Moves.GenerationOf(peer.Conn), armed: true);
                 gate.SetResult();   // the handler returns on its reactor, ahead of the cancel
             });
             Assert.True(SpinWait.SpinUntil(() => peer.Conn.IsClosed && Pause(peer.Conn) == PauseNone, 5_000),

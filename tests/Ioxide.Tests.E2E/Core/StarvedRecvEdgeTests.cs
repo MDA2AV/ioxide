@@ -159,15 +159,16 @@ internal static class StarvedRecvEdgeTests
     // A parked connection whose send fails is torn down by the send path (OnSendCompletion, FinishSend): there is no recv
     // to end, so the teardown takes its name out of the line itself. A pass, and the tick, drop a dead name only when they
     // come to it at the front of the line, so on a ring that stays short a dead name can stay for as long as the waiters
-    // before it wait. Tags are 16 bits: a later connection in that slot whose tag generation is 65536 on answers to it, and
+    // before it wait. Tags are 16 bits: a later connection in that slot whose generation is 65536 on answers to it, and
     // the pass that comes to the dead name arms that connection's recv a second time: a cancel by its tag then ends only one
-    // of the two. Here the 65536 accepts are made by setting the reactor's count.
+    // of the two. Here the 65536 lives are made by setting the reactor's count, with no pool, so the next connection is made
+    // at its accept and takes the count then.
     private static void RegisterStaleName(Runner runner)
     {
         runner.Test("starved recv: shared ring: the name of a parked connection a failed send tore down is not answered by the next connection in its slot with the same 16-bit tag", () =>
         {
             var held = new ConcurrentQueue<SpscRecvRing.Item>();
-            using var fleet = new MoveFleet(1, conn => HoldOrTell(conn, held), SmallRings());
+            using var fleet = new MoveFleet(1, conn => HoldOrTell(conn, held), SmallRings(poolMax: 0));
             Reactor a = fleet.A;
 
             // Every buffer of A's ring held.
@@ -180,7 +181,7 @@ internal static class StarvedRecvEdgeTests
             // Parked as it is accepted, then reset by its peer, and torn down by the send that fails on it.
             (Socket deadClient, TcpConnection dead) = fleet.Connect(a);
             Assert.True(SpinWait.SpinUntil(() => OnA(a, () => LineOf(a).Contains(NameOf(dead))), 5_000), "its recv never parked");
-            int slot = Moves.SlotOf(dead), tagGen = Moves.TagGenOf(dead);
+            int slot = Moves.SlotOf(dead), generation = Moves.GenerationOf(dead);
             ulong deadName = NameOf(dead);
             deadClient.LingerState = new LingerOption(true, 0);
             deadClient.Close();
@@ -195,10 +196,10 @@ internal static class StarvedRecvEdgeTests
             Assert.True(!OnA(a, () => LineOf(a).Contains(deadName)), "the teardown left the parked connection's name in the line");
 
             // The next connection takes the slot; the reactor's count set as if 65535 others had come and gone meanwhile.
-            Moves.On(a, () => TcpGenerationOf(a) = tagGen + ushort.MaxValue);
+            Moves.On(a, () => TcpGenerationOf(a) = generation + ushort.MaxValue);
             (Socket client, TcpConnection conn) = fleet.Connect(a);
-            Assert.True(Moves.SlotOf(conn) == slot && (ushort)Moves.TagGenOf(conn) == (ushort)tagGen,
-                $"the new connection is in slot {Moves.SlotOf(conn)} with tag {(ushort)Moves.TagGenOf(conn)}, not {slot} and {(ushort)tagGen}");
+            Assert.True(Moves.SlotOf(conn) == slot && (ushort)Moves.GenerationOf(conn) == (ushort)generation,
+                $"the new connection is in slot {Moves.SlotOf(conn)} with tag {(ushort)Moves.GenerationOf(conn)}, not {slot} and {(ushort)generation}");
             Assert.True(SpinWait.SpinUntil(() => OnA(a, () => LineOf(a).Contains(NameOf(conn))), 5_000), "its recv never parked");
 
             // The ring's buffers back: the next pass restarts whoever the line names.
@@ -258,20 +259,20 @@ internal static class StarvedRecvEdgeTests
     }
 
     // Before 6.8 the tick restarts the oldest waiter alone and records it in _starvedProbe, where 0 stands for none. A name
-    // is (tag generation << 32) | slot, and the connection in slot 0 whose tag generation is a multiple of 65536 is named 0:
+    // is (generation << 32) | slot, and the connection in slot 0 whose generation is a multiple of 65536 is named 0:
     // probed, it is recorded as no probe, so its having found a buffer restarts nobody and the rest of the line waits a
     // tick for each of them. As StarvedRecvTests' "before 6.8 a tick restarts the oldest waiter alone, and the rest once it
     // has found a buffer", with the oldest named 0.
     private static void RegisterProbeNamedZero(Runner runner)
     {
-        runner.Test("starved recv: shared ring: before 6.8 a probe named 0 (slot 0, tag generation 65536) has the rest of the line restarted once it has found a buffer", () =>
+        runner.Test("starved recv: shared ring: before 6.8 a probe named 0 (slot 0, generation 65536) has the rest of the line restarted once it has found a buffer", () =>
         {
-            using var rig = new Rig(SharedRing(slots: 4));
+            using var rig = new Rig(SharedRing(slots: 4, poolMax: 0));
             Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(rig.Reactor) == 0, 5_000), "the start-up probe's connection is still there");
             rig.On(() =>
             {
                 RingHeadReadableOf(rig.Reactor) = false;   // as on a kernel before 6.8
-                TcpGenerationOf(rig.Reactor) = ushort.MaxValue;   // the next connection's tag generation is 65536
+                TcpGenerationOf(rig.Reactor) = ushort.MaxValue;   // the next connection, made at its accept, has generation 65536
             });
 
             var oldestHeld = new ConcurrentQueue<SpscRecvRing.Item>();
@@ -335,24 +336,24 @@ internal static class StarvedRecvEdgeTests
         }
     }
 
-    private static ServerConfig SmallRings() => new()
+    private static ServerConfig SmallRings(int poolMax = 64) => new()
     {
         RecvBufferSize = 1024,
         RecvSlots = 4,
         Udp = null,
-        Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 64 },
+        Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = poolMax },
     };
 
     // Received and not taken yet: in the connection's queue.
     private static int Queued(TcpConnection conn) => CountOf(QueueOf(conn));
 
-    private static ulong NameOf(TcpConnection conn) => ((ulong)(ushort)Moves.TagGenOf(conn) << 32) | (uint)Moves.SlotOf(conn);
+    private static ulong NameOf(TcpConnection conn) => ((ulong)(ushort)Moves.GenerationOf(conn) << 32) | (uint)Moves.SlotOf(conn);
 
-    private static ServerConfig SharedRing(int slots) => new()
+    private static ServerConfig SharedRing(int slots, int poolMax = 8) => new()
     {
         RecvBufferSize = 1024,
         RecvSlots = slots,
-        Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, RecvQueueEntries = 64 },
+        Tcp = new TcpOptions { WriteSlabSize = 4096, PoolMax = poolMax, RecvQueueEntries = 64 },
     };
 
     // One reactor; each connection served as the test says, by the port its client connects from.

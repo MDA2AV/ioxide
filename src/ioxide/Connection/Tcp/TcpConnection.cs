@@ -23,10 +23,6 @@ public sealed unsafe partial class TcpConnection
     // accept (Reactor.Track), kept until recycle. Before the first, -1, which finds nothing.
     internal int Slot = -1;
 
-    // The generation the tags of its operations carry with the slot, from the reactor's count (Track), so two connections
-    // in one slot never share one; Generation counts this object's lives instead.
-    internal int TagGen;
-
     /// <summary>The listener port this connection was accepted on; set per accept.</summary>
     public ushort ListenerPort { get; internal set; }
 
@@ -119,9 +115,9 @@ public sealed unsafe partial class TcpConnection
     // The accept-time binding, past the setter: a 0 here is SendWaitAll off, not kTLS, so ZeroCopySend stays.
     internal void BindSendOpFlags(uint opFlags) => _sendOpFlags = opFlags;
 
-    // Which life of this object: the next number on every Clear(), so no two lives share one. The low 16 bits serve as
-    // the IVTS token so stale awaiters from a previous pool life are detectable.
-    private int _generation = 1;
+    // A new value per life from the reactor, at construction and on Clear(), so no two lives share one (#416);
+    // the low 16 bits serve as the IVTS token so stale awaiters from a previous pool life are detectable.
+    private int _generation;
 
     // Two owners: the reactor (recv side) and the handler. Init 2 on accept; teardown
     // runs only at 0, so a connection is never recycled under a live handler.
@@ -133,6 +129,7 @@ public sealed unsafe partial class TcpConnection
     public TcpConnection(Reactor reactor, int fd, int writeSlabSize = 1024 * 16, int recvQueueEntries = 128, WriteOverflowStrategy overflow = WriteOverflowStrategy.Grow)
     {
         _reactor = reactor;
+        _generation = reactor.NextTcpGeneration();
         ClientFd = fd;
         _writeSlabSize = writeSlabSize;
         _baseSlabSize = writeSlabSize;
@@ -285,7 +282,7 @@ public sealed unsafe partial class TcpConnection
         }
         else if (Interlocked.CompareExchange(ref _writeShutdown, 2, 0) == 0)   // not over one made, suppressed or already deferred
         {
-            _reactor.DeferWriteShutdown(Slot, TagGen);
+            _reactor.DeferWriteShutdown(Slot, Generation);
         }
     }
 
@@ -462,7 +459,7 @@ public sealed unsafe partial class TcpConnection
     internal void Clear()
     {
         // Bump generation first so stale IVTS tokens resolve to Closed()/no-op.
-        Interlocked.Increment(ref _generation);
+        Interlocked.Exchange(ref _generation, _reactor.NextTcpGeneration());
 
         // Normally empty already: the teardown's MarkClosed delivered to any read or flush parked here.
         Volatile.Write(ref _readWaiter, null);

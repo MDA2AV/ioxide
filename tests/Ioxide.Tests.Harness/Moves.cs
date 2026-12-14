@@ -82,8 +82,8 @@ public static class Moves
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Slot")]
     public static extern ref int SlotOf(TcpConnection conn);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "TagGen")]
-    public static extern ref int TagGenOf(TcpConnection conn);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_generation")]
+    public static extern ref int GenerationOf(TcpConnection conn);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_ReadParked")]
     public static extern bool ReadParkedOf(TcpConnection conn);

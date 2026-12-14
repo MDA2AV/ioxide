@@ -381,12 +381,12 @@ internal static class PooledReturnTests
         if (first)
         {
             rig.FirstSlot = Moves.SlotOf(conn);
-            rig.FirstTag = Moves.TagGenOf(conn);
+            rig.FirstTag = Moves.GenerationOf(conn);
         }
         else
         {
             rig.SecondSlot = Moves.SlotOf(conn);
-            rig.SecondTag = Moves.TagGenOf(conn);
+            rig.SecondTag = Moves.GenerationOf(conn);
         }
 
         try

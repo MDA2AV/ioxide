@@ -30,7 +30,7 @@ internal static class AbortedFlushDrainTests
                 var listener = new Listener();
                 FlushListenerOf(conn) = listener;
                 FlushArmedOf(conn) = 1;
-                Assert.True(FlushQOf(reactor).TryEnqueue(((ulong)(ushort)conn.TagGen << 32) | (uint)conn.Slot), "the queue took nothing");
+                Assert.True(FlushQOf(reactor).TryEnqueue(((ulong)(ushort)conn.Generation << 32) | (uint)conn.Slot), "the queue took nothing");
 
                 try
                 {
@@ -71,7 +71,7 @@ internal static class AbortedFlushDrainTests
                 conn.WriteInFlight = 1000;
                 conn.MarkClosed();
 
-                Assert.True(FlushQOf(reactor).TryEnqueue(((ulong)(ushort)conn.TagGen << 32) | (uint)conn.Slot), "the queue took nothing");
+                Assert.True(FlushQOf(reactor).TryEnqueue(((ulong)(ushort)conn.Generation << 32) | (uint)conn.Slot), "the queue took nothing");
                 DrainFlushQ(reactor);
 
                 Assert.Equal("armed 2, guard held True, signalled 1, staged 1000, in flight 1000",

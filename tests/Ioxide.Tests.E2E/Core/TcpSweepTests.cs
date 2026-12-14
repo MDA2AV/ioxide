@@ -446,7 +446,7 @@ internal static class TcpSweepTests
 
                 if (first != 0)
                 {
-                    open.TrySetResult((SlotOf(conn), TagGenOf(conn)));
+                    open.TrySetResult((SlotOf(conn), GenerationOf(conn)));
                 }
                 while (first != 0)
                 {
@@ -1055,8 +1055,8 @@ internal static class TcpSweepTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_deferredWriteShutdowns")]
     private static extern ref ConcurrentQueue<ulong> DeferredOf(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "TagGen")]
-    private static extern ref int TagGenOf(TcpConnection connection);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_generation")]
+    private static extern ref int GenerationOf(TcpConnection connection);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Slot")]
     private static extern ref int SlotOf(TcpConnection connection);

@@ -40,7 +40,7 @@ internal static unsafe class LateReturnTests
         Reactor reactor = NewReactor();
         var conn = new TcpConnection(reactor, -1, 64, 8);
         StartLife(reactor, conn);
-        int slot = conn.Slot, tag = conn.TagGen;
+        int slot = conn.Slot, tag = conn.Generation;
         SpscRecvRing.Item late = Receive(conn);
         EndLife(reactor, conn);
         Assert.True(!conn.IncrementalMode, "control: an object between lives is in incremental mode");
@@ -48,8 +48,8 @@ internal static unsafe class LateReturnTests
         // The slot's next tenant, another object, with another tag.
         var tenant = new TcpConnection(reactor, -1, 64, 8);
         StartLife(reactor, tenant);
-        Assert.True(tenant.Slot == slot && (ushort)tenant.TagGen != (ushort)tag,
-            $"control: the tenant is in slot {tenant.Slot}, not {slot}, or its tag {tenant.TagGen} has {tag}'s low 16 bits");
+        Assert.True(tenant.Slot == slot && (ushort)tenant.Generation != (ushort)tag,
+            $"control: the tenant is in slot {tenant.Slot}, not {slot}, or its tag {tenant.Generation} has {tag}'s low 16 bits");
         SpscRecvRing.Item own = Receive(tenant);
         tenant.KernelDone![0] = true;
         ushort tail = TailOf(tenant);
