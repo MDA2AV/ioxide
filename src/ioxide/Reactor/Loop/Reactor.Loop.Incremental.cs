@@ -77,7 +77,6 @@ public sealed unsafe partial class Reactor
         }
         if (ret < 0)
         {
-            FreeGid(gid);   // as for ENOMEM: the accept sheds the connection
             throw new InvalidOperationException($"register pbuf_ring (inc) failed with errno {-ret}, gid={gid}");
         }
 

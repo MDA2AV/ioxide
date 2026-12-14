@@ -20,7 +20,7 @@ internal static class CoreChaosTests
     {
         foreach ((string mode, Func<ServerConfig> config, bool skip) in MoveFleet.Modes())
         {
-            runner.Test($"chaos: clients and handlers that end in every way leave the reactors whole ({mode})", () =>
+            runner.Test($"tcp: clients and handlers that end in every way leave the reactors whole ({mode})", () =>
             {
                 int seed = Environment.TickCount;
                 ServerConfig tight = Tight(config());
