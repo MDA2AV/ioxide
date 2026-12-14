@@ -20,7 +20,7 @@ internal static class OffReactorFlushTests
 
     public static void Register(Runner runner)
     {
-        runner.Test("flush: sixteen connections on three reactors, pushed to 500 times each from the thread pool while their handlers wait in a read, get every push, each flush done within 2 s and all within 20 s", () =>
+        runner.Test("pipe: sixteen connections on three reactors, pushed to 500 times each from the thread pool while their handlers wait in a read, get every push, each flush done within 2 s and all within 20 s", () =>
         {
             const int Pushes = 500;
             using var fleet = new MoveFleet(3, ReadOnly);

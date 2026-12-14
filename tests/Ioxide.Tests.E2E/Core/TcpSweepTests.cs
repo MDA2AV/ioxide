@@ -430,7 +430,7 @@ internal static class TcpSweepTests
         {
             byte[] body = Pattern(StallingBody);
             var letGo = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var open = new TaskCompletionSource<(int Slot, int TagGen)>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var open = new TaskCompletionSource<(int Slot, int Generation)>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async conn =>
             {
@@ -464,8 +464,8 @@ internal static class TcpSweepTests
             using TcpClient client = Connect(port, "P", 2_000);
             NetworkStream stream = client.GetStream();
             Assert.Equal(4, ReadOnce(stream, 0, new byte[4]));
-            (int slot, int tagGen) = open.Task.Result;
-            DeferredOf(reactor).Enqueue(((ulong)(ushort)(tagGen - 1) << 32) | (uint)slot);
+            (int slot, int generation) = open.Task.Result;
+            DeferredOf(reactor).Enqueue(((ulong)(ushort)(generation - 1) << 32) | (uint)slot);
 
             WaitFor(() => DeferredOf(reactor).IsEmpty, 2_000, "an entry whose connection is gone was never dropped");
             for (int i = 0; i < 2; i++)

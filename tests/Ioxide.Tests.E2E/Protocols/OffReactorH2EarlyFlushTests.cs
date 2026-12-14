@@ -13,8 +13,8 @@ using ioxide.timer;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// A RunAsync begun on the thread pool over a pipe of another kind than ioxide's, given the connection's host (#685). It
-/// writes its SETTINGS from there and waits for their flush, which a TCP pipe written from another thread hands to the
+/// A RunAsync begun on the thread pool over a pipe of another kind than ioxide's, given the connection's reactor (#685).
+/// It writes its SETTINGS from there and waits for their flush, which a TCP pipe written from another thread hands to the
 /// reactor, and the reactor completes on its own thread - but whether the stack's await goes on there depends on when:
 ///
 /// - after the await has stored its continuation: on the reactor (the control);
@@ -28,9 +28,9 @@ namespace Ioxide.Tests;
 /// The stack used to learn its reactor from the first read that completed there. In the second and third timings that
 /// read was made on the pool and completed there, the request being in already, so the request was parsed and dispatched
 /// there with no reactor known to marshal to, and its handler's calls reached the transport beside the reactor's. Given
-/// its host, the stack goes there after the flush however it completed. The pipe here makes each timing certain and
-/// passes every other call through. Left alone, the races are lost often: the reactor completes a send within
-/// microseconds, the moment the kernel has the bytes, while the pool thread is still unwinding and storing the
+/// the connection's reactor, the stack goes there after the flush however it completed. The pipe here makes each timing
+/// certain and passes every other call through. Left alone, the races are lost often: the reactor completes a send
+/// within microseconds, the moment the kernel has the bytes, while the pool thread is still unwinding and storing the
 /// continuations of the stack's nested async methods, and any of them stored after the completion is queued to the pool.
 /// That is how "h2 RunAsync begun on the thread pool (http2) ... (3 calls from elsewhere)" in OffReactorH2FixTests failed.
 ///
@@ -43,16 +43,16 @@ internal static class OffReactorH2EarlyFlushTests
 
     public static void Register(Runner runner)
     {
-        runner.Test("h2 RunAsync begun on the thread pool over a pipe around ours, given the connection's host (http2): control: its SETTINGS flush completed on the reactor once awaited, the request is read and dispatched there",
+        runner.Test("h2 RunAsync begun on the thread pool over a pipe around ours, given the connection's reactor (http2): control: its SETTINGS flush completed on the reactor once awaited, the request is read and dispatched there",
             () => ServeOne(FlushTiming.AfterAwait));
 
         foreach (FlushTiming timing in new[] { FlushTiming.BeforeAwait, FlushTiming.DuringAwait, FlushTiming.PumpDoneFirst })
         {
-            runner.Test($"h2 RunAsync begun on the thread pool over a pipe around ours, given the connection's host (http2): {Describe(timing)}, the request is still read and dispatched on the reactor",
+            runner.Test($"h2 RunAsync begun on the thread pool over a pipe around ours, given the connection's reactor (http2): {Describe(timing)}, the request is still read and dispatched on the reactor",
                 () => ServeOne(timing));
         }
 
-        runner.Test("h2 RunAsync begun on another reactor than its connection's, over a pipe around ours, given the connection's host (http2): every read is made, and every request dispatched, on the connection's reactor",
+        runner.Test("h2 RunAsync begun on another reactor than its connection's, over a pipe around ours, given the connection's reactor (http2): every read is made, and every request dispatched, on the connection's reactor",
             () => ServeOnOtherReactor());
 
         // As the stack has always done without a host, and still does: the application is told to give it one.
@@ -128,7 +128,7 @@ internal static class OffReactorH2EarlyFlushTests
         AssertServed(pipes.Single(p => p.Dispatches > 0), timing);
     }
 
-    // Two reactors: RunAsync is called on the one the connection isn't on, given the connection's host. Two requests.
+    // Two reactors: RunAsync is called on the one the connection isn't on, given the connection's reactor; two requests.
     private static void ServeOnOtherReactor()
     {
         var pipes = new ConcurrentQueue<ProbePipe>();

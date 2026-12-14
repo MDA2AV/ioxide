@@ -17,6 +17,7 @@ internal static class Program
         var runner = new Runner();
 
         ReactorChaosTests.Register(runner);
+        CoreChaosTests.Register(runner);
         TcpChaosTests.Register(runner);
         TlsChaosTests.Register(runner);
         H2ChaosTests.Register(runner);

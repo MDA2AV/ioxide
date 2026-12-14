@@ -39,9 +39,9 @@ internal static class Http2BusyReactorTests
         foreach (bool around in new[] { false, true })
         {
             string over = around ? "over a pipe around ours" : "over ours";
-            runner.Test($"h2 (http2, {over}): PINGs sent one by one while its reactor is busy are all answered", () =>
+            runner.Test($"h2 {over} (http2): PINGs sent one by one while its reactor is busy are all answered", () =>
                 PingsWhileBusy(around));
-            runner.Test($"h2 (http2, {over}): uploads sent while its reactor is busy all arrive", () =>
+            runner.Test($"h2 {over} (http2): uploads sent while its reactor is busy all arrive", () =>
                 UploadsWhileBusy(around));
         }
     }

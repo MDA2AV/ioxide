@@ -22,6 +22,14 @@ internal static class OffReactorH2FixTests
     // The RFC's initial 65,535: these test where calls run, and a 256 KiB window outruns the receive queue behind a pool hop.
     private static readonly Http2Options RfcWindow = new() { InitialWindowSize = 65535 };
 
+    // A receive queue of 64 whose recv pauses at 32 deliveries queued and resumes at 16, as the echo control ran with.
+    private static readonly ServerConfig PausingQueue = new()
+    {
+        RecvBufferSize = 4096,
+        RecvSlots = 256,
+        Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 64, RecvQueueEntries = 64, RecvQueuePauseAt = 32, RecvQueueResumeAt = 16 },
+    };
+
     public static void Register(Runner runner)
     {
         // A response's memories may be pooled or static: the caller reuses them once WriteHeaders returns.
@@ -145,7 +153,7 @@ internal static class OffReactorH2FixTests
     // Four callers, six uploads each, on one connection's streams.
     private static void AssertConcurrentEchoes(Func<IDuplexPipe, Calls, Task> serve)
     {
-        (int port, Calls calls, Transport transport) = StartH2(serve);
+        (int port, Calls calls, Transport transport) = StartH2(serve, config: PausingQueue);
 
         using HttpClient client = H2Client();
         Task[] callers = Enumerable.Range(0, 4).Select(caller => Task.Run(async () =>
@@ -231,12 +239,12 @@ internal static class OffReactorH2FixTests
     }
 
     private static (int Port, Calls Calls, Transport Transport) StartH2(Func<IDuplexPipe, Calls, Task> serve,
-        bool viaPool = false, bool startOffReactor = false, bool fromSettingsFlush = false)
+        bool viaPool = false, bool startOffReactor = false, bool fromSettingsFlush = false, ServerConfig? config = null)
     {
         var calls = new Calls();
         var transport = new Transport(viaPool, fromReactorRead: startOffReactor && !fromSettingsFlush, fromSettingsFlush);
 
-        int port = TestServer.Start(async conn =>
+        async Task Handle(TcpConnection conn)
         {
             Reactor reactor = conn.Reactor;
             calls.Reactor = reactor;
@@ -247,8 +255,9 @@ internal static class OffReactorH2FixTests
                 await LeaveReactor();
             }
             await serve(pipe, calls);
-        });
+        }
 
+        int port = config is null ? TestServer.Start(Handle) : TestServer.StartConfigured(Handle, config).Port;
         return (port, calls, transport);
     }
 

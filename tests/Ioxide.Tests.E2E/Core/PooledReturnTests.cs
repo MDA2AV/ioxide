@@ -44,10 +44,13 @@ internal static class PooledReturnTests
     {
         bool noIncremental = !TestServer.KernelAtLeast(6, 12);
 
-        runner.Test("tags: incremental: a buffer handed back after its life, into the next life in its slot, is dropped", () =>
+        foreach (bool memories in new[] { false, true })
         {
-            Assert.Equal("intact", LateReturnIntoTheNextLife());
-        }, skip: noIncremental, timeoutMs: 60_000);
+            runner.Test($"tags: incremental: a buffer handed back after its life, into the next life in its slot, is dropped ({(memories ? "ReturnBuffers" : "ReturnBuffer")})", () =>
+            {
+                Assert.Equal("intact", LateReturnIntoTheNextLife(memories));
+            }, skip: noIncremental, timeoutMs: 60_000);
+        }
 
         runner.Test("tags: incremental: buffers handed back on the reactor's thread while their object waits in the pool are dropped, not thrown, and its next life is served", () =>
         {
@@ -203,7 +206,7 @@ internal static class PooledReturnTests
         returning.Join();
     }
 
-    private static string LateReturnIntoTheNextLife()
+    private static string LateReturnIntoTheNextLife(bool memories)
     {
         var rig = new Rig();
         (int port, Reactor reactor) = Start(rig);
@@ -223,10 +226,18 @@ internal static class PooledReturnTests
         Moves.On(lives[1].Reactor, () => full = KernelDoneOf(lives[1])![0]);
         Assert.True(full, "control: the second life's first buffer is not full");
 
-        // Late: the first life's slices go back now, from this thread, as a handler that let go before handing back does.
-        foreach (SpscRecvRing.Item item in rig.FirstHeld)
+        // Late: the first life's slices go back now, from this thread, as a handler that let go before handing back does,
+        // one by one or as the memories a snapshot gave.
+        if (memories)
         {
-            lives[0].ReturnBuffer(in item);
+            lives[0].ReturnBuffers(rig.FirstHeld.Select(item => item.AsMemoryManager()).ToArray());
+        }
+        else
+        {
+            foreach (SpscRecvRing.Item item in rig.FirstHeld)
+            {
+                lives[0].ReturnBuffer(in item);
+            }
         }
         Thread.Sleep(50);
 
