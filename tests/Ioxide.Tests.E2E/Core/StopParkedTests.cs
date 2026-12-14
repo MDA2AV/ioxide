@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using ioxide;
@@ -241,6 +242,46 @@ internal static class StopParkedTests
             Assert.True(switched!.Exception?.InnerException is ObjectDisposedException,
                 $"it ended {switched.Status}: {switched.Exception?.InnerException?.GetType().Name}");
         });
+
+        // A connection's host is its reactor: what a client yields or posts through it (PgPool, HttpClientPool) ends as on
+        // the reactor.
+        runner.Test("stop: a yield through a connection's host from another thread after the reactor stopped throws", () =>
+        {
+            Task? yielded = null;
+            AfterTheStop((conn, _) => yielded = YieldThrough(conn.RingHost), "the yield");
+            Assert.True(yielded!.Exception?.InnerException is ObjectDisposedException,
+                $"it ended {yielded.Status}: {yielded.Exception?.InnerException?.GetType().Name}");
+        });
+
+        runner.Test("stop: a post through a connection's host after the reactor stopped is dropped, and let go of", () =>
+        {
+            using var ran = new ManualResetEventSlim();
+            WeakReference? posted = null;
+            AfterTheStop((conn, _) =>
+            {
+                posted = PostHolding(conn.RingHost, ran);
+                return Task.CompletedTask;
+            }, "the post");
+            Assert.True(!ran.Wait(300), "a post to a reactor that stopped ran");
+            Assert.True(Collected(posted!), "a post to a reactor that stopped is still held");
+        });
+
+        runner.Test("stop: control: a yield through a connection's host comes back after the turn, behind what was posted before it", () =>
+        {
+            using var fleet = new MoveFleet(1, MoveFleet.Tell);
+            (_, TcpConnection conn) = fleet.Connect();
+            Assert.True(ReferenceEquals(conn.RingHost, fleet.A), "the connection's host isn't its reactor");
+            var order = new ConcurrentQueue<string>();
+            Task? yielding = null;
+            Moves.On(fleet.A, () =>
+            {
+                conn.RingHost.ScheduleOnReactor(_ => order.Enqueue("posted"), null);
+                yielding = YieldThenSay(conn.RingHost, order);
+                order.Enqueue("returned");
+            });
+            Assert.True(yielding!.Wait(5_000), "the yield never came back");
+            Assert.Equal("returned, posted, yielded", string.Join(", ", order));
+        });
     }
 
     // A read, a flush its client holds up, a RingTimer wait, a handler that let go, one held outside ioxide.
@@ -288,6 +329,34 @@ internal static class StopParkedTests
     private static extern unsafe ref byte* BufSlabOf(TcpConnection connection);
 
     private static async Task SwitchTo(Reactor reactor) => await new ReactorSwitch(reactor);
+
+    private static async Task YieldThrough(IRingHost host) => await ReactorSwitch.Yield(host);
+
+    private static async Task YieldThenSay(IRingHost host, ConcurrentQueue<string> order)
+    {
+        await ReactorSwitch.Yield(host);
+        order.Enqueue("yielded");
+    }
+
+    // In a frame of its own, so nothing here keeps what it posted alive.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference PostHolding(IRingHost host, ManualResetEventSlim ran)
+    {
+        var held = new object();
+        host.ScheduleOnReactor(_ => ran.Set(), held);
+        return new WeakReference(held);
+    }
+
+    private static bool Collected(WeakReference weak)
+    {
+        for (int i = 0; i < 20 && weak.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            Thread.Sleep(20);
+        }
+        return !weak.IsAlive;
+    }
 
     private static void AfterTheStop(Func<TcpConnection, Reactor, Task> call, string what)
     {

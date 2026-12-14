@@ -18,9 +18,9 @@ internal static unsafe class FlushArmOrderTests
         foreach (WriteOverflowStrategy mode in new[] { WriteOverflowStrategy.Segmented, WriteOverflowStrategy.Grow })
         {
             // "Already armed" can only be reached once something has let go of the guard while the kernel still has a
-            // flush, which nothing does today: the throw is what is left to stop the second flush. It comes, as on main,
-            // before anything of the flush in flight is written over: its length and, spilled, its iovec, which the
-            // reactor reads again for the rest of a partial send.
+            // flush, which nothing does today: the throw is what is left to stop the second flush. It comes before
+            // anything of the flush in flight is written over: its length and, spilled, its iovec, which the reactor
+            // reads again for the rest of a partial send.
             runner.Test($"arm order: a flush refused as already armed leaves the flush the kernel has as it was ({mode})", () =>
             {
                 (TcpConnection conn, _) = InFlight(mode);
@@ -35,9 +35,9 @@ internal static unsafe class FlushArmOrderTests
                 conn.Dispose();
             });
 
-            // Not new: on main too the refused flush readied its listener (OnParking) before its CAS, which reset the value
-            // task the flush in flight is waited on through. With the connection's own listener, or an adapter's, that
-            // caller is never resumed. A check of _flushArmed ahead of OnParking would keep both this and the one above.
+            // The refused flush readies its listener (OnParking) before its CAS, which resets the value task the flush
+            // in flight is waited on through. With the connection's own listener, or an adapter's, that caller is never
+            // resumed. A check of _flushArmed ahead of OnParking would keep both this and the one above.
             runner.Pending($"arm order: a flush refused as already armed leaves the caller of the flush in flight to be resumed ({mode})", () =>
             {
                 (TcpConnection conn, ValueTask first) = InFlight(mode);
@@ -51,17 +51,16 @@ internal static unsafe class FlushArmOrderTests
                 conn.CompleteFlush();   // the kernel is done with the first
                 Assert.True(resumed, "the caller of the flush in flight was never resumed once its send completed");
                 conn.Dispose();
-            }, because: "as on main: the refused flush readies its listener (OnParking) before it is refused",
+            }, because: "the refused flush readies its listener (OnParking) before it is refused",
                failsWith: "never resumed");
         }
 
         // BuildIovec is the one call in ArmFlush that can throw - NativeMemory.AlignedAlloc throws OutOfMemoryException -
         // and it runs between the guard and the arm. A throw there leaves the guard taken and
         // nothing armed: the sweep times only an armed flush and skips the read clock of one in progress, and a close
-        // releases only an armed flush, so nothing ends it (IFlushListener.OnParking's remarks name that state). On main
-        // the throw came after the arm, and the send clock ended the connection. Either is fine here: the throw lets go
-        // of the guard, so the connection can flush again, or a clock ends it. Here a null iovec under a capacity that
-        // says it is big enough makes the build throw, in place of an allocation that fails.
+        // releases only an armed flush, so nothing ends it (IFlushListener.OnParking's remarks name that state). Either
+        // is fine: the throw lets go of the guard, so the connection can flush again, or a clock ends it. A null iovec
+        // under a capacity that says it is big enough makes the build throw here, in place of an allocation that fails.
         runner.Test("arm order: a flush whose iovec could not be built lets go of its guard, or is ended by the send clock", () =>
         {
             Reactor reactor = NeverRunning();

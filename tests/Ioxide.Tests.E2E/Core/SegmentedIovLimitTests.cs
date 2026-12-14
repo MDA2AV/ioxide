@@ -377,14 +377,6 @@ internal static class SegmentedIovLimitTests
         return "ok";
     }
 
-    // Waits in reads, and leaves the writing to the test.
-    private static async Task ReadOnly(TcpConnection conn)
-    {
-        while ((await MoveFleet.ReadText(conn)).Length > 0)
-        {
-        }
-    }
-
     // Reads as many bytes as `expected` holds, or until the peer closes or goes quiet, and says how they compare.
     private static string Receive(Socket client, byte[] expected)
     {
@@ -422,6 +414,14 @@ internal static class SegmentedIovLimitTests
             }
         }
         return asked;
+    }
+
+    // Waits in reads, and leaves the writing to the test.
+    private static async Task ReadOnly(TcpConnection conn)
+    {
+        while ((await MoveFleet.ReadText(conn)).Length > 0)
+        {
+        }
     }
 
     // A pattern that repeats only every 32 MiB, so a part sent twice or out of place shows.

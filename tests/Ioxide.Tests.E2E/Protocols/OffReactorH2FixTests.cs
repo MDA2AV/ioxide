@@ -53,6 +53,11 @@ internal static class OffReactorH2FixTests
             AssertLateStart((pipe, calls) => new Http2Connection(pipe, calls.Host!, RfcWindow).RunAsync((_, body, writer) =>
                 Echo(calls, body.ReadAsync, () => writer.WriteHeaders(new Http2Response { Status = 200 }), writer, writer.FlushAsync)),
                 fromSettingsFlush: true));
+
+        // Given no host, the stack is served on the reactor RunAsync is called on: the connection's.
+        runner.Test("h2 over a pipe of another kind (http2): uploads from four callers at once, echoed from the pool, come back whole, the transport used on the reactor", () =>
+            AssertConcurrentEchoes((pipe, calls) => new Http2Connection(pipe, RfcWindow).RunAsync((_, body, writer) =>
+                Echo(calls, body.ReadAsync, () => writer.WriteHeaders(new Http2Response { Status = 200 }), writer, writer.FlushAsync))));
     }
 
     // Headers from the pool, their memory overwritten the moment WriteHeaders returns, then a body.
@@ -135,6 +140,27 @@ internal static class OffReactorH2FixTests
         calls.AssertAllOff();
         transport.AssertOnReactor();
         transport.AssertPrefaceFirst();
+    }
+
+    // Four callers, six uploads each, on one connection's streams.
+    private static void AssertConcurrentEchoes(Func<IDuplexPipe, Calls, Task> serve)
+    {
+        (int port, Calls calls, Transport transport) = StartH2(serve);
+
+        using HttpClient client = H2Client();
+        Task[] callers = Enumerable.Range(0, 4).Select(caller => Task.Run(async () =>
+        {
+            for (int n = 0; n < 6; n++)
+            {
+                byte[] upload = Pattern(200_000 + (n * 50_000) + caller);
+                byte[] back = await PostAsync(client, port, upload);
+                Assert.True(back.AsSpan().SequenceEqual(upload),
+                    $"caller {caller}, upload {n}: {back.Length} of {upload.Length} bytes came back, first difference at {FirstDifference(upload, back)}");
+            }
+        })).ToArray();
+        Assert.True(Task.WaitAll(callers, 90_000), "a caller never finished");
+        calls.AssertAllOff();
+        transport.AssertOnReactor();
     }
 
     // Reads the first chunk, then parks for the next until the teardown wakes it: where that ran is the verdict.

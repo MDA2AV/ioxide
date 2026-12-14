@@ -14,7 +14,7 @@ internal static class RingPoolTests
 {
     public static void Register(Runner runner)
     {
-        runner.Test("ring pool: a rent takes the pool of the reactor the calling thread runs, and throws on a thread that runs none", () =>
+        runner.Test("ring pool: a rent takes the pool of the reactor the calling thread runs, and throws on a thread that runs none; a return on another reactor's goes back to its pool", () =>
         {
             var pools = new RingPool<Tag>[2];
             using var fleet = new MoveFleet(2, static conn => Task.CompletedTask, onStart: (i, r) =>
@@ -27,6 +27,29 @@ internal static class RingPoolTests
             Assert.Equal("b", RentOn(fleet.B));
             Assert.Throws<InvalidOperationException>(() => RingPool<Tag>.RentAsync(), "on a thread that runs no reactor");
             AssertOwnItems(fleet, pools, "the rents on each reactor and their returns");
+
+            Tag held = HoldOn(fleet.B);
+            Moves.On(fleet.A, () => RingPool<Tag>.Return(held));
+            AssertOwnItems(fleet, pools, "B's item was returned on A's thread");
+        });
+
+        runner.Test("ring pool: a rent on a reactor with no pool of the type throws, as it never takes another reactor's", () =>
+        {
+            RingPool<Tag> pool = null!;
+            using var fleet = new MoveFleet(2, static conn => Task.CompletedTask, onStart: (i, r) =>
+            {
+                if (i == 0)
+                {
+                    pool = new RingPool<Tag>(r);
+                    pool.Add(new Tag("a"));
+                }
+            });
+
+            Moves.On(fleet.B, () =>
+                Assert.Throws<InvalidOperationException>(() => RingPool<Tag>.RentAsync(), "No RingPool<Tag> on reactor"));
+            string idle = "";
+            Moves.On(fleet.A, () => idle = string.Join(",", IdleOf(pool)));
+            Assert.Equal("a", idle);
         });
 
         runner.Test("ring pool: a reactor has one pool of a type - a second one throws while the first is not disposed, and once it is, the new one is the reactor's", () =>

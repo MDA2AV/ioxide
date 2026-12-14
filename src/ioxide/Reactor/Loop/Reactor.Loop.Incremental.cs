@@ -29,32 +29,24 @@ public sealed unsafe partial class Reactor
         _freeGidCount = _maxConnections;
     }
 
-    // Gids not taken, readable from any thread, which the stack isn't: never more than are in the stack.
+    // Gids not taken, readable from any thread, which the stack isn't. Only the reactor's thread writes it.
     private int _freeGidCount;
 
-    private bool TryReserveGid()
+    private ushort AllocGid()
     {
-        if (Interlocked.Decrement(ref _freeGidCount) >= 0)
-        {
-            return true;
-        }
-        Interlocked.Increment(ref _freeGidCount);
-        return false;
+        Volatile.Write(ref _freeGidCount, _freeGidCount - 1);
+        return _freeGids!.Pop();
     }
-
-    private void UnreserveGid() => Interlocked.Increment(ref _freeGidCount);
-
-    private ushort AllocGid() => _freeGids!.Pop();
 
     private void FreeGid(ushort gid)
     {
         _freeGids!.Push(gid);
-        UnreserveGid();   // past the push: whoever reserves it next finds it there
+        Volatile.Write(ref _freeGidCount, _freeGidCount + 1);
     }
 
     private bool SetupConnectionBufRing(TcpConnection conn)
     {
-        if (!TryReserveGid())
+        if (_freeGidCount == 0)
         {
             return false;   // at the gid cap (MaxConnections concurrent), where AllocGid would throw (#92)
         }
