@@ -1,15 +1,17 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using ioxide;
 using ioxide.utils;
 
 namespace Ioxide.Tests;
 
 /// <summary>
-/// Clients that do whatever a client can, to handlers that do whatever a handler can, over connections moved from reactor
-/// to reactor all the time. Afterwards every reactor serves, holds no connection, and has every buffer it began with.
+/// Clients that do whatever a client can, to handlers that do whatever a handler can, on three reactors. Afterwards every
+/// reactor serves, holds no connection, has every buffer it began with and, with a ring per connection, every group id,
+/// and stops.
 /// </summary>
-internal static class MoveChaosTests
+internal static class CoreChaosTests
 {
     private const int RunMs = 4_000;
     private const int Clients = 16;
@@ -18,31 +20,27 @@ internal static class MoveChaosTests
     {
         foreach ((string mode, Func<ServerConfig> config, bool skip) in MoveFleet.Modes())
         {
-            runner.Test($"move chaos: clients and handlers that end in every way, while moved all the time, leave the reactors whole ({mode})", () =>
+            runner.Test($"tcp: clients and handlers that end in every way leave the reactors whole ({mode})", () =>
             {
                 int seed = Environment.TickCount;
                 ServerConfig tight = Tight(config());
                 (int port, Reactor[] reactors, Thread[] threads) = TestServer.StartFleet(3, conn => Handle(conn), tight);
                 long deadline = Environment.TickCount64 + RunMs;
-                using (var shuffle = new Moves.Shuffle(reactors))
+                Thread[] clients = Enumerable.Range(0, Clients).Select(i => new Thread(() =>
                 {
-                    Thread[] clients = Enumerable.Range(0, Clients).Select(i => new Thread(() =>
+                    var random = new Random(seed + i);
+                    while (Environment.TickCount64 < deadline)
                     {
-                        var random = new Random(seed + i);
-                        while (Environment.TickCount64 < deadline)
-                        {
-                            Misbehave(port, random);
-                        }
-                    }) { IsBackground = true }).ToArray();
-                    foreach (Thread client in clients)
-                    {
-                        client.Start();
+                        Misbehave(port, random);
                     }
-                    foreach (Thread client in clients)
-                    {
-                        Assert.True(client.Join(RunMs + 30_000), $"a client hung (seed {seed})");
-                    }
-                    Assert.True(shuffle.Made > 10, $"only {shuffle.Made} moves were made (seed {seed})");
+                }) { IsBackground = true }).ToArray();
+                foreach (Thread client in clients)
+                {
+                    client.Start();
+                }
+                foreach (Thread client in clients)
+                {
+                    Assert.True(client.Join(RunMs + 30_000), $"a client hung (seed {seed})");
                 }
 
                 foreach (Reactor reactor in reactors)
@@ -54,8 +52,10 @@ internal static class MoveChaosTests
                 {
                     foreach (Reactor reactor in reactors)
                     {
-                        Assert.True(Moves.RoomOn(reactor) == incremental.MaxConnections,
-                            $"reactor {reactor.ShardIndex} has room for {Moves.RoomOn(reactor)} connections, of {incremental.MaxConnections} (seed {seed})");
+                        int room = 0;
+                        Moves.On(reactor, () => room = FreeGidsOf(reactor)!.Count);
+                        Assert.True(room == incremental.MaxConnections,
+                            $"reactor {reactor.ShardIndex} has room for {room} connections, of {incremental.MaxConnections} (seed {seed})");
                     }
                 }
                 for (int i = 0; i < 6 * tight.RecvSlots; i++)
@@ -188,7 +188,7 @@ internal static class MoveChaosTests
         return client.Receive(new byte[16]) == 1;
     }
 
-    // Few buffers, so that one lost is missed. A reset that is never noticed is the read timeout's to end, moves or not (#403).
+    // Few buffers, so that losing them shows. A reset that is never noticed is the read timeout's to end (#403).
     private static ServerConfig Tight(ServerConfig config) => config with
     {
         RecvSlots = 16,
@@ -196,4 +196,8 @@ internal static class MoveChaosTests
         Tcp = config.Tcp! with { ReadTimeoutMs = 2_000, SendTimeoutMs = 2_000 },
         Incremental = config.Incremental is { } incremental ? incremental with { MaxConnections = 32, RecvSlots = 4, RecvBufferSize = 256 } : null,
     };
+
+    // The group ids a reactor has left to give connections a ring of their own. On its thread.
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_freeGids")]
+    private static extern ref Stack<ushort>? FreeGidsOf(Reactor reactor);
 }

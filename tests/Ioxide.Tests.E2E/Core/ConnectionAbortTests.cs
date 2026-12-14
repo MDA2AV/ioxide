@@ -13,8 +13,8 @@ namespace Ioxide.Tests;
 /// Ending a connection from another thread (#673): <see cref="TcpConnection.Abort()"/>, which the pipe adapters'
 /// <see cref="PipeReader.CancelPendingRead"/> and <see cref="PipeWriter.CancelPendingFlush"/> call. A read waiting on a
 /// quiet client, and a flush waiting on a client that stopped reading, end at once, where they waited for the client or
-/// for <see cref="TcpOptions.ReadTimeoutMs"/> and <see cref="TcpOptions.SendTimeoutMs"/>. The abort follows a connection
-/// that moved, and a reader or writer kept past its connection's life aborts or ends nothing.
+/// for <see cref="TcpOptions.ReadTimeoutMs"/> and <see cref="TcpOptions.SendTimeoutMs"/>. A reader or writer kept past
+/// its connection's life aborts or ends nothing.
 /// </summary>
 internal static class ConnectionAbortTests
 {
@@ -26,41 +26,30 @@ internal static class ConnectionAbortTests
 
     public static void Register(Runner runner)
     {
-        foreach (bool moves in new[] { false, true })
-        {
-            string server = moves ? "a connection that can move" : "a connection that can't move";
-            runner.Test($"abort: Abort from another thread ends a read waiting on a quiet client, and the client sees the connection end ({server})", () =>
-                Assert.Equal("read ended: canceled False, completed True, 0 bytes | client: connection ended",
-                    ReadEndedBy(moves, static (conn, _) => conn.Abort())));
+        runner.Test("abort: Abort from another thread ends a read waiting on a quiet client, and the client sees the connection end", () =>
+            Assert.Equal("read ended: canceled False, completed True, 0 bytes | client: connection ended",
+                ReadEndedBy(static (conn, _) => conn.Abort())));
 
-            runner.Test($"abort: CancelPendingRead from another thread aborts the connection, which ends a read waiting on a quiet client ({server})", () =>
-                Assert.Equal("read ended: canceled False, completed True, 0 bytes | client: connection ended",
-                    ReadEndedBy(moves, static (_, reader) => reader.CancelPendingRead())));
+        runner.Test("abort: CancelPendingRead from another thread aborts the connection, which ends a read waiting on a quiet client", () =>
+            Assert.Equal("read ended: canceled False, completed True, 0 bytes | client: connection ended",
+                ReadEndedBy(static (_, reader) => reader.CancelPendingRead())));
 
-            runner.Test($"abort: Abort from another thread ends a flush waiting on a client that stopped reading ({server})", () =>
-                Assert.Equal("flush ended: canceled False, completed True",
-                    FlushEndedBy(moves, static (conn, _) => conn.Abort())));
+        runner.Test("abort: Abort from another thread ends a flush waiting on a client that stopped reading", () =>
+            Assert.Equal("flush ended: canceled False, completed True",
+                FlushEndedBy(static (conn, _) => conn.Abort())));
 
-            runner.Test($"abort: CancelPendingFlush from another thread aborts the connection, which ends a flush waiting on a client that stopped reading ({server})", () =>
-                Assert.Equal("flush ended: canceled False, completed True",
-                    FlushEndedBy(moves, static (_, writer) => writer.CancelPendingFlush())));
-        }
+        runner.Test("abort: CancelPendingFlush from another thread aborts the connection, which ends a flush waiting on a client that stopped reading", () =>
+            Assert.Equal("flush ended: canceled False, completed True",
+                FlushEndedBy(static (_, writer) => writer.CancelPendingFlush())));
 
         // Under ZeroCopySend too: the kernel keeps the send's buffer until the peer takes it, and the flush ends all the same.
         runner.Test("abort: Abort from another thread ends a zero-copy flush waiting on a client that stopped reading", () =>
             Assert.Equal("flush ended: canceled False, completed True",
-                FlushEndedBy(moves: false, static (conn, _) => conn.Abort(), zeroCopy: true)));
+                FlushEndedBy(static (conn, _) => conn.Abort(), zeroCopy: true)));
 
         runner.Test("abort: CancelPendingFlush from another thread ends a zero-copy flush waiting on a client that stopped reading", () =>
             Assert.Equal("flush ended: canceled False, completed True",
-                FlushEndedBy(moves: false, static (_, writer) => writer.CancelPendingFlush(), zeroCopy: true)));
-
-        foreach (bool byCancel in new[] { false, true })
-        {
-            string how = byCancel ? "CancelPendingRead" : "Abort";
-            runner.Test($"abort: {how} from another thread follows a connection moved to another reactor, and ends its read there", () =>
-                ReadOfAMovedConnection(byCancel));
-        }
+                FlushEndedBy(static (_, writer) => writer.CancelPendingFlush(), zeroCopy: true)));
 
         // A flush asked for just before the abort goes out ahead of its end. On the reactor its send is still in the ring when
         // the abort runs; from another thread, to a reactor busy until both are queued, it is still in the flush queue.
@@ -84,7 +73,7 @@ internal static class ConnectionAbortTests
                 {
                     pipe.Input.Complete();
                 }
-            }, moves: false);
+            });
 
             (Socket client, _) = fleet.Connect();
             client.Send("go"u8);
@@ -109,7 +98,7 @@ internal static class ConnectionAbortTests
                 {
                     pipe.Input.Complete();
                 }
-            }, moves: false);
+            });
 
             (Socket client, TcpConnection conn) = fleet.Connect();
             client.Send("go"u8);
@@ -198,12 +187,12 @@ internal static class ConnectionAbortTests
     /// A handler whose pipe read waits on a client that sends nothing, ended from the test's thread by
     /// <paramref name="end"/>: how the read ended, and what the client then sees of the connection.
     /// </summary>
-    private static string ReadEndedBy(bool moves, Action<TcpConnection, TcpConnectionPipeReader> end)
+    private static string ReadEndedBy(Action<TcpConnection, TcpConnectionPipeReader> end)
     {
         var readers = new ConcurrentDictionary<TcpConnection, TcpConnectionPipeReader>();
         var outcomes = new ConcurrentDictionary<TcpConnection, TaskCompletionSource<string>>();
 
-        using var fleet = new MoveFleet(moves ? 2 : 1, async conn =>   // one reactor alone joins no fleet, so nothing can move
+        using var fleet = new MoveFleet(1, async conn =>
         {
             var reader = readers[conn] = new TcpConnectionPipeReader(conn);
             try
@@ -220,15 +209,15 @@ internal static class ConnectionAbortTests
             {
                 reader.Complete();
             }
-        }, moves: moves);
+        });
 
         (Socket client, TcpConnection conn) = fleet.Connect();
-        Assert.True(moves == (conn.RingHost is not Reactor), $"the connection {(moves ? "can't" : "can")} move");
         Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn), 5_000), "the handler never got to wait");
         end(conn, readers[conn]);
 
         Task<string> outcome = OutcomeOf(outcomes, conn).Task;
-        Assert.True(outcome.Wait(EndedWithinMs), $"the read was still waiting {EndedWithinMs} ms after it was asked to end: {Moves.Describe(conn)}");
+        Assert.True(outcome.Wait(EndedWithinMs),
+            $"the read was still waiting {EndedWithinMs} ms after it was asked to end: read parked {Moves.ReadParkedOf(conn)}, closed {conn.IsClosed}");
         return $"{outcome.Result} | client: {Ending(client)}";
     }
 
@@ -236,13 +225,13 @@ internal static class ConnectionAbortTests
     /// A handler that sends <see cref="UnreadBytes"/> through a pipe writer to a client that reads none of it, so that its
     /// flush waits on the kernel's send, ended from the test's thread by <paramref name="end"/>: how the flush ended.
     /// </summary>
-    private static string FlushEndedBy(bool moves, Action<TcpConnection, TcpConnectionPipeWriter> end, bool zeroCopy = false)
+    private static string FlushEndedBy(Action<TcpConnection, TcpConnectionPipeWriter> end, bool zeroCopy = false)
     {
         var writers = new ConcurrentDictionary<TcpConnection, TcpConnectionPipeWriter>();
         var waiting = new ConcurrentDictionary<TcpConnection, TaskCompletionSource<string>>();
         var outcomes = new ConcurrentDictionary<TcpConnection, TaskCompletionSource<string>>();
 
-        using var fleet = new MoveFleet(moves ? 2 : 1, async conn =>
+        using var fleet = new MoveFleet(1, async conn =>
         {
             var writer = writers[conn] = new TcpConnectionPipeWriter(conn);
             try
@@ -263,10 +252,9 @@ internal static class ConnectionAbortTests
             {
                 writer.Complete();
             }
-        }, MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, ZeroCopySend = zeroCopy }), moves: moves);
+        }, MoveFleet.Shared(new TcpOptions { WriteSlabSize = 4096, PoolMax = 8, ZeroCopySend = zeroCopy }));
 
         (Socket _, TcpConnection conn) = fleet.Connect();
-        Assert.True(moves == (conn.RingHost is not Reactor), $"the connection {(moves ? "can't" : "can")} move");
         Task<string> flushing = OutcomeOf(waiting, conn).Task;
         Assert.True(flushing.Wait(10_000), "the handler never got to flush");
         if (flushing.Result.Length > 0)
@@ -277,55 +265,9 @@ internal static class ConnectionAbortTests
         end(conn, writers[conn]);
 
         Task<string> outcome = OutcomeOf(outcomes, conn).Task;
-        Assert.True(outcome.Wait(EndedWithinMs), $"the flush was still waiting {EndedWithinMs} ms after it was asked to end: {Moves.Describe(conn)}");
+        Assert.True(outcome.Wait(EndedWithinMs),
+            $"the flush was still waiting {EndedWithinMs} ms after it was asked to end: flush outstanding {Moves.FlushOutstandingOf(conn)}, closed {conn.IsClosed}");
         return outcome.Result;
-    }
-
-    /// <summary>
-    /// A read waiting on a quiet client, its connection moved to the fleet's second reactor meanwhile, ended from the
-    /// test's thread: the abort goes where the connection is now, and the handler goes on there.
-    /// </summary>
-    private static void ReadOfAMovedConnection(bool byCancel)
-    {
-        var readers = new ConcurrentDictionary<TcpConnection, TcpConnectionPipeReader>();
-        var outcomes = new ConcurrentDictionary<TcpConnection, TaskCompletionSource<string>>();
-
-        using var fleet = new MoveFleet(2, async conn =>
-        {
-            var reader = readers[conn] = new TcpConnectionPipeReader(conn);
-            try
-            {
-                ReadResult read = await reader.ReadAsync();
-                OutcomeOf(outcomes, conn).TrySetResult($"canceled {read.IsCanceled}, completed {read.IsCompleted}, on reactor {Reactor.Current?.ShardIndex}");
-                reader.AdvanceTo(read.Buffer.End);
-            }
-            catch (Exception e)
-            {
-                OutcomeOf(outcomes, conn).TrySetResult($"threw {e.GetType().Name}: {e.Message}");
-            }
-            finally
-            {
-                reader.Complete();
-            }
-        });
-
-        (Socket client, TcpConnection conn) = fleet.Connect();
-        Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn), 5_000), "the handler never got to wait");
-        Moves.To(conn, fleet.B);
-
-        if (byCancel)
-        {
-            readers[conn].CancelPendingRead();
-        }
-        else
-        {
-            conn.Abort();
-        }
-
-        Task<string> outcome = OutcomeOf(outcomes, conn).Task;
-        Assert.True(outcome.Wait(EndedWithinMs), $"the read was still waiting {EndedWithinMs} ms after it was asked to end: {Moves.Describe(conn)}");
-        Assert.Equal($"canceled False, completed True, on reactor {fleet.B.ShardIndex}", outcome.Result);
-        Assert.Equal("connection ended", Ending(client));
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_recvStarved")]
@@ -386,7 +328,7 @@ internal static class ConnectionAbortTests
                     conn.ReturnBuffer(in item);   // on its reactor, in its life
                 }
             }
-        }, config, moves: false);
+        }, config);
         Reactor reactor = fleet.A;
 
         TcpConnection starved;
@@ -414,12 +356,13 @@ internal static class ConnectionAbortTests
             return parked;
         }
         Assert.True(SpinWait.SpinUntil(Parked, 5_000), "its recv never parked on -ENOBUFS");
-        Assert.True(Moves.ReadParkedOf(starved), $"its handler isn't waiting in a read: {Moves.Describe(starved)}");
+        Assert.True(Moves.ReadParkedOf(starved), $"its handler isn't waiting in a read: closed {starved.IsClosed}");
 
         starved.Abort();
 
         Task<string> outcome = OutcomeOf(outcomes, starved).Task;
-        Assert.True(outcome.Wait(EndedWithinMs), $"the read was still waiting {EndedWithinMs} ms after the abort: {Moves.Describe(starved)}");
+        Assert.True(outcome.Wait(EndedWithinMs),
+            $"the read was still waiting {EndedWithinMs} ms after the abort: read parked {Moves.ReadParkedOf(starved)}, closed {starved.IsClosed}");
         Assert.Equal("read ended: closed", outcome.Result);
         starvedClient.ReceiveTimeout = EndedWithinMs;
         Assert.Equal(0, starvedClient.Receive(new byte[64]));   // the FIN, not a reset, the client still connected
@@ -431,7 +374,8 @@ internal static class ConnectionAbortTests
             Moves.On(reactor, () => gone = !Moves.ConnectionsOf(reactor).Contains(starved));
             return gone;
         }
-        Assert.True(SpinWait.SpinUntil(Gone, 5_000), $"still in the table 5 s after the abort: {Moves.Describe(starved)}");
+        Assert.True(SpinWait.SpinUntil(Gone, 5_000),
+            $"still in the table 5 s after the abort: read parked {Moves.ReadParkedOf(starved)}, closed {starved.IsClosed}");
     }
 
     private static TaskCompletionSource<T> OutcomeOf<T>(ConcurrentDictionary<TcpConnection, TaskCompletionSource<T>> outcomes, TcpConnection conn)

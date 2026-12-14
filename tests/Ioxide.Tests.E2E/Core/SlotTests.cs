@@ -188,7 +188,7 @@ internal static class SlotTests
             bool closed = false;
             Moves.On(reactor, () =>
             {
-                (fd, int slot, ushort gen) = (conn.ClientFd, SlotOf(conn), (ushort)TagGenOf(conn));
+                (fd, int slot, ushort gen) = (conn.ClientFd, SlotOf(conn), (ushort)GenerationOf(conn));
                 RecvEnded(reactor, conn, gen);                // the recv's last completion, without F_MORE
                 SendCompleted(reactor, slot, gen, -104, 0);   // and, later in the batch, a send failing with ECONNRESET
                 closed = fcntl(fd, F_GETFD, 0) == -1;
@@ -402,9 +402,9 @@ internal static class SlotTests
         long newest = long.MinValue;
         for (int i = 0; i < UsedOf(reactor); i++)
         {
-            if (slots[i] is { } conn && TagGenOf(conn) > newest)
+            if (slots[i] is { } conn && GenerationOf(conn) > newest)
             {
-                newest = TagGenOf(conn);
+                newest = GenerationOf(conn);
                 last = (conn.ClientFd, i);
             }
         }
@@ -512,6 +512,6 @@ internal static class SlotTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Slot")]
     private static extern ref int SlotOf(TcpConnection connection);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "TagGen")]
-    private static extern ref int TagGenOf(TcpConnection connection);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_generation")]
+    private static extern ref int GenerationOf(TcpConnection connection);
 }
