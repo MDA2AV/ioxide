@@ -41,9 +41,8 @@
     <h1>Architecture</h1>
     <p class="lead">One reactor per thread, typically one per core. Each owns an io_uring, a
     SO_REUSEPORT listener, a connection table, buffer rings, and a connection pool - and is the
-    sole writer of all of them. Nothing is shared between reactors, and a connection stays on its reactor for its
-    life. This page is the system view; the <a href="dev-core.html">core internals</a> page goes inside the classes,
-    type by type.</p>
+    sole writer of all of them. Nothing is shared between reactors. This page is the system view;
+    the <a href="dev-core.html">core internals</a> page goes inside the classes, type by type.</p>
 
     <h2>The loop</h2>
     <p>A reactor's life is a single loop: drain the cross-thread queues, enter the kernel once

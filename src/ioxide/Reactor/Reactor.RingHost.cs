@@ -116,8 +116,8 @@ public sealed unsafe partial class Reactor : IRingHost
     /// <summary>
     /// The per-connection QUIC handler, invoked once per adopted connection (CID demux path).
     /// Null: no handler is launched (raw engine mode, e.g. a custom <see cref="QuicConnection"/>
-    /// subclass consuming its own events). It is given the connection alone, which stays on its reactor for its
-    /// life (<see cref="QuicConnection.Reactor"/>).
+    /// subclass consuming its own events). It is given the connection alone; its reactor is
+    /// <see cref="QuicConnection.Reactor"/>.
     /// </summary>
     /// <remarks>
     /// The returned task is the handler's hold on the connection: when it ends, returned or thrown, the reactor lets go

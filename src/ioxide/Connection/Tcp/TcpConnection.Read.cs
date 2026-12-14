@@ -92,9 +92,6 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     // before this.
     internal void PauseDownNow() => Interlocked.Exchange(ref _recvPause, PauseDown);
 
-    // The resume of a recv the pause left down, armed on the spot: false when a reader or the reactor took it first.
-    internal bool TakeResume() => Interlocked.CompareExchange(ref _recvPause, PauseNone, PauseDown) == PauseDown;
-
     // The resume of a recv the pause left down, posted to the reactor, whose next pass arms it (Reactor.ResumeRecv), past
     // the batch whatever thread this is: false when another took it first.
     internal bool PostResume()

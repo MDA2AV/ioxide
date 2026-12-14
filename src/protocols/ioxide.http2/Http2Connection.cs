@@ -180,9 +180,9 @@ public sealed partial class Http2Connection : IDisposable
     /// pool, as after an await another thread completed, it takes the first reactor a read of it completes on, and what it
     /// read and dispatched before then ran off that reactor, unmarshalled: when the request is already in, the first read
     /// is often made and completed on the pool. It says so on stderr, once a process. An application whose pipe runs over
-    /// a <see cref="TcpConnection"/> gives the connection's host here, or calls <c>RunAsync</c> on its reactor, or passes
-    /// <see cref="IRingHostedPipe"/> through from ioxide's pipe. Given a pipe that says its host, as ioxide's own pipes do,
-    /// the stack is served there whatever host it is given.
+    /// a <see cref="TcpConnection"/> gives the connection's reactor here (<c>conn.Reactor</c>), or calls <c>RunAsync</c> on
+    /// its reactor, or passes <see cref="IRingHostedPipe"/> through from ioxide's pipe. Given a pipe that says its host, as
+    /// ioxide's own pipes do, the stack is served there whatever host it is given.
     ///
     /// After a client's GOAWAY the stack ends its writing by completing the pipe's output once its own GOAWAY is out,
     /// unless the client has gone first. Over ioxide's own pipes that is a FIN after what was sent, over TLS behind a
