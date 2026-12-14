@@ -120,17 +120,76 @@ internal static class AcceptBalanceTests
             }
         });
 
-        runner.Test("accept balance: a reactor whose connections live shorter than MinLifetimeMs keeps what it accepts", () =>
+        runner.Test("accept balance: while the server's connections live shorter than MinLifetimeMs every reactor keeps what it accepts", () =>
         {
-            // 40 connections, 3 ending a tick: they live 40 / 3 ticks, 3.3 s. With 2 a tick, 5 s.
-            foreach ((int minLifetime, int endedPerTick, bool gives) in new[] { (4_000, 3, false), (4_000, 2, true), (0, 40, true) })
+            // 80 connections between them. The busy one's own last long (it hands the short ones on, and they end on the
+            // other): 6 ending a tick there make them live 80 / 6 ticks, 3.3 s; 4 a tick, 5 s.
+            foreach ((int minLifetime, int endedPerTick, bool gives) in new[] { (4_000, 6, false), (4_000, 4, true), (0, 80, true) })
             {
                 Reactor[] fleet = Fleet(Open with { MinLifetimeMs = minLifetime }, [100, 0], live: [40, 40]);
-                EndedPerTickOf(fleet[0]) = endedPerTick * 256;
+                EndedPerTickOf(fleet[1]) = endedPerTick * 256;
                 PlanForwards(fleet[0], fleet[0].NowMs);
                 Assert.True(GivingOf(fleet[0]) == gives,
-                    $"with {endedPerTick} of 40 connections ending a tick and MinLifetimeMs {minLifetime} it {(gives ? "kept" : "handed on")} what it accepts");
+                    $"with {endedPerTick} of 80 connections ending a tick and MinLifetimeMs {minLifetime} it {(gives ? "kept" : "handed on")} what it accepts");
             }
+        });
+
+        runner.Test("accept balance: a reactor that is stopping, stuck, or out of group ids is neither drawn nor in the mean", () =>
+        {
+            // At 0%, and in the mean, it would make it 46 and the one at 50 no taker; drawn, it would take every draw.
+            Reactor[] fleet = Fleet(Open, [90, 0, 50]);
+            CpuReadAtOf(fleet[1]) = fleet[0].NowMs - (2 * Reactor.TickMs) - 1;
+            PlanForwards(fleet[0], fleet[0].NowMs);
+            for (int i = 0; i < 20; i++)
+            {
+                Assert.True(ReferenceEquals(DrawTaker(fleet[0]), fleet[2]), "the one at 50 was not drawn beside a stuck one");
+            }
+
+            fleet = Fleet(Open, [90, 0, 50]);
+            StopRequestedOf(fleet[1]) = true;
+            PlanForwards(fleet[0], fleet[0].NowMs);
+            Assert.True(ReferenceEquals(DrawTaker(fleet[0]), fleet[2]), "the one at 50 was not drawn beside a stopping one");
+
+            var config = new ServerConfig
+            {
+                ReactorCount = 3, Udp = null, Incremental = new IncrementalOptions(), Tcp = new TcpOptions { AcceptBalance = Open },
+            };
+            fleet = Fleet(config, [90, 0, 50]);
+            GidsLeftOf(fleet[1]) = 0;
+            PlanForwards(fleet[0], fleet[0].NowMs);
+            for (int i = 0; i < 20; i++)
+            {
+                Assert.True(ReferenceEquals(DrawTaker(fleet[0]), fleet[2]), "the one at 50 was not drawn beside a full one");
+            }
+        });
+
+        runner.Test("accept balance: in incremental mode a reactor takes no more sockets than it had group ids left at its reading", () =>
+        {
+            var config = new ServerConfig
+            {
+                ReactorCount = 2, Udp = null, Incremental = new IncrementalOptions(), Tcp = new TcpOptions { AcceptBalance = Open },
+            };
+            Reactor[] fleet = Fleet(config, [100, 0], live: [0, 0]);   // no cost known: only the group ids limit it
+            GidsLeftOf(fleet[1]) = 2;
+            for (int took = 0; took <= 2; took++)
+            {
+                SlotsUsedOf(fleet[1]) = took;
+                Reactor? picked = DrawTaker(fleet[0]);
+                Assert.True(took < 2 ? ReferenceEquals(picked, fleet[1]) : picked is null,
+                    $"with 2 group ids left at its reading and {took} taken since, it was {(picked is null ? "passed over" : "drawn")}");
+            }
+        });
+
+        runner.Test("accept balance: sockets on their way to a reactor count as taken", () =>
+        {
+            // As in the FillPercent test: room for 5 at 5 points a connection. None started there yet.
+            Reactor[] fleet = Fleet(Open, [100, 0], live: [10, 10]);
+            for (int i = 0; i < 5; i++)
+            {
+                Assert.True(ForwardAccept(fleet[0], -1, 8080), $"the socket {i + 1} was kept");
+            }
+            Assert.True(!ForwardAccept(fleet[0], -1, 8080), "a sixth went to a reactor with five on their way and room for five");
+            Assert.Equal(5, InboundOf(fleet[1]));
         });
 
         runner.Test("accept balance: a reactor counts the connections that end between its readings", () =>
@@ -190,7 +249,7 @@ internal static class AcceptBalanceTests
             ReadLoad(reactor);
             int slept = CpuPercentOf(reactor);
             Assert.True(spun > 30 && slept < 10, $"{spun}% for a tick spent spinning, and {slept}% for one spent asleep");
-            Assert.True(CpuReadAtOf(reactor) >= spunAt + 200, "the reading's time stood still");
+            Assert.True(CpuReadAtOf(reactor) >= spunAt + 150, "the reading's time stood still");   // a coarse clock: 200 ms can read as 190
         });
 
         runner.Test("accept balance: a fleet is the reactors of one config; one that leaves it leaves the one restarted in its place", () =>
@@ -336,4 +395,7 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_gidsLeftAtRead")]
     private static extern ref int GidsLeftOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_inbound")]
+    private static extern ref int InboundOf(Reactor reactor);
 }

@@ -90,6 +90,7 @@ public sealed unsafe partial class Reactor
             else if (item.Callback == StartAccepted)
             {
                 Native.close(((Accepted)item.State!).Fd);
+                Interlocked.Decrement(ref _inbound);
             }
         }
     }
@@ -98,12 +99,13 @@ public sealed unsafe partial class Reactor
     {
         while (_postQ.TryDequeue(out PostItem item))
         {
-            // A callback that throws must not unwind the loop and kill the reactor.
+            // A callback that throws must not unwind the loop and kill the reactor; a socket handed here that fails to start
+            // does, as one it accepted itself does (StartForwarded).
             try
             {
                 item.Callback(item.State);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (item.Callback != StartAccepted)
             {
                 Console.Error.WriteLine($"[r{_id}] IOX-CORE-001 posted continuation threw: {ex}");
             }

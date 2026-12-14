@@ -21,18 +21,21 @@ public sealed unsafe partial class Reactor
     private Reactor?[] _acceptFleet = [];
 
     // What the others read of it, written at each tick: the share of the tick its thread was on a CPU, when, the
-    // connections it had then, and in incremental mode the group ids it had left.
+    // connections it had then, those that ended per tick (smoothed over about a second, x256), and in incremental mode
+    // the group ids it had left.
     private int _cpuPercent;
     private long _cpuReadAtMs;
     private int _liveAtRead;
+    private int _endedPerTick256;
     private int _gidsLeftAtRead;
 
-    // Its own: the thread's CPU time at the last tick, the connections it ever started, and those that ended per tick,
-    // smoothed over about a second (x256).
+    // Sockets handed to it that it has not started yet, whoever handed them: what it took that its live count can't show.
+    private int _inbound;
+
+    // Its own: the thread's CPU time at the last tick, and the connections it ever started.
     private long _cpuNsAtRead;
     private int _started;
     private int _startedAtRead;
-    private int _endedPerTick256;
 
     // Its plan until the next tick: whether it hands sockets on, the mean of the readings, what a connection costs on
     // average (points of a CPU), and the reactors that may take one, with their running weights.
@@ -46,7 +49,10 @@ public sealed unsafe partial class Reactor
 
     private long _acceptsForwarded;
 
-    /// <summary>Connections this reactor accepted and handed to a less busy one (<see cref="TcpOptions.AcceptBalance"/>).</summary>
+    /// <summary>
+    /// Sockets this reactor accepted and handed to a less busy one (<see cref="TcpOptions.AcceptBalance"/>). One that finds the
+    /// other stopping, or in incremental mode out of group ids, is closed there, and counts here all the same.
+    /// </summary>
     public long AcceptsForwarded => Volatile.Read(ref _acceptsForwarded);
 
     // An accepted socket on its way to the reactor that is to serve it, and the port it came in on.
@@ -90,7 +96,7 @@ public sealed unsafe partial class Reactor
         long nowMs = Native.MonotonicMs;
         int live = TcpLive;
         int ended = Math.Max(0, _started - _startedAtRead - (live - _liveAtRead));   // started, less the growth in live ones
-        _endedPerTick256 = (3 * _endedPerTick256 + ended * 256) / 4;
+        Volatile.Write(ref _endedPerTick256, (3 * _endedPerTick256 + ended * 256) / 4);
         _startedAtRead = _started;
         Volatile.Write(ref _cpuPercent, (int)((cpuNs - _cpuNsAtRead) / (10_000 * Math.Max(1, nowMs - _cpuReadAtMs))));
         Volatile.Write(ref _liveAtRead, live);
@@ -103,20 +109,23 @@ public sealed unsafe partial class Reactor
         PlanForwards(nowMs);
     }
 
-    // From the readings of all: their mean, what a connection costs on average, who may take a socket (those far enough
-    // under the mean, weighted by how far), and whether this one hands sockets on at all (AcceptBalanceOptions).
+    // From the readings of all: their mean, what a connection costs on average, how long one lives, who may take a socket
+    // (those far enough under the mean, weighted by how far), and whether this one hands sockets on at all
+    // (AcceptBalanceOptions). A reactor that can't take a socket now (stopping, stuck in something, or in incremental mode
+    // out of group ids) counts for none of it.
     private void PlanForwards(long nowMs)
     {
         AcceptBalanceOptions options = _tcp.AcceptBalance!;
         Reactor?[] fleet = _acceptFleet;
         int sum = 0, members = 0;
-        long live = 0;
+        long live = 0, ended = 0;
         foreach (Reactor? reactor in fleet)
         {
-            if (reactor is not null)
+            if (reactor is not null && (reactor == this || LoadAsTarget(reactor) != int.MaxValue))
             {
                 sum += Volatile.Read(ref reactor._cpuPercent);
                 live += Volatile.Read(ref reactor._liveAtRead);
+                ended += Volatile.Read(ref reactor._endedPerTick256);
                 members++;
             }
         }
@@ -124,7 +133,8 @@ public sealed unsafe partial class Reactor
         int mean = sum / Math.Max(1, members), count = 0, weight = 0;
         for (int i = 0; i < fleet.Length; i++)
         {
-            int under = fleet[i] is { } reactor && reactor != this ? mean - Volatile.Read(ref reactor._cpuPercent) : 0;
+            int load = fleet[i] == this ? int.MaxValue : LoadAsTarget(fleet[i]);
+            int under = load == int.MaxValue ? 0 : mean - load;
             if (under > 0 && under >= options.UnderMeanPercent)
             {
                 weight += under;
@@ -138,8 +148,9 @@ public sealed unsafe partial class Reactor
         _takerCount = count;
         int own = _cpuPercent;
         _giving = count > 0 && nowMs >= _balanceFromMs && own >= options.BusyFromPercent && own >= mean
-            // its connections' average lifetime, live / ended per ms, at least MinLifetimeMs
-            && (long)_endedPerTick256 * options.MinLifetimeMs <= (long)_liveAtRead * 256 * TickMs;
+            // the server's connections' average lifetime, live / ended per ms over all its reactors (a socket handed on ends
+            // on the one it went to), at least MinLifetimeMs
+            && ended * options.MinLifetimeMs <= live * 256 * TickMs;
     }
 
     // False, and the socket stays. A stop there closes it, from the queue if need be (DrainStoppedPosts).
@@ -151,15 +162,22 @@ public sealed unsafe partial class Reactor
         }
 
         Volatile.Write(ref _acceptsForwarded, _acceptsForwarded + 1);
+        Interlocked.Increment(ref target._inbound);
         target.ScheduleOnReactor(StartAccepted, new Accepted(target, fd, port));
         return true;
     }
 
     // A reactor drawn in proportion to how far under the mean it read, if it reads enough less than this one and has room:
-    // what it took since its last reading, at the average cost of a connection, short of FillPercent of its way to the
-    // mean. One that took nothing yet always has room.
+    // what it took since its last reading (started there, or on its way), at the average cost of a connection, short of
+    // FillPercent of its way to the mean, and in incremental mode fewer than the group ids it had left. One that took
+    // nothing yet has room.
     private Reactor? DrawTaker()
     {
+        if (_takerCount == 0)
+        {
+            return null;
+        }
+
         AcceptBalanceOptions options = _tcp.AcceptBalance!;
         int own = _cpuPercent, total = _takerWeights[_takerCount - 1];
         for (int draw = 0; draw < TakerDraws; draw++)
@@ -178,7 +196,11 @@ public sealed unsafe partial class Reactor
             }
 
             double room = (_fleetMean - reading) * options.FillPercent / 100.0;
-            int took = taker!.LiveForPeers - Volatile.Read(ref taker._liveAtRead);
+            int took = taker!.LiveForPeers - Volatile.Read(ref taker._liveAtRead) + Volatile.Read(ref taker._inbound);
+            if (taker._incremental && took >= Volatile.Read(ref taker._gidsLeftAtRead))
+            {
+                continue;
+            }
             if (room > 0 && (took <= 0 || took * _costPerConnection < room))
             {
                 return taker;
@@ -200,14 +222,22 @@ public sealed unsafe partial class Reactor
         accepted.Target.StartForwarded(accepted);
     };
 
-    // One that comes once the stop has begun is closed, as an accept is from the stop on.
+    // One that comes once the stop has begun is closed, as an accept is from the stop on. One that fails to start faults
+    // the reactor, as one it accepted itself does (DrainPostQ lets it through; StartConnection closed it).
     private void StartForwarded(Accepted accepted)
     {
-        if (_stopRequested)
+        try
         {
-            close(accepted.Fd);
-            return;
+            if (_stopRequested)
+            {
+                close(accepted.Fd);
+                return;
+            }
+            StartConnection(accepted.Fd, accepted.Port);
         }
-        StartConnection(accepted.Fd, accepted.Port);
+        finally
+        {
+            Interlocked.Decrement(ref _inbound);
+        }
     }
 }

@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Text;
 using ioxide;
 
 namespace Ioxide.Tests;
@@ -45,22 +47,24 @@ internal static class AcceptBalanceTests
                 using (Moves.Hold(fleet.B))
                 {
                     CpuReadAtOf(fleet.B) = long.MaxValue / 2;   // held, its tick is never overdue
-                    while (fleet.A.AcceptsForwarded < 3)
+                    while (fleet.A.AcceptsForwarded < 1)
                     {
-                        Assert.True(clients.Count < 200, $"{clients.Count} connections, and {fleet.A.AcceptsForwarded} handed on");
+                        Assert.True(clients.Count < 200, $"{clients.Count} connections, and none handed on");
                         clients.Add(Moves.Connect(fleet.Port));
-                        SpinWait.SpinUntil(() => fleet.A.AcceptsForwarded >= 3, 20);
+                        SpinWait.SpinUntil(() => fleet.A.AcceptsForwarded >= 1, 20);
                     }
                     fleet.B.Stop();
                 }
 
                 Assert.True(fleet.Threads[1].Join(5_000), "the stop never ended");
                 Assert.Equal(0, Moves.SlotsOn(fleet.B));   // nothing of them was set up there
+                int closed = 0;
                 foreach (Socket client in clients)
                 {
-                    AssertClosed(client);   // one left open, its descriptor with nobody, would time out
+                    closed += ClosedOrServedByA(client) ? 1 : 0;   // one left open, its descriptor with nobody, would time out
                     client.Dispose();
                 }
+                Assert.True(closed >= 1, "nothing handed on was closed");
                 using Socket next = Moves.Connect(fleet.Port);
                 Assert.Equal("0alive", MoveFleet.Exchange(next, "alive"));   // kept: the other has gone
             }, skip);
@@ -83,6 +87,71 @@ internal static class AcceptBalanceTests
             BusyReactor.SkipUnlessStill(fleet.A);
             Assert.True(servedByA > 0, "the kernel gave the busy reactor none of 40");
             Assert.Equal(0L, fleet.A.AcceptsForwarded);
+        });
+
+        runner.Test("accept balance: in incremental mode a reactor two group ids from its cap is handed two sockets at most", () =>
+        {
+            using var fleet = new MoveFleet(2, MoveFleet.Tell, On(MoveFleet.Incremental(room: 64)));
+            for (int i = 0; i < 62; i++)
+            {
+                fleet.Connect(fleet.B);   // kept open: each holds one of its group ids
+            }
+            using var busy = new BusyReactor(fleet.A);
+            BusyReactor.AwaitReading(fleet.A);
+            AwaitTick(fleet.B);   // its reading counts the two left
+            AwaitTick(fleet.A);   // and the busy one plans from it
+
+            var clients = new List<Socket>();
+            for (int i = 0; i < 20; i++)
+            {
+                Socket client = Moves.Connect(fleet.Port);
+                clients.Add(client);   // kept open: one served keeps its group id
+                try
+                {
+                    MoveFleet.Exchange(client, "hello");
+                }
+                catch (Exception e) when (e is SocketException || e.Message.StartsWith("closed after", StringComparison.Ordinal))
+                {
+                    // the kernel gave it to the full reactor, which shed it
+                }
+            }
+            long forwarded = fleet.A.AcceptsForwarded;
+            foreach (Socket client in clients)
+            {
+                client.Dispose();
+            }
+            BusyReactor.SkipUnlessStill(fleet.A);
+            Assert.True(forwarded <= 2, $"the busy reactor handed {forwarded} sockets to one with two group ids left");
+        }, !TestServer.KernelAtLeast(6, 12));
+
+        runner.Test("accept balance: short-lived connections stay where the kernel put them, beside a busy reactor's long-lived ones", () =>
+        {
+            using var fleet = new MoveFleet(2, MoveFleet.Tell, On(options: new AcceptBalanceOptions { StartAfterMs = 0 }));   // MinLifetimeMs 4 s
+            for (int i = 0; i < 10; i++)
+            {
+                fleet.Connect(fleet.A);   // long-lived and idle: the busy one's own never end
+            }
+            using var busy = new BusyReactor(fleet.A);
+            BusyReactor.AwaitReading(fleet.A);
+
+            // A second for the server to count the short ones ending, wherever they went; then three more.
+            var watch = Stopwatch.StartNew();
+            long forwardedAtOne = -1;
+            int servedByA = 0;
+            while (watch.ElapsedMilliseconds < 4_000)
+            {
+                if (forwardedAtOne < 0 && watch.ElapsedMilliseconds >= 1_000)
+                {
+                    forwardedAtOne = fleet.A.AcceptsForwarded;
+                }
+                using Socket client = Moves.Connect(fleet.Port);
+                string answer = MoveFleet.Exchange(client, "hi");
+                servedByA += forwardedAtOne >= 0 && answer[0] == '0' ? 1 : 0;
+            }
+            long forwarded = fleet.A.AcceptsForwarded - forwardedAtOne;
+            BusyReactor.SkipUnlessStill(fleet.A);
+            Assert.True(servedByA > 0 && forwarded * 20 <= servedByA,
+                $"over the last 3 s the busy reactor handed on {forwarded} short-lived connections and served {servedByA}");
         });
 
         runner.Test("accept balance: a reactor with no group id left is handed nothing, and the busy one serves what it accepts itself", () =>
@@ -123,15 +192,30 @@ internal static class AcceptBalanceTests
         };
     }
 
-    private static void AssertClosed(Socket client)
+    // True when closed: it went to the reactor that stopped, or waited in its listen queue. False when the busy one serves
+    // it: it kept it, the other having no room left. One with nobody times out.
+    private static bool ClosedOrServedByA(Socket client)
     {
         try
         {
-            Assert.Equal(0, client.Receive(new byte[16]));
+            client.Send("hello"u8);
+            var buffer = new byte[6];
+            int got = 0;
+            while (got < buffer.Length)
+            {
+                int n = client.Receive(buffer, got, buffer.Length - got, SocketFlags.None);
+                if (n == 0)
+                {
+                    return true;
+                }
+                got += n;
+            }
+            Assert.Equal("0hello", Encoding.ASCII.GetString(buffer));
+            return false;
         }
-        catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset)
+        catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted or SocketError.Shutdown)
         {
-            // one still in the listener's queue when it closed
+            return true;   // one still in the listener's queue when it closed
         }
     }
 

@@ -430,27 +430,41 @@ public sealed unsafe partial class Reactor
     private void StartConnection(int clientFd, ushort port)
     {
         // A ring per connection holds a delivery per buffer at most in its queue (TryExtendRecv), sized for them.
-        TcpConnection conn = _pool.TryPop(out var pooled)
-            ? pooled.SetFd(clientFd)
-            : new TcpConnection(this, clientFd, _tcp.WriteSlabSize,
-                             _incremental ? _connBufRingEntries : _tcp.RecvQueueEntries,
-                             _incremental ? WriteOverflowStrategy.Grow : _tcp.WriteOverflow);
-
+        TcpConnection? conn = null;
         ushort bgid;
-        if (_incremental)
+        try
         {
-            // No ring at the gid cap or short of locked memory: shed this connection, not the reactor.
-            if (!SetupConnectionBufRing(conn))
+            conn = _pool.TryPop(out var pooled)
+                ? pooled.SetFd(clientFd)
+                : new TcpConnection(this, clientFd, _tcp.WriteSlabSize,
+                                 _incremental ? _connBufRingEntries : _tcp.RecvQueueEntries,
+                                 _incremental ? WriteOverflowStrategy.Grow : _tcp.WriteOverflow);
+
+            if (_incremental)
             {
-                _pool.Push(conn);   // never tracked nor handed out
-                close(clientFd);
-                return;
+                // No ring at the gid cap or short of locked memory: shed this connection, not the reactor.
+                if (!SetupConnectionBufRing(conn))
+                {
+                    _pool.Push(conn);   // never tracked nor handed out
+                    close(clientFd);
+                    return;
+                }
+                bgid = conn.Bgid;
             }
-            bgid = conn.Bgid;
+            else
+            {
+                bgid = BgId;
+            }
         }
-        else
+        catch
         {
-            bgid = BgId;
+            // Nothing holds the descriptor yet; the throw faults the reactor.
+            if (conn is not null)
+            {
+                _pool.Push(conn);
+            }
+            close(clientFd);
+            throw;
         }
 
         conn.UseZc = _zeroCopySend;   // config default; kTLS overrides to plain on handshake

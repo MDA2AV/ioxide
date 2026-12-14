@@ -8,7 +8,7 @@ namespace ioxide;
 /// Once a tick (~250 ms) every reactor reads the share of the tick its thread spent on a CPU, and from the readings of all
 /// of them works out their mean, the reactors that may take a socket from it, and whether it hands sockets on at all until
 /// its next tick. It does when it has run <see cref="StartAfterMs"/>, reads <see cref="BusyFromPercent"/> or more and at
-/// least the mean, its connections live <see cref="MinLifetimeMs"/> or longer, and some reactor reads
+/// least the mean, the server's connections live <see cref="MinLifetimeMs"/> or longer, and some reactor reads
 /// <see cref="UnderMeanPercent"/> or more under the mean. Then, for each socket it accepts, it draws one of those, each in
 /// proportion to how far under the mean it read, and hands the socket over if that one reads
 /// <see cref="LighterByPercent"/> or more less than it and has room left (<see cref="FillPercent"/>). Up to four draws;
@@ -29,10 +29,11 @@ public sealed record AcceptBalanceOptions
     public int BusyFromPercent { get; init; } = 50;
 
     /// <summary>
-    /// The average lifetime under which a reactor's connections are too short to place by load: it keeps every socket it
-    /// accepts. Such connections come and go faster than the readings follow them, so a reactor that read light is
-    /// already busier again by the time the sockets handed to it arrive, and the kernel's hash spreads them better. The
-    /// lifetime is worked out from the connections that ended over the last second or so. 0 turns this test off.
+    /// The average lifetime under which the server's connections are too short to place by load: every reactor keeps every
+    /// socket it accepts. Such connections come and go faster than the readings follow them, so a reactor that read light
+    /// is already busier again by the time the sockets handed to it arrive, and the kernel's hash spreads them better. The
+    /// lifetime is worked out from the connections that ended on all the reactors over the last second or so. 0 turns
+    /// this test off.
     /// </summary>
     public int MinLifetimeMs { get; init; } = 4_000;
 
@@ -44,8 +45,9 @@ public sealed record AcceptBalanceOptions
 
     /// <summary>
     /// How much of its room to the mean a reactor fills before its next reading, in percent. What it took since its last
-    /// reading is counted at the cost the server's connections have on average; past this share it is passed over. Every
-    /// busy reactor reads the same loads, and without it they would all fill the same one until its next reading.
+    /// reading, sockets still on their way to it included, is counted at the cost the server's connections have on
+    /// average; past this share it is passed over. Every busy reactor reads the same loads, and without it they would all
+    /// fill the same one until its next reading.
     /// </summary>
     public int FillPercent { get; init; } = 50;
 }

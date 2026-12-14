@@ -171,12 +171,14 @@
     reactor hands what it accepts to a less busy one. Once a tick each reactor reads the share of the tick its thread
     spent on a CPU and, from all the readings, their mean. It hands sockets on while it reads at least
     <code>BusyFromPercent</code> (50) and the mean, once it has run <code>StartAfterMs</code> (10 s: a load generator's
-    first burst stays where the kernel put it), and while its connections live <code>MinLifetimeMs</code> (4 s) or longer
-    on average: shorter ones come and go faster than the readings follow them, and the hash spreads them better. Each
+    first burst stays where the kernel put it), and while the server's connections live <code>MinLifetimeMs</code> (4 s)
+    or longer on average: shorter ones come and go faster than the readings follow them, and the hash spreads them better. Each
     socket goes to a reactor that read <code>UnderMeanPercent</code> (5) or more under the mean, drawn in proportion to
     how far under, if it reads <code>LighterByPercent</code> (10) less than the giver and has room: what it took since its
-    last reading, at the average cost of a connection, short of <code>FillPercent</code> (50) percent of its way to the
-    mean. Every busy reactor reads the same loads, and that share keeps them from all filling the same one. Only the
+    last reading (sockets on their way to it included), at the average cost of a connection, short of
+    <code>FillPercent</code> (50) percent of its way to the mean; in incremental mode, also fewer than the group ids it had
+    left. A reactor that can't take a socket now (stopping, stuck with its reading overdue, or out of group ids) counts for
+    none of this. Every busy reactor reads the same loads, and that share keeps them from all filling the same one. Only the
     descriptor travels, through the other reactor's post queue, before the connection has a buffer, a recv or a handler,
     so its handler, a TLS handshake included, runs there from the start. A connection that turns busy once placed stays
     where it is.</p>
