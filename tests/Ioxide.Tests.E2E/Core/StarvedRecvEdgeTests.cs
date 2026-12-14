@@ -268,7 +268,10 @@ internal static class StarvedRecvEdgeTests
         runner.Test("starved recv: shared ring: before 6.8 a probe named 0 (slot 0, generation 65536) has the rest of the line restarted once it has found a buffer", () =>
         {
             using var rig = new Rig(SharedRing(slots: 4, poolMax: 0));
-            Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(rig.Reactor) == 0, 5_000), "the start-up probe's connection is still there");
+            // The harness's start-up probe is accepted from the backlog whenever the reactor gets to it, and takes a number
+            // from the count as it comes and as it goes: once it has done both, nothing else does before the connections here.
+            Assert.True(SpinWait.SpinUntil(() => Moves.SlotsOn(rig.Reactor) >= 1 && Moves.LiveOn(rig.Reactor) == 0, 5_000),
+                "the start-up probe's connection never came and went");
             rig.On(() =>
             {
                 RingHeadReadableOf(rig.Reactor) = false;   // as on a kernel before 6.8
