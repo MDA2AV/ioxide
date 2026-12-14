@@ -189,48 +189,6 @@ internal static class HandlerRefTests
             AssertRecycled(reactor, served, "the connection");
             Assert.True(refsAfter.TryDequeue(out int refs) && refs == 2, $"DecRef took a ref: {refs} left of 2");
         });
-
-        foreach ((string mode, Func<ServerConfig> config, bool skip) in MoveFleet.Modes())
-        {
-            runner.Test($"handler ref: a handler that throws on the reactor its connection moved to is let go of there, and the next life there gets its own release ({mode})", () =>
-            {
-                using var fleet = new MoveFleet(2, async conn =>
-                {
-                    if (await Answer(conn))
-                    {
-                        throw new InvalidOperationException("thrown after a move (test)");
-                    }
-                }, config());
-                (Socket first, TcpConnection conn) = fleet.Connect();   // its handler waits in its first read
-                Moves.To(conn, fleet.B);
-                using (first)
-                {
-                    first.Send("1"u8);
-                    Answered(first, "the moved connection");
-                    Assert.True(EndedWithin(first, GraceMs), "the throw on the second reactor sent no FIN");
-                }
-                MoveFleet.AwaitLive(fleet.B, 0);
-                Thread.Sleep(20);
-                Assert.True(RefsOf(conn) == 0, $"the pooled object holds refs {RefsOf(conn)}, not 0");
-
-                (Socket second, TcpConnection again) = fleet.Connect(fleet.B);
-                Assert.True(ReferenceEquals(conn, again),
-                    "control: the next life on the second reactor is not the connection that moved there, so this proves nothing");
-                using (second)
-                {
-                    second.Send("2"u8);
-                    Answered(second, "the next life");
-                    Assert.True(EndedWithin(second, GraceMs), "the next life's end sent no FIN");
-                }
-                MoveFleet.AwaitLive(fleet.B, 0);
-
-                // The throws are this test's own; the fleet fails a test on any other.
-                while (fleet.Faults.TryDequeue(out Exception? fault))
-                {
-                    Assert.True(fault is InvalidOperationException { Message: "thrown after a move (test)" }, $"a handler failed: {fault}");
-                }
-            }, skip);
-        }
     }
 
     // Every way a handler's task can end once it has answered.

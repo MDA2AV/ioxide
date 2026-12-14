@@ -87,8 +87,7 @@ public sealed unsafe partial class Reactor
     // Accepted and not yet recycled, in the table or not: a stop runs on until none is left.
     private int TcpLive => _slotsUsed - _freeSlots.Count;
 
-    // Every connection that comes to this reactor takes the next value for its tags, accepted or given to it, so two in
-    // one slot never share a generation (#416).
+    // Every connection this reactor tracks takes the next value for its tags, so two in one slot never share a generation.
     private int _tcpGeneration;
 
     // Shared ring: where a connection's recv pauses (TcpOptions.RecvQueuePauseAt), and where it is armed again, which its
@@ -197,8 +196,7 @@ public sealed unsafe partial class Reactor
         return conn != null && (ushort)conn.TagGen == gen ? conn : null;
     }
 
-    // A slot for the connection, which keeps it until it is recycled or given away, the generation of its tags, and whether
-    // it can move.
+    // A slot for the connection, which keeps it until it is recycled, and the generation of its tags.
     private void Track(TcpConnection conn)
     {
         if (!_freeSlots.TryPop(out int slot))
@@ -211,17 +209,10 @@ public sealed unsafe partial class Reactor
         }
         conn.Slot = slot;
         conn.TagGen = ++_tcpGeneration;
-        bool movable = _fleet.Length > 0;
-        if (movable)
-        {
-            conn.PrepareMove();   // first: a connection that can move has its side object
-        }
-        conn.Movable = movable;
-        conn.Stamp = (ushort)(conn.Movable ? conn.Generation : conn.TagGen);
         _slots[slot] = conn;
     }
 
-    // Out of the table, so no completion finds it. It keeps its slot until Recycle frees it, or HandOver.
+    // Out of the table, so no completion finds it. It keeps its slot until Recycle frees it.
     private void Untrack(TcpConnection conn) => _slots[conn.Slot] = null;
 
     // Writes addr, len and bid only: bytes 14-15 of entry 0 are the ring's tail.

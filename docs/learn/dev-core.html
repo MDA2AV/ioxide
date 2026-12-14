@@ -118,8 +118,7 @@ public IoUringSqe* GetSqe()
     <h3>user_data: the routing key</h3>
     <p>Every SQE carries a 64-bit <code>user_data</code> that comes back on its CQE, packed as
     <code>[kind:8 | generation:16 | slot:32]</code>. The slot is the connection's index in the
-    reactor's table, taken when it comes to the reactor, accepted or given by another, and given back at
-    recycle or when it is given away (for accept the low 32 bits are the
+    reactor's table, taken when it comes to the reactor and given back at recycle (for accept the low 32 bits are the
     listening fd, for client ops the op's slot). The <em>generation</em> is the crux of lifetime
     safety: with the slot the reactor hands out its next number (<code>TagGen</code>), so a
     straggler CQE from a closed connection carries a stale generation and is detected and dropped
@@ -375,10 +374,6 @@ internal void Clear()
       the fixed write slab; <code>FlushAsync</code> arms the flush IVTS and asks the reactor to submit
       the send. <code>CompleteFlush</code> (from the send CQE) resets the slab and resumes the
       handler. A <code>_flushInProgress</code> guard rejects writes mid-flush.</li>
-      <li><b>Which reactor</b> - <code>Reactor</code> is the one it is on, or on its way to
-      (<a href="architecture.html#rebalance">connections that change reactors</a>);
-      <code>Pinned</code> keeps it there. The life's generation and everything above go along with it; the
-      slot and the tags' generation are its reactor's.</li>
       <li><b>SendOpFlags</b> - per-connection send flags, defaulting to <code>MSG_WAITALL</code>;
       <code>ioxide.tls</code> clears it after the kTLS handoff (kTLS rejects MSG_WAITALL).</li>
     </ul>
@@ -490,7 +485,7 @@ internal void Clear()
     <code>TcpOptions</code>): <code>Port</code> + <code>ExtraPorts</code>,
     <code>ListenBacklog</code>, <code>WriteSlabSize</code>, <code>PoolMax</code>,
     <code>RecvQueueEntries</code> + <code>RecvQueuePauseAt</code> + <code>RecvQueueResumeAt</code>,
-    <code>WriteOverflow</code>, <code>ZeroCopySend</code>, <code>Rebalance</code>. Under
+    <code>WriteOverflow</code>, <code>ZeroCopySend</code>. Under
     <code>Udp</code> (a <code>UdpOptions</code>): <code>Ports</code>, <code>RecvSlots</code>,
     <code>Gro</code>. And <code>Quic</code> holds the optional <code>QuicOptions</code>. <code>RecvSnapshot</code> is the
     readonly struct a read returns (tail + closed flag). <code>IoxideRuntime</code> is the version /

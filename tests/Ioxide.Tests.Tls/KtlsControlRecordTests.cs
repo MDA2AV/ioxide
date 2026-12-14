@@ -89,7 +89,6 @@ internal static class KtlsControlRecordTests
             Assert.True(SpinWait.SpinUntil(() => Moves.LiveOn(reactor) == 0, 10_000), "the client closed and its connection is still held");
         }, skip: !ktls || !TestServer.KernelAtLeast(6, 12));
 
-        RegisterInAMove(runner, ktls);
         RegisterPastTheEnd(runner, ktls);
         RegisterAfterTheEnd(runner, ktls);
     }
@@ -189,88 +188,6 @@ internal static class KtlsControlRecordTests
                 Assert.True(served.Count == 2 && ReferenceEquals(served[0], served[1]), "the second client wasn't given the first's pooled connection, so this proves nothing");
             }
         }, skip: !ktls);
-    }
-
-    // Under Rebalance a reactor begins a move right after a receive it weighed, the request's (Give), and cancels the recv.
-    // A close_notify that came with the request ends that recv first, with EIO, in the same batch: the handler here begins
-    // the move inline in the request's completion, as Give does, while its reactor is held until both records are in. The
-    // move is then off, and a ring per connection gives back the group id it had reserved where it was going.
-    private static void RegisterInAMove(Runner runner, bool ktls)
-    {
-        foreach ((string ring, Func<ServerConfig> config, bool skip) in MoveFleet.Modes())
-        {
-            runner.Test($"tls move (kTLS both ways, {ring}): a client's close_notify that ends the recv its connection's move is cancelling is read, the client is answered, and its FIN ends the connection", () =>
-            {
-                var reactors = new Reactor[2];
-                var accepted = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var began = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-                TlsOptions options = Options(kernelTx: true, kernelRx: true);
-                ServerConfig served = config();
-                using var fleet = new MoveFleet(2, Ready(async (pipe, session) =>
-                {
-                    TcpConnection conn = pipe.Connection;
-                    accepted.TrySetResult(conn);
-                    var request = new StringBuilder();
-                    while (true)
-                    {
-                        ReadResult read = await pipe.Input.ReadAsync();
-                        foreach (ReadOnlyMemory<byte> segment in read.Buffer)
-                        {
-                            request.Append(Encoding.ASCII.GetString(segment.Span));
-                        }
-                        pipe.Input.AdvanceTo(read.Buffer.End);
-                        if (read.IsCompleted)
-                        {
-                            break;
-                        }
-                        if (!began.Task.IsCompleted)
-                        {
-                            Reactor here = Reactor.Current!;
-                            began.TrySetResult(Moves.StartMove(here, conn, reactors[1 - here.ShardIndex]));
-                        }
-                    }
-                    report.TrySetResult($"{request}, the client's close_notify {session.Closed}");
-                    pipe.Output.Write(Encoding.ASCII.GetBytes($"answer to {request}"));
-                    await pipe.Output.FlushAsync();
-                }), served, (i, reactor) =>
-                {
-                    reactors[i] = reactor;
-                    TlsService.Start(reactor, options);
-                });
-
-                string answer;
-                bool closeNotify;
-                Reactor target;
-                using (RawTlsStream client = ConnectReady(fleet.Port))
-                {
-                    Assert.True(accepted.Task.Wait(10_000), "the handler never got past its handshake");
-                    TcpConnection conn = accepted.Task.Result;
-                    target = reactors[1 - conn.Reactor.ShardIndex];
-                    using (Moves.Hold(conn.Reactor))
-                    {
-                        int before = Unread(conn.ClientFd);
-                        client.Write("request"u8);
-                        client.SendCloseNotify();
-                        // TLS 1.3, AES-128-GCM: a record is its 5-byte header, the content, its type's byte and a 16-byte tag.
-                        Assert.True(SpinWait.SpinUntil(() => Unread(conn.ClientFd) >= before + (5 + 7 + 1 + 16) + (5 + 2 + 1 + 16), 10_000),
-                            "the request and the close_notify never both reached the server's socket");
-                    }
-                    answer = ReadUntil(client, marker: null);
-                    closeNotify = client.CloseNotify;
-                }
-
-                Assert.True(began.Task.Wait(10_000) && began.Task.Result, "the move never began, so this proves nothing");
-                Assert.Equal("request, the client's close_notify True", report.Task.Wait(10_000) ? report.Task.Result : "no end");
-                Assert.Equal("answer to request", answer);
-                Assert.True(closeNotify, "the answer ended without the server's close_notify");
-                Assert.True(SpinWait.SpinUntil(() => fleet.Reactors.All(r => Moves.LiveOn(r) == 0), 10_000), "the client closed and its connection is still held");
-                if (served.Incremental is { } incremental)
-                {
-                    Assert.Equal(incremental.MaxConnections, Moves.RoomOn(target));   // what the move reserved there is back
-                }
-            }, skip: !ktls || skip);
-        }
     }
 
     // Under kTLS receive the kernel stops at each record that isn't application data until it is read, so a record after

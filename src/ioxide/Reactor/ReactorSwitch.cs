@@ -6,8 +6,7 @@ namespace ioxide;
 /// <summary>
 /// <c>await new ReactorSwitch(reactor)</c> continues the method on the reactor's thread: at once
 /// when the caller is already there or there is no reactor, else through its post queue. Throws
-/// <see cref="ObjectDisposedException"/> once the reactor has stopped. Given a connection's
-/// <see cref="TcpConnection.RingHost"/>, it lands on the reactor serving the connection when it gets there.
+/// <see cref="ObjectDisposedException"/> once the reactor has stopped.
 /// </summary>
 public readonly struct ReactorSwitch : ICriticalNotifyCompletion
 {
@@ -39,10 +38,7 @@ public readonly struct ReactorSwitch : ICriticalNotifyCompletion
         }
     }
 
-    // A reactor that has stopped; for a connection's host (TcpConnection.RingHost), one whose reactor has stopped, or a
-    // switch that didn't land on the reactor serving the connection, which is how one resumed by a reactor's stop gets here.
-    internal static bool Stopped(IRingHost? host)
-        => host is Reactor { PostsClosed: true } or ConnectionHost { Connection.Reactor: { PostsClosed: true } or { OnReactorThread: false } };
+    internal static bool Stopped(IRingHost? host) => host is Reactor { PostsClosed: true };
 
     [DoesNotReturn]
     internal static void ThrowStopped() => throw new ObjectDisposedException(nameof(Reactor), "The reactor has stopped.");

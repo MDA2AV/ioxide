@@ -6,11 +6,26 @@ namespace ioxide;
 
 public sealed unsafe partial class TcpConnection
 {
+    private readonly Reactor _reactor;
+
+    /// <summary>The reactor serving this connection, whose table it is in, for the object's every life.</summary>
+    public Reactor Reactor => _reactor;
+
+    /// <summary>
+    /// The connection's reactor as the host of its posts and ring operations: <c>await new ReactorSwitch(connection.RingHost)</c>
+    /// gets back to it from any thread.
+    /// </summary>
+    public IRingHost RingHost => _reactor;
+
     public int ClientFd { get; private set; }
 
     // Where the reactor's table holds this connection, and what the tags of its operations name: taken at
     // accept (Reactor.Track), kept until recycle. Before the first, -1, which finds nothing.
     internal int Slot = -1;
+
+    // The generation the tags of its operations carry with the slot, from the reactor's count (Track), so two connections
+    // in one slot never share one; Generation counts this object's lives instead.
+    internal int TagGen;
 
     /// <summary>The listener port this connection was accepted on; set per accept.</summary>
     public ushort ListenerPort { get; internal set; }
@@ -48,9 +63,8 @@ public sealed unsafe partial class TcpConnection
     internal long ReadParkedMs;
 
     // Shared ring: the reactor's count of buffers handed back when it last restarted this connection's recv parked on
-    // -ENOBUFS. Left from an earlier life on the same reactor it does no harm: by the time a recv of this life finds the
-    // ring empty, every buffer counted up to any earlier count has been published and taken. One that arrives from another
-    // reactor starts at 0 (ArriveOn): its mark counted that reactor's buffers.
+    // -ENOBUFS. Left from an earlier life it does no harm: by the time a recv of this life finds the ring empty, every
+    // buffer counted up to any earlier count has been published and taken.
     internal long StarvedRestartMark;
 
     // The last sweep that found a flush in flight. Nothing stamps a flush's completion - that is
@@ -105,8 +119,8 @@ public sealed unsafe partial class TcpConnection
     // The accept-time binding, past the setter: a 0 here is SendWaitAll off, not kTLS, so ZeroCopySend stays.
     internal void BindSendOpFlags(uint opFlags) => _sendOpFlags = opFlags;
 
-    // Which life of this object: the next number on every Clear(), so no two lives share one whichever reactors they
-    // were on. The low 16 bits serve as the IVTS token so stale awaiters from a previous pool life are detectable.
+    // Which life of this object: the next number on every Clear(), so no two lives share one. The low 16 bits serve as
+    // the IVTS token so stale awaiters from a previous pool life are detectable.
     private int _generation = 1;
 
     // Two owners: the reactor (recv side) and the handler. Init 2 on accept; teardown
@@ -174,8 +188,8 @@ public sealed unsafe partial class TcpConnection
     /// </remarks>
     public void Abort() => Abort(Generation);
 
-    // Posted to the reactor serving the connection, wherever it has moved, which ends it if it is still in that life.
-    // A stopped reactor drops it, unless the connection had gone on to one that hasn't stopped: a stop ends its own.
+    // Posted to the connection's reactor, which ends it if it is still in that life. A stopped reactor drops it: a stop
+    // ends its own.
     internal void Abort(int generation) => RingHost.ScheduleOnReactor(s_abort, (this, generation));
 
     private static readonly Action<object?> s_abort = static order =>
@@ -252,6 +266,9 @@ public sealed unsafe partial class TcpConnection
 
     // The FIN is made, deferred or suppressed: no close_notify can go ahead of it any more.
     internal bool WriteSideEnded => Volatile.Read(ref _writeShutdown) != 0;
+
+    // A write shutdown waits for a flush (ShutdownWrite): the tick makes it once that flush is over.
+    internal bool WriteShutdownDeferred => Volatile.Read(ref _writeShutdown) == 2;
 
     /// <summary>
     /// Half-close, <c>shutdown(SHUT_WR)</c>: the peer gets a FIN once what has been flushed is out, and
@@ -446,7 +463,6 @@ public sealed unsafe partial class TcpConnection
     {
         // Bump generation first so stale IVTS tokens resolve to Closed()/no-op.
         Interlocked.Increment(ref _generation);
-        ClearMove();
 
         // Normally empty already: the teardown's MarkClosed delivered to any read or flush parked here.
         Volatile.Write(ref _readWaiter, null);

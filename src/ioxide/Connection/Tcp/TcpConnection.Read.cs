@@ -44,6 +44,9 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
         public void OnRecvReady(RecvSnapshot snapshot) { }
     }
 
+    /// <summary>A read waits, so the connection isn't closed either, nor let go: either would have ended it.</summary>
+    internal bool ReadParked => Volatile.Read(ref _readWaiter) is { } waiter && waiter != Claimed && waiter != ClaimedWoken;
+
     private int _pending;
     private int _closed;
     private int _inputEnded;   // the peer's close_notify under kTLS receive: what it sends is over, the connection isn't
@@ -100,7 +103,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
         {
             return false;
         }
-        _reactor.ScheduleOnReactor(s_resumeRecv, this);   // a paused connection doesn't move
+        _reactor.ScheduleOnReactor(s_resumeRecv, this);
         return true;
     }
 
@@ -115,15 +118,13 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     }
 
     // A post can outlive its life: it then finds this life's state, and resumes a recv only if this life has posted for it
-    // too, on this reactor; that post then finds nothing to do.
+    // too; that post then finds nothing to do.
     private static readonly Action<object?> s_resumeRecv = static state =>
     {
         var conn = (TcpConnection)state!;
-        Reactor reactor = conn._reactor;
-        if (reactor.OnReactorThread
-            && Interlocked.CompareExchange(ref conn._recvPause, PauseNone, PauseResuming) == PauseResuming)
+        if (Interlocked.CompareExchange(ref conn._recvPause, PauseNone, PauseResuming) == PauseResuming)
         {
-            reactor.ResumeRecv(conn);
+            conn._reactor.ResumeRecv(conn);
         }
     };
 
@@ -347,15 +348,6 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     /// <remarks>Before the handler ends, as <see cref="ReturnBuffer"/> says.</remarks>
     public void ReturnBuffers(UnmanagedMemoryManager[] memories)
     {
-        if (Movable)
-        {
-            foreach (UnmanagedMemoryManager memory in memories)
-            {
-                HandBackMoving(memory.Gen, memory.BufferId, memory.Pointer);
-            }
-            return;
-        }
-
         foreach (UnmanagedMemoryManager memory in memories)
         {
             if (_reactor.Incremental)   // the reactor's mode, as ReturnBuffer routes by (#714)
@@ -379,7 +371,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     // rather than taking an entry of its own, so a peer sending small segments to a handler that is not
     // reading fills the connection's ring, not its queue. Reactor thread.
     internal bool TryExtendRecv(int res, ushort bid, byte* ptr)
-        => _recv.TryExtendLast(ptr, res, bid, Stamp);
+        => _recv.TryExtendLast(ptr, res, bid, (ushort)TagGen);
 
     // Returns false on recv-queue overflow; the reactor then tears the connection down.
     public bool Complete(int res, ushort bid, bool hasBuffer, byte* ptr)
@@ -390,7 +382,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
                      Bid = bid,
                      Len = res,
                      HasBuffer = hasBuffer,
-                     Gen = Stamp
+                     Gen = (ushort)TagGen
                  }))
         {
             Console.Error.WriteLine($"[r{_reactor.ShardIndex}] IOX-TCP-001 recv queue overflow (RecvQueueEntries {_recv.Capacity}), closing the connection");

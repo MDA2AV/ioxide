@@ -19,29 +19,25 @@ internal static unsafe class LateReturnTests
 
     public static void Register(Runner runner)
     {
-        foreach (bool movable in new[] { false, true })
+        foreach (bool memories in new[] { false, true })
         {
-            foreach (bool memories in new[] { false, true })
+            foreach (bool queued in new[] { false, true })
             {
-                foreach (bool queued in new[] { false, true })
-                {
-                    string how = $"{(movable ? "Rebalance" : "no Rebalance")}, {(memories ? "ReturnBuffers" : "ReturnBuffer")}, "
-                                 + $"{(queued ? "from another thread" : "on the reactor's thread")}";
-                    runner.Test($"incremental: a buffer handed back while its object waits in the pool reaches the tag check, which drops it: nothing thrown, nothing on the shared ring's queue ({how})",
-                        () => BetweenLives(movable, memories, queued));
-                }
+                string how = $"{(memories ? "ReturnBuffers" : "ReturnBuffer")}, {(queued ? "from another thread" : "on the reactor's thread")}";
+                runner.Test($"incremental: a buffer handed back while its object waits in the pool reaches the tag check, which drops it: nothing thrown, nothing on the shared ring's queue ({how})",
+                    () => BetweenLives(memories, queued));
             }
         }
     }
 
     // #714: the late slice comes back while its object waits in the pool, between lives, where Clear has set the object's
-    // IncrementalMode false. Another object holds the slot by then, 65,536 connections on, with buffer 0 of its own ring
-    // full and a slice of it held. Routed by that flag, the slice went the shared ring's way: on the reactor's thread a write
+    // IncrementalMode false. Another object holds the slot by then, under another tag, with buffer 0 of its own ring full
+    // and a slice of it held. Routed by that flag, the slice went the shared ring's way: on the reactor's thread a write
     // through a ring an incremental reactor doesn't have threw NullReferenceException, and from another thread it waited in
     // a queue such a reactor never drains. Routed by the reactor's mode it reaches the tag check, which drops it.
-    private static void BetweenLives(bool movable, bool memories, bool queued)
+    private static void BetweenLives(bool memories, bool queued)
     {
-        Reactor reactor = NewReactor(movable);
+        Reactor reactor = NewReactor();
         var conn = new TcpConnection(reactor, -1, 64, 8);
         StartLife(reactor, conn);
         int slot = conn.Slot, tag = conn.TagGen;
@@ -84,16 +80,15 @@ internal static unsafe class LateReturnTests
         tenant.Dispose();
     }
 
-    private static Reactor NewReactor(bool movable)
+    private static Reactor NewReactor()
     {
         var reactor = new Reactor(0, new ServerConfig
         {
-            ReactorCount = 2, Udp = null,
-            Tcp = new TcpOptions { Rebalance = movable },
+            Udp = null,
+            Tcp = new TcpOptions(),
             Incremental = new IncrementalOptions { MaxConnections = 4, RecvSlots = Entries, RecvBufferSize = 64 },
         });
         InitIncremental(reactor);
-        JoinFleet(reactor);   // only with Rebalance: a fleet's connections can move, and stamp their life
         return reactor;
     }
 
@@ -162,9 +157,6 @@ internal static unsafe class LateReturnTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "InitIncremental")]
     private static extern void InitIncremental(Reactor reactor);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "JoinFleet")]
-    private static extern void JoinFleet(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Track")]
     private static extern void Track(Reactor reactor, TcpConnection conn);

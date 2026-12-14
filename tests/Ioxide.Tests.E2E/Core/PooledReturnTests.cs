@@ -20,12 +20,6 @@ internal static class PooledReturnTests
     private const int GraceMs = 4_000;
     private const int BufferBytes = 1024;
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_generation")]
-    private static extern ref int GenerationOf(TcpConnection conn);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Movable")]
-    private static extern ref bool MovableOf(TcpConnection conn);
-
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "KernelDone")]
     private static extern ref bool[]? KernelDoneOf(TcpConnection conn);
 
@@ -41,8 +35,7 @@ internal static class PooledReturnTests
         public readonly TaskCompletionSource<List<SpscRecvRing.Item>> SecondHolding = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Check = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<string> Verdict = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public int FirstSlot, FirstTag, FirstLife, SecondSlot, SecondTag, SecondLife;
-        public bool FirstMovable, SecondMovable;
+        public int FirstSlot, FirstTag, SecondSlot, SecondTag;
     }
 
     public static void Register(Runner runner)
@@ -51,49 +44,38 @@ internal static class PooledReturnTests
 
         runner.Test("tags: incremental: a buffer handed back after its life, into the next life in its slot, is dropped", () =>
         {
-            Assert.Equal("intact", LateReturnIntoTheNextLife(rebalance: false));
+            Assert.Equal("intact", LateReturnIntoTheNextLife());
         }, skip: noIncremental, timeoutMs: 60_000);
 
-        runner.Test("tags: incremental, Rebalance: a buffer handed back after its life, into the object's next life, is dropped", () =>
+        runner.Test("tags: incremental: buffers handed back on the reactor's thread while their object waits in the pool are dropped, not thrown, and its next life is served", () =>
         {
-            Assert.Equal("intact", LateReturnIntoTheNextLife(rebalance: true));
+            Assert.Equal("dropped, intact", LateReturnBetweenLives(onReactor: true, count: 4));
         }, skip: noIncremental, timeoutMs: 60_000);
 
-        foreach (bool rebalance in new[] { false, true })
+        runner.Test("tags: incremental: 70,000 buffers handed back from another thread while their object waits in the pool are dropped, none queued for a shared ring, and its next life is served", () =>
         {
-            string server = rebalance ? "incremental, Rebalance" : "incremental";
-            runner.Test($"tags: {server}: buffers handed back on the reactor's thread while their object waits in the pool are dropped, not thrown, and its next life is served", () =>
-            {
-                Assert.Equal("dropped, intact", LateReturnBetweenLives(rebalance, onReactor: true, count: 4));
-            }, skip: noIncremental, timeoutMs: 60_000);
-
-            runner.Test($"tags: {server}: 70,000 buffers handed back from another thread while their object waits in the pool are dropped, none queued for a shared ring, and its next life is served", () =>
-            {
-                Assert.Equal("dropped, intact", LateReturnBetweenLives(rebalance, onReactor: false, count: 70_000));
-            }, skip: noIncremental, timeoutMs: 60_000);
-        }
+            Assert.Equal("dropped, intact", LateReturnBetweenLives(onReactor: false, count: 70_000));
+        }, skip: noIncremental, timeoutMs: 60_000);
     }
 
-    private static string LateReturnIntoTheNextLife(bool rebalance)
+    private static string LateReturnIntoTheNextLife()
     {
         var rig = new Rig();
-        (int port, Reactor reactor) = Start(rebalance, rig);
+        (int port, Reactor reactor) = Start(rig);
         FirstLifeLetsGo(port, reactor, rig);
 
         // The next life, on the same object and in the same slot, fills its ring's first buffer and holds it.
-        using Socket second = Connect(port, reactor, rig);
+        using Socket second = Connect(port, rig);
         second.Send(Enumerable.Repeat((byte)'A', BufferBytes).ToArray());
         Assert.True(rig.SecondHolding.Task.Wait(GraceMs), "the second life never got its first buffer");
         TcpConnection[] lives = rig.Lives.ToArray();
         Assert.True(lives.Length == 2 && ReferenceEquals(lives[0], lives[1]) && rig.SecondSlot == rig.FirstSlot,
             "control: the two lives were not one pooled object in one slot");
-        Assert.True(rig.FirstMovable == rebalance && rig.SecondMovable == rebalance,
-            $"control: lives that can move {rig.FirstMovable} and {rig.SecondMovable}, with Rebalance {(rebalance ? "on" : "off")}");
-        int was = rebalance ? rig.FirstLife : rig.FirstTag, now = rebalance ? rig.SecondLife : rig.SecondTag;
+        int was = rig.FirstTag, now = rig.SecondTag;
         Assert.True((ushort)now != (ushort)was,
-            $"control: {(rebalance ? "lives" : "tags")} {was} and {now} have the same low 16 bits");
+            $"control: tags {was} and {now} have the same low 16 bits");
         bool full = false;
-        Moves.OnItsReactor(lives[1], _ => full = KernelDoneOf(lives[1])![0]);
+        Moves.On(lives[1].Reactor, () => full = KernelDoneOf(lives[1])![0]);
         Assert.True(full, "control: the second life's first buffer is not full");
 
         // Late: the first life's slices go back now, from this thread, as a handler that let go before handing back does.
@@ -120,10 +102,10 @@ internal static class PooledReturnTests
     // reactor's thread, a hand-back routed by the object's cleared IncrementalMode wrote through a shared ring an
     // incremental reactor doesn't have and threw; from another thread it queued for that ring, which no pass drains, and
     // past 16,384 queued the next one waited until the reactor stopped. From another thread here: 70,000 of them.
-    private static string LateReturnBetweenLives(bool rebalance, bool onReactor, int count)
+    private static string LateReturnBetweenLives(bool onReactor, int count)
     {
         var rig = new Rig();
-        (int port, Reactor reactor) = Start(rebalance, rig);
+        (int port, Reactor reactor) = Start(rig);
         FirstLifeLetsGo(port, reactor, rig);
         TcpConnection pooled = rig.Lives.ToArray()[0];
 
@@ -171,7 +153,7 @@ internal static class PooledReturnTests
         }
 
         // The object's next life fills buffer 0 and holds it, and what it holds stays its own.
-        using Socket second = Connect(port, reactor, rig);
+        using Socket second = Connect(port, rig);
         second.Send(Enumerable.Repeat((byte)'A', BufferBytes).ToArray());
         Assert.True(rig.SecondHolding.Task.Wait(GraceMs), "the second life never got its first buffer");
         TcpConnection[] lives = rig.Lives.ToArray();
@@ -188,8 +170,8 @@ internal static class PooledReturnTests
         return $"{handedBack}, {rig.Verdict.Task.Result}";
     }
 
-    // Without Rebalance one reactor; with it a fleet of two, whose first takes both lives: its pool holds one object.
-    private static (int Port, Reactor Reactor) Start(bool rebalance, Rig rig)
+    // One reactor, whose pool holds one object.
+    private static (int Port, Reactor Reactor) Start(Rig rig)
     {
         var config = new ServerConfig
         {
@@ -197,11 +179,6 @@ internal static class PooledReturnTests
             Incremental = new IncrementalOptions { MaxConnections = 4, RecvSlots = 4, RecvBufferSize = BufferBytes },
             Tcp = new TcpOptions { PoolMax = 1, RecvQueueEntries = 16, ReadTimeoutMs = 0, SendTimeoutMs = 0 },
         };
-        if (rebalance)
-        {
-            (int fleetPort, Reactor[] reactors, _) = TestServer.StartFleet(2, conn => Handle(conn, rig), config with { Tcp = MoveFleet.Movable(config.Tcp!) });
-            return (fleetPort, reactors[0]);
-        }
 
         (int port, Reactor reactor, _) = TestServer.StartConfigured(conn => Handle(conn, rig), config);
 
@@ -216,7 +193,7 @@ internal static class PooledReturnTests
     // The first life takes four one-byte deliveries into its ring's first buffer, keeps them, and lets go; its peer leaves.
     private static void FirstLifeLetsGo(int port, Reactor reactor, Rig rig)
     {
-        using (Socket first = Connect(port, reactor, rig))
+        using (Socket first = Connect(port, rig))
         {
             foreach (byte b in "1234"u8.ToArray())
             {
@@ -260,15 +237,11 @@ internal static class PooledReturnTests
         {
             rig.FirstSlot = Moves.SlotOf(conn);
             rig.FirstTag = Moves.TagGenOf(conn);
-            rig.FirstLife = GenerationOf(conn);
-            rig.FirstMovable = MovableOf(conn);
         }
         else
         {
             rig.SecondSlot = Moves.SlotOf(conn);
             rig.SecondTag = Moves.TagGenOf(conn);
-            rig.SecondLife = GenerationOf(conn);
-            rig.SecondMovable = MovableOf(conn);
         }
 
         try
@@ -330,25 +303,17 @@ internal static class PooledReturnTests
         return bytes;
     }
 
-    // A client whose connection the given reactor took: the kernel picks among a fleet's, so as many tries as that takes.
-    private static Socket Connect(int port, Reactor on, Rig rig)
+    // A client, once the reactor has accepted its connection.
+    private static Socket Connect(int port, Rig rig)
     {
-        for (int attempt = 0; attempt < 200; attempt++)
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
         {
-            var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
-            {
-                NoDelay = true,
-                ReceiveTimeout = GraceMs,
-                SendTimeout = GraceMs,
-            };
-            socket.Connect(IPAddress.Loopback, port);
-            Assert.True(rig.Accepted.TryTake(out TcpConnection? conn, GraceMs), "the connection was never accepted");
-            if (ReferenceEquals(conn!.Reactor, on))
-            {
-                return socket;
-            }
-            socket.Dispose();
-        }
-        throw new Exception("200 connections, and none came to the reactor asked for");
+            NoDelay = true,
+            ReceiveTimeout = GraceMs,
+            SendTimeout = GraceMs,
+        };
+        socket.Connect(IPAddress.Loopback, port);
+        Assert.True(rig.Accepted.TryTake(out _, GraceMs), "the connection was never accepted");
+        return socket;
     }
 }

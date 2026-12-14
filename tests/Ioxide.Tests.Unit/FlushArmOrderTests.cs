@@ -4,15 +4,11 @@ using ioxide;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// The flush's arm comes last since #661's flush fix (6f8fdb24): ArmFlush writes the length, the vectored flag and the
-/// iovec, and only then sets _flushArmed 0 to 1. Every connection takes that order, those that can't move too. These
-/// tests are about what the order changes there, on a reactor that never runs: a flush refused as already armed, a
-/// flush whose iovec can't be built, and a close that lands between the guard and the arm.
+/// The flush's arm comes last: ArmFlush writes the length, the vectored flag and the iovec, and only then sets _flushArmed
+/// 0 to 1, so whoever takes a flush finds it whole. These tests are about what the order changes, on a reactor that never
+/// runs: a flush refused as already armed, a flush whose iovec can't be built, and a close that lands between the guard
+/// and the arm.
 /// </summary>
-/// <remarks>
-/// The arm is published last, so whoever takes a flush finds it whole; these pin what that order may not change of what
-/// main did when something goes wrong between the guard and the arm. The pending ones fail as main did too.
-/// </remarks>
 internal static unsafe class FlushArmOrderTests
 {
     private const int SendMs = 500;

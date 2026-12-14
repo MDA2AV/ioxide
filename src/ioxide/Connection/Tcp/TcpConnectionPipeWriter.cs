@@ -153,8 +153,7 @@ public sealed class TcpConnectionPipeWriter : PipeWriter, IValueTaskSource<Flush
                 _unflushed = 0;
                 if (!_conn.Reactor.OnReactorThread)
                 {
-                    // Flushed from here, as FlushAsync would be: a flush follows the connection's moves, which a post can't
-                    // keep in order with the release or an abort posted after it.
+                    // Flushed from here, as FlushAsync would be; the rest of the end, posted, goes out behind it.
                     if (IsValid())
                     {
                         _conn.SendOrDropStaged(send: exception is null);

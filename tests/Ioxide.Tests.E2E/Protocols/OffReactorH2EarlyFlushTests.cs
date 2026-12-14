@@ -34,8 +34,8 @@ namespace Ioxide.Tests;
 /// continuations of the stack's nested async methods, and any of them stored after the completion is queued to the pool.
 /// That is how "h2 RunAsync begun on the thread pool (http2) ... (3 calls from elsewhere)" in OffReactorH2FixTests failed.
 ///
-/// The same over a connection that moves, whose host follows it; begun on another reactor than the connection's; and
-/// given no host, where the stack still takes the reactor a read completes on, and says it had to.
+/// The same begun on another reactor than the connection's; and given no host, where the stack still takes the reactor a
+/// read completes on, and says it had to.
 /// </summary>
 internal static class OffReactorH2EarlyFlushTests
 {
@@ -43,7 +43,6 @@ internal static class OffReactorH2EarlyFlushTests
 
     public static void Register(Runner runner)
     {
-        // One reactor, no Rebalance: the connection's host is its reactor.
         runner.Test("h2 RunAsync begun on the thread pool over a pipe around ours, given the connection's host (http2): control: its SETTINGS flush completed on the reactor once awaited, the request is read and dispatched there",
             () => ServeOne(FlushTiming.AfterAwait));
 
@@ -53,15 +52,8 @@ internal static class OffReactorH2EarlyFlushTests
                 () => ServeOne(timing));
         }
 
-        // Two reactors and Rebalance: the connection's host follows it.
-        foreach (FlushTiming timing in new[] { FlushTiming.AfterAwait, FlushTiming.BeforeAwait, FlushTiming.DuringAwait, FlushTiming.PumpDoneFirst })
-        {
-            runner.Test($"h2 RunAsync begun on the thread pool over a pipe around ours, given the host of a connection that moves (http2): {Describe(timing)}, its requests are read and dispatched on the connection's reactor, before a move and after",
-                () => ServeMoving(timing, onOtherReactor: false));
-        }
-
         runner.Test("h2 RunAsync begun on another reactor than its connection's, over a pipe around ours, given the connection's host (http2): every read is made, and every request dispatched, on the connection's reactor",
-            () => ServeMoving(FlushTiming.None, onOtherReactor: true));
+            () => ServeOnOtherReactor());
 
         // As the stack has always done without a host, and still does: the application is told to give it one.
         runner.Test("h2 RunAsync begun on the thread pool over a pipe around ours, given no host (http2): its SETTINGS flush completed on the reactor once awaited, it takes that reactor at its first read, and a handler that leaves it still writes from there",
@@ -136,27 +128,20 @@ internal static class OffReactorH2EarlyFlushTests
         AssertServed(pipes.Single(p => p.Dispatches > 0), timing);
     }
 
-    // Two reactors whose connections can move, so conn.RingHost follows the connection. A request, a move, another request.
-    private static void ServeMoving(FlushTiming timing, bool onOtherReactor)
+    // Two reactors: RunAsync is called on the one the connection isn't on, given the connection's host. Two requests.
+    private static void ServeOnOtherReactor()
     {
         var pipes = new ConcurrentQueue<ProbePipe>();
         MoveFleet? started = null;
         using var fleet = new MoveFleet(2, async conn =>
         {
-            var pipe = new ProbePipe(new TcpConnectionDualPipe(conn), conn, timing);
+            var pipe = new ProbePipe(new TcpConnectionDualPipe(conn), conn, FlushTiming.None);
             pipes.Enqueue(pipe);
-            if (onOtherReactor)
-            {
-                SpinWait.SpinUntil(() => Volatile.Read(ref started) is not null, 5_000);
-                Reactor other = Volatile.Read(ref started)!.Reactors.Single(r => !ReferenceEquals(r, conn.Reactor));
-                await new ReactorSwitch(other);
-                await new RingTimer(other).DelayAsync(300);   // the preface and the request are in by now
-                Assert.True(other.OnReactorThread, "RunAsync is called on the other reactor");
-            }
-            else
-            {
-                await Task.Delay(300).ConfigureAwait(false);
-            }
+            SpinWait.SpinUntil(() => Volatile.Read(ref started) is not null, 5_000);
+            Reactor other = Volatile.Read(ref started)!.Reactors.Single(r => !ReferenceEquals(r, conn.Reactor));
+            await new ReactorSwitch(other);
+            await new RingTimer(other).DelayAsync(300);   // the preface and the request are in by now
+            Assert.True(other.OnReactorThread, "RunAsync is called on the other reactor");
 
             await new Http2Connection(pipe, conn.RingHost).RunAsync(_ =>
             {
@@ -174,12 +159,10 @@ internal static class OffReactorH2EarlyFlushTests
         TcpConnection conn = fleet.TakeAccepted();
         Assert.True(first == $"{conn.Reactor.ShardIndex}", $"the first request was answered from reactor [{first}], the connection's is {conn.Reactor.ShardIndex}");
 
-        Reactor to = fleet.Reactors.Single(r => !ReferenceEquals(r, conn.Reactor));
-        Moves.To(conn, to);
         string second = Exchange(stream, 3, preface: false);
-        Assert.True(second == $"{to.ShardIndex}", $"once the connection had moved, the request was answered from reactor [{second}], the connection's is {to.ShardIndex}");
+        Assert.True(second == $"{conn.Reactor.ShardIndex}", $"the second request was answered from reactor [{second}], the connection's is {conn.Reactor.ShardIndex}");
 
-        AssertServed(pipes.Single(p => p.Dispatches > 0), timing);
+        AssertServed(pipes.Single(p => p.Dispatches > 0), FlushTiming.None);
     }
 
     // No host: the control's timing, so the first read is made on the reactor, and a streamed handler that leaves it.

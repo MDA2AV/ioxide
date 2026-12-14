@@ -89,28 +89,6 @@ public sealed unsafe partial class Reactor
         Wake();
     }
 
-    // Handed back after its connection's life, whose next one can be on another reactor (TcpOptions.Rebalance): a buffer
-    // is the one's whose memory it is. Nobody's, once that one has ended.
-    internal void ReturnLate(byte* buffer, ushort bid)
-    {
-        if (OwnsBuffer(buffer))
-        {
-            EnqueueReturnQ(bid);
-            return;
-        }
-        foreach (Reactor? reactor in _fleet)
-        {
-            if (reactor is not null && reactor.OwnsBuffer(buffer))
-            {
-                reactor.EnqueueReturnQ(bid);
-                return;
-            }
-        }
-    }
-
-    private bool OwnsBuffer(byte* buffer)
-        => buffer >= _bufSlab && buffer < _bufSlab + (_bufferRingEntries * (nuint)_recvBufferSize);
-
     private void DrainReturnQ()
     {
         bool any = false;
@@ -130,8 +108,8 @@ public sealed unsafe partial class Reactor
 #region Recycle
 
     // Called by TcpConnection.ReleaseRef at refcount 0. Recycle must run on the reactor (buf_ring + pool are
-    // reactor-owned), and both releases are made there: the reactor's by its completions, the sweep and the
-    // moves, the handler's by the handler's runner. One made on another thread anyway is posted.
+    // reactor-owned), and both releases are made there: the reactor's by its completions and the sweep, the
+    // handler's by the handler's runner. One made on another thread anyway is posted.
     internal void EnqueueRecycle(TcpConnection conn)
     {
         if (Environment.CurrentManagedThreadId == _reactorThreadId)
@@ -200,8 +178,8 @@ public sealed unsafe partial class Reactor
         SpinWait sw = default;
         while (!_flushQ.TryEnqueue(packed))
         {
-            // Nothing drains the queue past the stop: a connection still on its way from here is sent its flush by the
-            // reactor it comes to (Adopt), and a closed one's is released by MarkClosed or ArmFlush's own closed check.
+            // Nothing drains the queue past the stop: the stop closed the connection, whose flush is released by MarkClosed
+            // or ArmFlush's own closed check.
             if (_postsClosed)
             {
                 return;
