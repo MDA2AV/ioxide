@@ -87,7 +87,7 @@ public sealed unsafe partial class Reactor
     // Accepted and not yet recycled, in the table or not: a stop runs on until none is left.
     private int TcpLive => _slotsUsed - _freeSlots.Count;
 
-    // Every TcpConnection life on this reactor takes the next value, so two lives never share a generation (#416).
+    // Every TcpConnection life on this reactor takes the next value, so two lives never share a generation.
     private int _tcpGeneration;
 
     // Shared ring: where a connection's recv pauses (TcpOptions.RecvQueuePauseAt), and where it is armed again, which its

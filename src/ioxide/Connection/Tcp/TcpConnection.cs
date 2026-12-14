@@ -112,8 +112,8 @@ public sealed unsafe partial class TcpConnection
     // The accept-time binding, past the setter: a 0 here is SendWaitAll off, not kTLS, so ZeroCopySend stays.
     internal void BindSendOpFlags(uint opFlags) => _sendOpFlags = opFlags;
 
-    // A new value per life from the reactor, at construction and on Clear(), so no two lives share one (#416);
-    // the low 16 bits serve as the IVTS token so stale awaiters from a previous pool life are detectable.
+    // A new value per life from the reactor, at construction and on Clear(), so no two lives share one; the low
+    // 16 bits serve as the IVTS token so stale awaiters from a previous pool life are detectable.
     private int _generation;
 
     // Two owners: the reactor (recv side) and the handler. Init 2 on accept; teardown

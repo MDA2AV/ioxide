@@ -96,7 +96,8 @@ public sealed unsafe partial class TcpConnection
         ValueTask<int> pending = _fileRead.Prepare();
 
         // Native memory, so the address outlives the span. A reactor that is stopping refuses the submit, and then nothing
-        // will complete the read: the connection's one file read is free again, or it could never read a file again.
+        // will complete the read: the connection's one file read is free again, so the next is refused the same way
+        // rather than found in flight.
         try
         {
             _reactor.SubmitRead(fileFd, (nint)Unsafe.AsPointer(ref MemoryMarshal.GetReference(destination)), len, fileOffset, _fileRead);
