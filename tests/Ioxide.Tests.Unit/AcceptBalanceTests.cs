@@ -226,6 +226,19 @@ internal static class AcceptBalanceTests
             Assert.True(fleet[0].AcceptsForwarded == 1, "a socket it kept was counted as handed on");
         });
 
+        runner.Test("accept balance: in incremental mode a reactor counts its group ids from the start, not from its first tick", () =>
+        {
+            var config = new ServerConfig
+            {
+                ReactorCount = 2, Udp = null, Incremental = new IncrementalOptions { MaxConnections = 32 },
+                Tcp = new TcpOptions { AcceptBalance = Open },
+            };
+            var reactor = new Reactor(1, config);
+            InitIncremental(reactor);   // before the loop, then the fleet: as the reactor runs them
+            JoinAcceptFleet(reactor);
+            Assert.Equal(32, GidsLeftOf(reactor));
+        });
+
         // Told it isn't stopping, the busy one posts the socket after its teardown has drained the queue for the last time.
         runner.Test("accept balance: a socket handed to a reactor whose teardown is over by the time it is posted is closed", () =>
         {
@@ -269,6 +282,9 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "JoinAcceptFleet")]
     private static extern void JoinAcceptFleet(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "InitIncremental")]
+    private static extern void InitIncremental(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "LeaveAcceptFleet")]
     private static extern void LeaveAcceptFleet(Reactor reactor);

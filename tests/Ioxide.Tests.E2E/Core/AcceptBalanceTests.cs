@@ -39,6 +39,7 @@ internal static class AcceptBalanceTests
                 using var fleet = new MoveFleet(2, MoveFleet.Tell, On(config()));
                 using var busy = new BusyReactor(fleet.A);
                 BusyReactor.AwaitReading(fleet.A);
+                AwaitTick(fleet.B);   // held next, it reads nothing more: this reading counts what it has, the start-up probe too
 
                 var clients = new List<Socket>();
                 using (Moves.Hold(fleet.B))
@@ -132,6 +133,12 @@ internal static class AcceptBalanceTests
         {
             // one still in the listener's queue when it closed
         }
+    }
+
+    private static void AwaitTick(Reactor reactor)
+    {
+        long readAt = Volatile.Read(ref CpuReadAtOf(reactor));
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref CpuReadAtOf(reactor)) != readAt, 5_000), $"reactor {reactor.ShardIndex} never ticked");
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_cpuReadAtMs")]

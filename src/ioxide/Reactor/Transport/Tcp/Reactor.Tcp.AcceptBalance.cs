@@ -65,6 +65,7 @@ public sealed unsafe partial class Reactor
 
         _cpuNsAtRead = Native.ThreadCpuNs;
         _cpuReadAtMs = Native.MonotonicMs;
+        _gidsLeftAtRead = _freeGids?.Count ?? 0;   // a target from the start, not from its first tick (InitIncremental ran)
         _balanceFromMs = _cpuReadAtMs + options.StartAfterMs;
         _takers = new int[ShardCount];
         _takerWeights = new int[ShardCount];
