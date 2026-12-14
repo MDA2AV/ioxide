@@ -32,13 +32,11 @@ public readonly struct ReactorSwitch : ICriticalNotifyCompletion
 
     public void GetResult()
     {
-        if (Stopped(_reactor))
+        if (_reactor is Reactor { PostsClosed: true })
         {
             ThrowStopped();
         }
     }
-
-    internal static bool Stopped(IRingHost? host) => host is Reactor { PostsClosed: true };
 
     [DoesNotReturn]
     internal static void ThrowStopped() => throw new ObjectDisposedException(nameof(Reactor), "The reactor has stopped.");
@@ -61,7 +59,7 @@ public readonly struct ReactorYield : ICriticalNotifyCompletion
 
     public void GetResult()
     {
-        if (ReactorSwitch.Stopped(_reactor))
+        if (_reactor is Reactor { PostsClosed: true })
         {
             ReactorSwitch.ThrowStopped();
         }
