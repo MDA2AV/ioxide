@@ -35,7 +35,7 @@ internal static unsafe class FlushArmOrderTests
                 conn.Dispose();
             });
 
-            // The refused flush readies its listener (OnParking) before its CAS, which resets the value task the flush
+            // The refused flush readies its listener (OnParking) before its check, which resets the value task the flush
             // in flight is waited on through. With the connection's own listener, or an adapter's, that caller is never
             // resumed. A check of _flushArmed ahead of OnParking would keep both this and the one above.
             runner.Pending($"arm order: a flush refused as already armed leaves the caller of the flush in flight to be resumed ({mode})", () =>
@@ -51,7 +51,7 @@ internal static unsafe class FlushArmOrderTests
                 conn.CompleteFlush();   // the kernel is done with the first
                 Assert.True(resumed, "the caller of the flush in flight was never resumed once its send completed");
                 conn.Dispose();
-            }, because: "the refused flush readies its listener (OnParking) before it is refused",
+            }, because: "#801: the refused flush readies its listener (OnParking) before it is refused",
                failsWith: "never resumed");
         }
 
