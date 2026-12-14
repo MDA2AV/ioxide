@@ -28,6 +28,9 @@ public sealed unsafe partial class Reactor
     private long _cpuReadAtMs;
     private long _cpuNsAtRead;
 
+    // In incremental mode, the group ids it had left then: one with none sheds what it is handed.
+    private int _gidsLeftAtRead;
+
     private long _acceptsForwarded;
 
     /// <summary>Connections this reactor accepted and handed to a less busy one (<see cref="TcpOptions.BalanceAccepts"/>).</summary>
@@ -36,7 +39,7 @@ public sealed unsafe partial class Reactor
     // An accepted socket on its way to the reactor that is to serve it, and the port it came in on.
     private sealed record Accepted(Reactor Target, int Fd, ushort Port);
 
-    // Before the loop, as JoinFleet.
+    // Before the loop.
     private void JoinAcceptFleet()
     {
         if (!_tcp.BalanceAccepts || ShardCount <= 1 || (uint)_id >= (uint)ShardCount)
@@ -65,6 +68,10 @@ public sealed unsafe partial class Reactor
         long cpuNs = Native.ThreadCpuNs;
         long nowMs = Native.MonotonicMs;
         Volatile.Write(ref _cpuPercent, (int)((cpuNs - _cpuNsAtRead) / (10_000 * Math.Max(1, nowMs - _cpuReadAtMs))));
+        if (_incremental)
+        {
+            Volatile.Write(ref _gidsLeftAtRead, _freeGids!.Count);
+        }
         Volatile.Write(ref _cpuReadAtMs, nowMs);
         _cpuNsAtRead = cpuNs;
     }
@@ -103,10 +110,10 @@ public sealed unsafe partial class Reactor
         return Math.Min(firstLoad, secondLoad) > own - ForwardGapPercent ? null : firstLoad <= secondLoad ? first : second;
     }
 
-    // Its last reading; none for a reactor that is stopping, stuck in something (its tick overdue), or out of group ids.
+    // Its last reading; none for a reactor that is stopping, stuck in something (its tick overdue), or out of group ids then.
     private int LoadAsTarget(Reactor? reactor)
         => reactor is null || reactor._stopRequested || NowMs - Volatile.Read(ref reactor._cpuReadAtMs) > ReadingStaleMs
-            || (reactor._incremental && Volatile.Read(ref reactor._freeGidCount) <= 0)
+            || (reactor._incremental && Volatile.Read(ref reactor._gidsLeftAtRead) <= 0)
             ? int.MaxValue
             : Volatile.Read(ref reactor._cpuPercent);
 

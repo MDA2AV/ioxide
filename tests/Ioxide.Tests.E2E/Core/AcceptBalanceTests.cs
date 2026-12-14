@@ -16,7 +16,7 @@ internal static class AcceptBalanceTests
         {
             runner.Test($"accept balance: a busy reactor hands what it accepts to the others, which serve it ({mode})", () =>
             {
-                using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()), moves: false);
+                using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()));
                 using var busy = new BusyReactor(fleet.A);
                 BusyReactor.AwaitReading(fleet.A);
 
@@ -36,7 +36,7 @@ internal static class AcceptBalanceTests
 
             runner.Test($"accept balance: a reactor that stops with sockets on their way to it closes them, and its stop ends ({mode})", () =>
             {
-                using var fleet = new MoveFleet(2, MoveFleet.Tell, On(config()), moves: false);
+                using var fleet = new MoveFleet(2, MoveFleet.Tell, On(config()));
                 using var busy = new BusyReactor(fleet.A);
                 BusyReactor.AwaitReading(fleet.A);
 
@@ -67,9 +67,9 @@ internal static class AcceptBalanceTests
 
         runner.Test("accept balance: a reactor with no group id left is handed nothing, and the busy one serves what it accepts itself", () =>
         {
-            using var fleet = new MoveFleet(2, MoveFleet.Tell, On(MoveFleet.Incremental(room: 4)), moves: false);
+            using var fleet = new MoveFleet(2, MoveFleet.Tell, On(MoveFleet.Incremental(room: 4)));
             (Socket Client, TcpConnection _)[] onB = Enumerable.Range(0, 4).Select(_ => fleet.Connect(fleet.B)).ToArray();
-            Assert.Equal(0, Moves.RoomOn(fleet.B));
+            Assert.Equal(0, FreeGidsOf(fleet.B)!.Count);
             using var busy = new BusyReactor(fleet.A);
             BusyReactor.AwaitReading(fleet.A);
 
@@ -113,4 +113,7 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_cpuReadAtMs")]
     private static extern ref long CpuReadAtOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_freeGids")]
+    private static extern ref Stack<ushort>? FreeGidsOf(Reactor reactor);
 }

@@ -466,7 +466,7 @@ internal static class PipeCompleteTests
             {
                 await Task.Delay(5);
             }
-            await new ReactorSwitch(connection.RingHost);
+            await new ReactorSwitch(connection.Reactor);
             pipe.Output.Complete();
             completed.TrySetResult(true);
         }, Config, r => TlsService.Start(r, options));
@@ -933,7 +933,7 @@ internal static class PipeCompleteTests
     // same life 300 ms on, and goes once the client has read it all, the alert out.
     private static void DescriptorHeld(Mode mode)
     {
-        var returned = new TaskCompletionSource<TlsConnectionDualPipe?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var returned = new TaskCompletionSource<(TlsConnectionDualPipe Pipe, TcpConnection Connection)?>(TaskCreationOptions.RunContinuationsAsynchronously);
         Ending ending = Serve(mode, async (pipe, connection, _) =>
         {
             if (TcpSockets.SendBuffer(connection.ClientFd) < 2 * Unsent)
@@ -945,17 +945,17 @@ internal static class PipeCompleteTests
             await pipe.Output.FlushAsync();
             TcpSockets.SetSendBuffer(connection.ClientFd, 4096);
             pipe.Output.Complete();
-            returned.TrySetResult((TlsConnectionDualPipe)pipe);
+            returned.TrySetResult(((TlsConnectionDualPipe)pipe, connection));
         }, large: false, receiveBuffer: 64 * 1024, clientSide: client =>
         {
             Assert.True(returned.Task.Wait(10_000), "the handler never completed its writer");
-            if (returned.Task.Result is not { } pipe)
+            if (returned.Task.Result is not ({ } pipe, { } connection))
             {
                 return default;
             }
             client.HalfClose();
             // Once the reactor has the client's FIN, its teardown has recycled the connection or waits for the alert.
-            Assert.True(SpinWait.SpinUntil(() => !pipe.IsValid() || CloseAfterSendOf(pipe.Connection), 5_000), "the client's FIN never reached the connection");
+            Assert.True(SpinWait.SpinUntil(() => !pipe.IsValid() || CloseAfterSendOf(connection), 5_000), "the client's FIN never reached the connection");
             Assert.True(pipe.IsValid(), "the connection was recycled, its descriptor closed, with its close_notify still on the ring");
             Ending ending = client.Drain(slow: false);
             Assert.True(SpinWait.SpinUntil(() => !pipe.IsValid(), 5_000), "the connection was never let go once its close_notify was out");

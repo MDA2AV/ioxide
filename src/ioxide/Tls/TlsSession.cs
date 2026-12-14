@@ -657,7 +657,7 @@ public sealed unsafe class TlsSession : IDisposable
     /// written and not flushed isn't sent, and then no close_notify goes before the FIN, so a cut answer isn't certified
     /// whole. After a client record failed to decrypt, BoringSSL's fatal alert goes in place of the close_notify, unless
     /// records were left unflushed. For a handler that writes with <see cref="Write"/>, as <see cref="Dispose"/> sends no
-    /// close_notify. Reactor thread only: from another, switch to it first (<c>await new ReactorSwitch(connection.RingHost)</c>).
+    /// close_notify. Reactor thread only: from another, switch to it first (<c>await new ReactorSwitch(connection.Reactor)</c>).
     /// </summary>
     public void ShutdownWrite() => EndWrites(default, closeNotify: !_conn.HasUnflushed);
 
@@ -735,7 +735,7 @@ public sealed unsafe class TlsSession : IDisposable
     }
 
     // A TLS pipe's cancel, from any thread: a close_notify after what was flushed, then the TCP abort.
-    internal void CancelEnd() => _conn.RingHost.ScheduleOnReactor(s_cancelEnd, this);
+    internal void CancelEnd() => _conn.Reactor.ScheduleOnReactor(s_cancelEnd, this);
 
     private static readonly Action<object?> s_cancelEnd = static state => ((TlsSession)state!).CancelEndOnReactor();
 

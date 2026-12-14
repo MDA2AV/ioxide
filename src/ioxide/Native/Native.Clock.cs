@@ -12,8 +12,8 @@ namespace ioxide;
 /// to the code it calls as nowMs.
 /// </summary>
 public static unsafe partial class Native {
-    private const int CLOCK_THREAD_CPUTIME_ID = 3;
     private const int CLOCK_MONOTONIC_COARSE = 6;
+    private const int CLOCK_THREAD_CPUTIME_ID = 3;
     private const int RTLD_LAZY   = 1;
     private const int RTLD_NOLOAD = 4;   // the same on glibc and musl
 

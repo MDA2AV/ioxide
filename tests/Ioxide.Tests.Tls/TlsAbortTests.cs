@@ -111,7 +111,7 @@ internal static class TlsAbortTests
     {
         var disposed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         bool finStillToCome = false;
-        TlsConnectionDualPipe pipe = Serve(kernelTx, out Task<bool> kernelTxRan, async (pipe, connection) =>
+        (TlsConnectionDualPipe pipe, TcpConnection served) = Serve(kernelTx, out Task<bool> kernelTxRan, async (pipe, connection) =>
         {
             pipe.Output.Write(new byte[Body]);
             await pipe.Output.FlushAsync();   // let go by the abort, the send still out
@@ -123,7 +123,7 @@ internal static class TlsAbortTests
             for (int i = 0; i < 5_000 && Moves.FlushOutstandingOf(connection); i++)
             {
                 await Task.Delay(1);
-                await new ReactorSwitch(connection.RingHost);
+                await new ReactorSwitch(connection.Reactor);
             }
             finStillToCome = !Moves.WriteShutdownDoneOf(connection);
             disposed.TrySetResult($"released with the send out {outAtRelease}, send over at dispose {!Moves.FlushOutstandingOf(connection)}, "
@@ -134,11 +134,11 @@ internal static class TlsAbortTests
         {
             (long got, string end, bool closeNotify) = client.ReadToEnd(atBytes: 1024 * 1024, then: () =>
             {
-                if (!Moves.FlushOutstandingOf(pipe.Connection))
+                if (!Moves.FlushOutstandingOf(served))
                 {
                     throw new SkipException("the socket took the whole body before the client read 1 MiB, so no flush was out at the abort");
                 }
-                pipe.Connection.Abort();
+                served.Abort();
             });
 
             Assert.True(kernelTxRan.Wait(5_000) && kernelTxRan.Result == kernelTx, $"the session ran {(kernelTxRan.Result ? "kTLS TX" : "BoringSSL")}, not what the test asked for");
@@ -171,11 +171,11 @@ internal static class TlsAbortTests
 
     // A TLS server whose handler, once the client has said "go", runs answer and then disposes its pipe. Returns the pipe of
     // the client's connection, and the client.
-    private static TlsConnectionDualPipe Serve(bool kernelTx, out Task<bool> kernelTxRan, Func<TlsConnectionDualPipe, TcpConnection, Task> answer, out Client client)
+    private static (TlsConnectionDualPipe Pipe, TcpConnection Connection) Serve(bool kernelTx, out Task<bool> kernelTxRan, Func<TlsConnectionDualPipe, TcpConnection, Task> answer, out Client client)
     {
         (string certPath, string keyPath) = TestCert.Ensure();
         var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = kernelTx };
-        var serving = new TaskCompletionSource<TlsConnectionDualPipe>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var serving = new TaskCompletionSource<(TlsConnectionDualPipe, TcpConnection)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var ran = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         kernelTxRan = ran.Task;
         var config = new ServerConfig
@@ -196,7 +196,7 @@ internal static class TlsAbortTests
                 pipe = new TlsConnectionDualPipe(connection, session);
                 ReadResult asked = await pipe.Input.ReadAsync();
                 pipe.Input.AdvanceTo(asked.Buffer.End);
-                serving.TrySetResult(pipe);
+                serving.TrySetResult((pipe, connection));
                 await answer(pipe, connection);
             }
             catch

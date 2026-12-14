@@ -81,7 +81,6 @@ public sealed unsafe partial class Reactor
         if (_tcpEnabled)
         {
             AddTicker(TcpSweep);
-            JoinFleet();
             JoinAcceptFleet();
         }
 
@@ -95,8 +94,6 @@ public sealed unsafe partial class Reactor
             LeaveAcceptFleet();   // first: no socket is handed to it while OnFault runs
 
             // A refused ring takes no op from here on, from OnFault on this thread either, where one would reach no ring.
-            // Only then: after any other fault a connection handed over while OnFault runs is still taken, for the teardown
-            // to close.
             if (_ring is null)
             {
                 _stopRequested = true;
@@ -163,8 +160,7 @@ public sealed unsafe partial class Reactor
             CancelClientOps();
         }
 
-        return (TcpLive == 0 && Volatile.Read(ref _arriving) == 0 && Volatile.Read(ref _givenAway) == 0 && _opFreeTop == _opTargets.Length)
-            || Native.MonotonicMs >= deadlineMs;
+        return (TcpLive == 0 && _opFreeTop == _opTargets.Length) || Native.MonotonicMs >= deadlineMs;
     }
 
     // The clients stop, then every socket closes, ending every read, write and wait on one; Teardown runs it for a
@@ -203,7 +199,6 @@ public sealed unsafe partial class Reactor
         _stopRequested = true;
         _loopOver = true;   // nor does TcpSweepClose cancel a recv: the ring may take no more SQEs
         CloseAll();
-        LeaveFleet();
         LeaveAcceptFleet();
 
         // Taken away before it is closed, and its writers waited out: closing under one would

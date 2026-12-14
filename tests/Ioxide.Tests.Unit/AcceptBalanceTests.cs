@@ -212,6 +212,6 @@ internal static class AcceptBalanceTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_postsClosed")]
     private static extern ref bool PostsClosedOf(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_freeGidCount")]
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_gidsLeftAtRead")]
     private static extern ref int FreeGidsOf(Reactor reactor);
 }
