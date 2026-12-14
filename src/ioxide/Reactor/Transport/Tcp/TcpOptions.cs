@@ -160,6 +160,24 @@ public sealed record TcpOptions
     public int SendTimeoutMs { get; init; } = 60_000;
 
     /// <summary>
+    /// The requests after which a connection's protocol ends it gracefully; 0, the default, sets no limit. ioxide parses no
+    /// protocol: the one on the connection counts them (<see cref="TcpConnection.CountRequest"/>), and the client comes
+    /// back on a new connection.
+    /// </summary>
+    /// <remarks>
+    /// A new connection is placed afresh, so the load of clients that keep theirs spreads over the reactors with time,
+    /// which placing them once can't do, for a reconnect, and a TLS handshake, each time.
+    /// </remarks>
+    public int MaxRequestsPerConnection { get; init; }
+
+    /// <summary>
+    /// The age, in milliseconds from its accept, past which a connection's next request is its last, as for
+    /// <see cref="MaxRequestsPerConnection"/>; 0, the default, sets no limit. Looked at only as a request is counted: a
+    /// connection idle past it stays until its next request, or until <see cref="ReadTimeoutMs"/> closes it.
+    /// </summary>
+    public int MaxConnectionAgeMs { get; init; }
+
+    /// <summary>
     /// Let a busy reactor give connections to one that is not, among those sharing the <see cref="ServerConfig"/>. Off by
     /// default.
     ///

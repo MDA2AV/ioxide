@@ -165,6 +165,11 @@
     awaiters and queued work), reset state, and push to the pool (capped by <code>PoolMax</code>; beyond it, native
     memory is freed). Pooled connections keep their slab and buffer-ring allocations across
     lives.</p>
+    <p id="keep-alive">A keep-alive limit, off by default, ends a connection gracefully after
+    <code>Tcp.MaxRequestsPerConnection</code> requests, or at its first request past <code>Tcp.MaxConnectionAgeMs</code>
+    from its accept. The protocol on it counts them (<code>conn.CountRequest()</code>): <code>ioxide.http2</code> sends
+    GOAWAY, an HTTP/1 server <code>Connection: close</code>. The client's new connection is placed afresh, so the load
+    of long-lived clients spreads over the reactors with time, for a reconnect, and a TLS handshake, each time.</p>
 
     <h2 id="rebalance">Connections that change reactors</h2>
     <p>The kernel spreads connections over the listeners as they connect, so the busy ones can end up
@@ -253,6 +258,8 @@
       <tr><td><code>Tcp.RecvQueueEntries</code></td><td>128</td><td>shared mode: per-connection slice queue depth; each queued slice holds a recv buffer; overflow closes the connection and readers see an error</td></tr>
       <tr><td><code>Tcp.RecvQueuePauseAt</code></td><td>32</td><td>shared mode: slices queued at which a connection's recv pauses, and what its peer sends waits in the kernel; a recv can bring about 99 more in a batch, so leave about 100 entries past it</td></tr>
       <tr><td><code>Tcp.RecvQueueResumeAt</code></td><td>16</td><td>shared mode: slices queued at or under which the paused recv is armed again, as the handler reads; past it, a recv that ended stays down too</td></tr>
+      <tr><td><code>Tcp.MaxRequestsPerConnection</code></td><td>0</td><td>requests after which a connection's protocol <a href="#keep-alive">ends it gracefully</a>; 0 = no limit</td></tr>
+      <tr><td><code>Tcp.MaxConnectionAgeMs</code></td><td>0</td><td>age from accept past which a connection's next request is its last; 0 = no limit</td></tr>
       <tr><td><code>Tcp.Rebalance</code></td><td>false</td><td>a busy reactor gives <a href="#rebalance">connections to one that is not</a></td></tr>
       <tr><td><code>Tcp.RebalanceIntervalMs</code></td><td>60000</td><td>how often the reactors look at their loads together, with <code>Tcp.Rebalance</code>; at least three ticks</td></tr>
       <tr><td><code>Udp.Ports</code></td><td>[]</td><td>raw UDP sockets; datagrams reach <code>Reactor.OnDatagram</code></td></tr>

@@ -15,6 +15,33 @@ public sealed unsafe partial class TcpConnection
     /// <summary>The listener port this connection was accepted on; set per accept.</summary>
     public ushort ListenerPort { get; internal set; }
 
+    // The reactor's NowMs at accept, and the requests counted since, up to the limit: the connection's keep-alive limit
+    // (CountRequest).
+    internal long AcceptedMs;
+    private int _requests;
+
+    /// <summary>
+    /// Counts a request on this connection, and says whether it is to be the last: true once the connection has counted
+    /// <see cref="TcpOptions.MaxRequestsPerConnection"/>, this one included, or is
+    /// <see cref="TcpOptions.MaxConnectionAgeMs"/> old, and from then on. With neither set, the default, it is false.
+    /// </summary>
+    /// <remarks>
+    /// For the protocol on the connection, from its handler, once per request: ioxide itself never ends a connection for
+    /// it. An HTTP/1 server answers a request that is the last with <c>Connection: close</c>, and ends the connection after
+    /// that answer as for a client's <c>Connection: close</c>: its handler returns, and the FIN follows what it flushed.
+    /// <c>ioxide.http2</c> counts each stream, and at the last sends GOAWAY.
+    /// </remarks>
+    public bool CountRequest()
+    {
+        TcpOptions tcp = _reactor.Tcp;
+        if (_requests < tcp.MaxRequestsPerConnection)
+        {
+            _requests++;   // up to the limit, where it stays: true from then on, however many follow
+        }
+        return (tcp.MaxRequestsPerConnection > 0 && _requests == tcp.MaxRequestsPerConnection)
+            || (tcp.MaxConnectionAgeMs > 0 && _reactor.NowMs - AcceptedMs >= tcp.MaxConnectionAgeMs);
+    }
+
     /// <summary>
     /// The reader currently holding recv buffers taken out of this connection's queue, if any.
     /// </summary>
@@ -500,6 +527,7 @@ public sealed unsafe partial class TcpConnection
         IncrementalMode = false;
         SendOpFlags = 0x100;   // MSG_WAITALL; a kTLS connection re-sets this per handshake
         ListenerPort = 0;
+        _requests = 0;
     }
 
     public void Dispose()

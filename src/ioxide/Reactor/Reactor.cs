@@ -79,6 +79,8 @@ public sealed unsafe partial class Reactor
     private readonly bool _tcpEnabled;
     private readonly UdpOptions _udp;
 
+    internal TcpOptions Tcp => _tcp;
+
     // TcpConnection pool, reactor-thread-only. PoolMax × WriteSlabSize × ReactorCount bounds
     // the reserved native memory.
     private readonly int _poolMax;

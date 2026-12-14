@@ -457,6 +457,7 @@ public sealed unsafe partial class Reactor
             Track(conn);
             conn.InitRefs();
             conn.ListenerPort = PortOf(listenFd);
+            conn.AcceptedMs = NowMs;   // TcpOptions.MaxConnectionAgeMs runs from here
             conn.BindSendOpFlags(_sendOpFlags);   // TcpOptions.SendWaitAll; the kTLS handoff clears it
             SubmitRecvMultishot(conn, (ushort)conn.TagGen, bgid);
 

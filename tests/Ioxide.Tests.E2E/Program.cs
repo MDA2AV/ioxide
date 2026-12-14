@@ -102,6 +102,7 @@ internal static class Program
         Http2StreamedFaultTests.Register(runner);
         Http2BufferedFaultTests.Register(runner);
         Http2PeerGoAwayWireTests.Register(runner);
+        Http2KeepAliveLimitTests.Register(runner);
         StreamedPeerGoneTests.Register(runner);
         EarlyAnswerTests.Register(runner);
         Http3EarlyAnswerTests.Register(runner);
