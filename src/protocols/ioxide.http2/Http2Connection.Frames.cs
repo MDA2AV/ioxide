@@ -235,9 +235,9 @@ public sealed partial class Http2Connection
 
         if (!open)
         {
-            if (_peerGoingAway)
+            if (_goingAway)
             {
-                // A stream opened after the client's GOAWAY would hold open a connection that is closing. Its block
+                // A stream opened after either side's GOAWAY would hold open a connection that is closing. Its block
                 // is decoded aside, as HPACK must be, and it is reset with REFUSED_STREAM, which tells the client
                 // that nothing of it was processed, so it may send it again on another connection (RFC 9113 8.7).
                 _discardBlock.StreamId = header.StreamId;
@@ -263,6 +263,11 @@ public sealed partial class Http2Connection
             // Only the block that opens a stream can say there is no body. An END_STREAM on a later
             // one ends trailers, which come after a body, empty or not.
             pending.HasBody = (header.Flags & FrameFlags.EndStream) == 0;
+
+            if (_limitedConnection?.CountRequest() == true)
+            {
+                GoAwayAtLimit();   // this stream is the connection's last
+            }
         }
         else if (pending!.RequestEnded)
         {
@@ -913,7 +918,7 @@ public sealed partial class Http2Connection
             return;
         }
 
-        _peerGoingAway = true;
+        _goingAway = true;
     }
 
     private void HandleRstStream(in FrameHeader header, ReadOnlySpan<byte> payload)

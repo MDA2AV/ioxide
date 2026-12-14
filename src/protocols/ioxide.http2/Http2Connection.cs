@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.Pipelines;
 using System.Runtime.CompilerServices;
+using ioxide.tls;
 
 namespace ioxide.http2;
 
@@ -23,6 +24,10 @@ namespace ioxide.http2;
 /// It speaks to an <see cref="IDuplexPipe"/> and knows nothing about TLS: hand it a
 /// <c>TcpConnectionDualPipe</c> for h2c or a <c>TlsConnectionDualPipe</c> for h2 over TLS, and the
 /// protocol code is identical either way.
+///
+/// Given the connection or one of ioxide's two pipes, it keeps the connection's keep-alive limit
+/// (<see cref="TcpOptions.MaxRequestsPerConnection"/>, <see cref="TcpOptions.MaxConnectionAgeMs"/>): each stream counts
+/// as a request, and at the last it sends GOAWAY, serves the streams up to it, and closes.
 ///
 /// Given the connection, or a pipe that says its host (<see cref="IRingHostedPipe"/>: ioxide's two pipes, and a
 /// wrapper that passes theirs through), it follows the connection to whichever reactor that is on
@@ -107,8 +112,16 @@ public sealed partial class Http2Connection : IDisposable
     private bool _disposed;
     private bool _failed;
 
-    // The client has sent GOAWAY(NO_ERROR): it waits for the streams it has open, and the connection closes once they are done.
-    private bool _peerGoingAway;
+    // The client has sent GOAWAY(NO_ERROR), or the keep-alive limit had us send ours (GoAwayAtLimit): new streams are
+    // refused, and the connection closes once those open are done.
+    private bool _goingAway;
+
+    // The connection beneath ioxide's own pipes when it has a keep-alive limit: each stream counts toward it
+    // (TcpConnection.CountRequest). Null without one, and over a pipe of another kind.
+    private readonly TcpConnection? _limitedConnection;
+
+    // The last stream the keep-alive limit's GOAWAY named: no later GOAWAY names a higher one (RFC 9113 6.8).
+    private int _lastStream = int.MaxValue;
 
     // That close (CloseIfDrained): the stack completes its output once the pump has sent our GOAWAY (EndTurn), and until
     // then the read loop reads on, dropping what it reads (RunAsync).
@@ -166,6 +179,8 @@ public sealed partial class Http2Connection : IDisposable
     {
         _pipe = pipe;
         _host = (pipe as IRingHostedPipe)?.RingHost;
+        TcpConnection? connection = (pipe as TcpConnectionDualPipe)?.Connection ?? (pipe as TlsConnectionDualPipe)?.Connection;
+        _limitedConnection = connection is { HasKeepAliveLimit: true } ? connection : null;
         _options = options ?? new Http2Options();
         _decoder = new HpackDecoder();
         _initialStreamWindow = Math.Max(_options.InitialWindowSize, DefaultWindow);
@@ -341,8 +356,8 @@ public sealed partial class Http2Connection : IDisposable
                     // to the peer without a write of its own.
                     FireBodyWakes();
 
-                    // After the client's GOAWAY, this pass may have ended the last of its streams, or it had none.
-                    if (_peerGoingAway)
+                    // After either side's GOAWAY, this pass may have ended the last of the client's streams, or it had none.
+                    if (_goingAway)
                     {
                         CloseIfDrained();
                     }
@@ -620,16 +635,17 @@ public sealed partial class Http2Connection : IDisposable
             _ = FlushDetachedAsync();
         }
 
-        if (_peerGoingAway)
+        if (_goingAway)
         {
             CloseIfDrained();   // this may have been the last stream the client waits on
         }
     }
 
     /// <summary>
-    /// After the client's GOAWAY(NO_ERROR): once none of its streams is left, none arriving and none being
-    /// answered, the connection closes. A GOAWAY of ours goes first, as RFC 9113 6.8 asks of a receiver with
-    /// no more use for the connection, and its last stream is the highest the client opened.
+    /// After a GOAWAY(NO_ERROR), the client's or ours at the keep-alive limit: once none of the client's streams is
+    /// left, none arriving and none being answered, the connection closes. A GOAWAY of ours goes first, as RFC 9113 6.8
+    /// asks of a receiver with no more use for the connection, and its last stream is the highest the client opened, up
+    /// to the one the limit's named.
     /// </summary>
     private void CloseIfDrained()
     {

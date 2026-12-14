@@ -60,6 +60,7 @@ internal static class Program
         AdapterParkTests.Register(runner);
         WaiterSlotTests.Register(runner);
         SendClockTests.Register(runner);
+        KeepAliveLimitTests.Register(runner);
         ConnectionSlotTests.Register(runner);
         AbortedFlushDrainTests.Register(runner);
         ConnectionMoveTests.Register(runner);

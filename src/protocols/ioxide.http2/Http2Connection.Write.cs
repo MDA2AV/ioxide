@@ -207,7 +207,7 @@ public sealed partial class Http2Connection
         }
         else if (_completeWhenSent && !_flushing && !_disposed)
         {
-            // The GOAWAY of the close after the client's is sent, with nothing queued behind it (CloseIfDrained). Completing
+            // The GOAWAY of the graceful close is sent, with nothing queued behind it (CloseIfDrained). Completing
             // the output ends the writing: over ioxide's pipes a FIN after what was sent, over TLS behind a close_notify.
             // Nothing more goes out. The read side stays open: the read loop ends at the client's next frame.
             _completeWhenSent = false;
@@ -352,14 +352,30 @@ public sealed partial class Http2Connection
 
     private void GoAway(uint errorCode)
     {
+        StageGoAway(errorCode);
+        _failed = true;
+    }
+
+    // The keep-alive limit is reached at the stream just opened (TcpConnection.CountRequest). The client hears it at once
+    // and opens its next streams on a new connection; those it opened before it heard are refused, to be sent again there.
+    // This one closes once the streams up to here are done (CloseIfDrained).
+    private void GoAwayAtLimit()
+    {
+        _lastStream = _highestStream;
+        StageGoAway(Http2Error.NoError);
+        _goingAway = true;
+    }
+
+    private void StageGoAway(uint errorCode)
+    {
         Span<byte> frame = stackalloc byte[FrameHeader.Size + 8];
         new FrameHeader(8, FrameType.GoAway, FrameFlags.None, 0).Write(frame);
         // RFC 9113 6.8: the highest stream that was or might be processed, so the client knows which of its
-        // requests it may retry elsewhere. Refused ones are among them, and REFUSED_STREAM already said so.
-        BinaryPrimitives.WriteUInt32BigEndian(frame[FrameHeader.Size..], (uint)_highestStream);
+        // requests it may retry elsewhere. Refused ones are among them, and REFUSED_STREAM already said so, up to
+        // the one the keep-alive limit's GOAWAY named.
+        BinaryPrimitives.WriteUInt32BigEndian(frame[FrameHeader.Size..], (uint)Math.Min(_highestStream, _lastStream));
         BinaryPrimitives.WriteUInt32BigEndian(frame[(FrameHeader.Size + 4)..], errorCode);
         Stage(frame);
-        _failed = true;
     }
 
     private static readonly byte[] StatusName = ":status"u8.ToArray();
@@ -513,7 +529,7 @@ public sealed partial class Http2Connection
             _responseWindows.Remove(writer.StreamId);
             _writerPool.Push(writer);
 
-            if (_peerGoingAway)
+            if (_goingAway)
             {
                 CloseIfDrained();   // the rest went out once credited, which may come long after its stream was retired
             }
