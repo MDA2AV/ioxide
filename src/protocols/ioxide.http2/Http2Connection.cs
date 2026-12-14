@@ -26,8 +26,12 @@ namespace ioxide.http2;
 /// protocol code is identical either way.
 ///
 /// Given the connection or one of ioxide's two pipes, it keeps the connection's keep-alive limit
-/// (<see cref="TcpOptions.MaxRequestsPerConnection"/>, <see cref="TcpOptions.MaxConnectionAgeMs"/>): each stream counts
-/// as a request, and at the last it sends GOAWAY, serves the streams up to it, and closes.
+/// (<see cref="TcpOptions.MaxRequestsPerConnection"/>, <see cref="TcpOptions.MaxConnectionAgeMs"/>). Each stream counts
+/// as a request, and at the last the connection shuts down as RFC 9113 6.8 asks: a GOAWAY that names no stream yet, then
+/// a PING. The streams the client opens until it answers the PING are served, its ACK draws a GOAWAY naming the last of
+/// them, one opened after that is refused, and the connection closes once they are done. A client that never answers
+/// the PING is served on, as without a limit, until it closes the connection or <c>TcpOptions.ReadTimeoutMs</c> finds
+/// it quiet.
 ///
 /// Given the connection, or a pipe that says its host (<see cref="IRingHostedPipe"/>: ioxide's two pipes, and a
 /// wrapper that passes theirs through), it follows the connection to whichever reactor that is on
@@ -112,15 +116,19 @@ public sealed partial class Http2Connection : IDisposable
     private bool _disposed;
     private bool _failed;
 
-    // The client has sent GOAWAY(NO_ERROR), or the keep-alive limit had us send ours (GoAwayAtLimit): new streams are
+    // The client has sent GOAWAY(NO_ERROR), or the keep-alive limit's PING came back (HandlePing): new streams are
     // refused, and the connection closes once those open are done.
     private bool _goingAway;
 
-    // The connection beneath ioxide's own pipes when it has a keep-alive limit: each stream counts toward it
-    // (TcpConnection.CountRequest). Null without one, and over a pipe of another kind.
-    private readonly TcpConnection? _limitedConnection;
+    // The connection beneath ioxide's own pipes, which counts each stream toward its keep-alive limit
+    // (TcpConnection.CountRequest). Null over a pipe of another kind.
+    private readonly TcpConnection? _connection;
 
-    // The last stream the keep-alive limit's GOAWAY named: no later GOAWAY names a higher one (RFC 9113 6.8).
+    // The keep-alive limit is reached: its GOAWAY naming no stream and its PING are out (GoAwayAtLimit), and the PING's
+    // ACK names the last stream (HandlePing).
+    private bool _limitReached;
+
+    // The last stream, named as the keep-alive limit's PING came back: no later GOAWAY names one past it (RFC 9113 6.8).
     private int _lastStream = int.MaxValue;
 
     // That close (CloseIfDrained): the stack completes its output once the pump has sent our GOAWAY (EndTurn), and until
@@ -179,8 +187,7 @@ public sealed partial class Http2Connection : IDisposable
     {
         _pipe = pipe;
         _host = (pipe as IRingHostedPipe)?.RingHost;
-        TcpConnection? connection = (pipe as TcpConnectionDualPipe)?.Connection ?? (pipe as TlsConnectionDualPipe)?.Connection;
-        _limitedConnection = connection is { HasKeepAliveLimit: true } ? connection : null;
+        _connection = (pipe as TcpConnectionDualPipe)?.Connection ?? (pipe as TlsConnectionDualPipe)?.Connection;
         _options = options ?? new Http2Options();
         _decoder = new HpackDecoder();
         _initialStreamWindow = Math.Max(_options.InitialWindowSize, DefaultWindow);
@@ -204,7 +211,7 @@ public sealed partial class Http2Connection : IDisposable
     /// <see cref="IRingHostedPipe"/> through from ioxide's pipe. Given a pipe that says its host, as ioxide's own pipes do,
     /// the stack follows that pipe's connection whatever host it is given.
     ///
-    /// After a client's GOAWAY the stack ends its writing by completing the pipe's output once its own GOAWAY is out,
+    /// After a graceful GOAWAY the stack ends its writing by completing the pipe's output once its own GOAWAY is out,
     /// unless the client has gone first. Over ioxide's own pipes that is a FIN after what was sent, over TLS behind a
     /// close_notify; a wrapper passes Complete through to ioxide's writer for it.
     ///
@@ -642,10 +649,10 @@ public sealed partial class Http2Connection : IDisposable
     }
 
     /// <summary>
-    /// After a GOAWAY(NO_ERROR), the client's or ours at the keep-alive limit: once none of the client's streams is
-    /// left, none arriving and none being answered, the connection closes. A GOAWAY of ours goes first, as RFC 9113 6.8
-    /// asks of a receiver with no more use for the connection, and its last stream is the highest the client opened, up
-    /// to the one the limit's named.
+    /// After the client's GOAWAY(NO_ERROR), or the ACK of the keep-alive limit's PING: once none of the client's
+    /// streams is left, none arriving and none being answered, the connection closes. A GOAWAY of ours goes first, as
+    /// RFC 9113 6.8 asks of a receiver with no more use for the connection, and its last stream is the highest the
+    /// client opened, up to the one named at that ACK.
     /// </summary>
     private void CloseIfDrained()
     {

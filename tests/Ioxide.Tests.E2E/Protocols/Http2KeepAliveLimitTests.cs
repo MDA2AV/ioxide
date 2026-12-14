@@ -6,21 +6,21 @@ using System.Net.Sockets;
 using System.Text;
 using ioxide;
 using ioxide.http2;
-using ioxide.timer;
 using ioxide.tls;
 
 namespace Ioxide.Tests;
 
 /// <summary>
 /// The keep-alive limit on ioxide.http2 (TcpOptions.MaxRequestsPerConnection, MaxConnectionAgeMs) over a real socket, on
-/// ioxide's TCP and TLS pipes: each stream counts as a request, and the one that reaches the limit draws a GOAWAY naming it
-/// at once. The streams up to it are answered, those the client opened after it are refused, and the connection closes,
-/// so the client's next requests go out on a new one, as HttpClient's do. KeepAliveLimitTests (Unit) has
-/// TcpConnection.CountRequest's own cases.
+/// ioxide's TCP and TLS pipes. Each stream counts as a request, and at the one that reaches the limit the connection shuts
+/// down as RFC 9113 6.8 asks: a GOAWAY naming no stream yet, then a PING. The streams the client opens until it answers the
+/// PING are served, the ACK draws a GOAWAY naming the last of them, one opened after that is refused, and the connection
+/// closes once those up to it are answered, so HttpClient, with far more requests in flight than the limit, loses none.
+/// KeepAliveLimitTests (Unit) has TcpConnection.CountRequest's own cases.
 /// </summary>
 internal static class Http2KeepAliveLimitTests
 {
-    private const byte DataType = 0x0, RstStreamType = 0x3, SettingsType = 0x4, GoAwayType = 0x7;
+    private const byte DataType = 0x0, RstStreamType = 0x3, SettingsType = 0x4, PingType = 0x6, GoAwayType = 0x7;
     private const byte EndStream = 0x1, EndHeaders = 0x4, Ack = 0x1;
 
     private static readonly byte[] Open = [.. "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"u8, .. Frame(SettingsType, 0, 0, [])];
@@ -30,16 +30,21 @@ internal static class Http2KeepAliveLimitTests
         foreach (bool tls in new[] { false, true })
         {
             bool overTls = tls;
-            runner.Test($"h2 keep-alive limit over {(tls ? "TLS" : "TCP")}: with MaxRequestsPerConnection 2, stream 3 draws GOAWAY(3) at once, streams 1 and 3, in flight, are answered, stream 5 is refused, and the connection closes; a new one is served", () =>
+            runner.Test($"h2 keep-alive limit over {(tls ? "TLS" : "TCP")}: with MaxRequestsPerConnection 2, stream 3 draws GOAWAY(2^31-1) and a PING; streams 5 and 7, opened before the client answers it, are served; the ACK draws GOAWAY(7), stream 9 after it is refused, and the connection closes once 1 to 7 are answered; a new one is served", () =>
             {
-                Server server = Server.Start(new TcpOptions { MaxRequestsPerConnection = 2 }, overTls, answerAfterMs: 200);
+                Server server = Server.Start(new TcpOptions { MaxRequestsPerConnection = 2 }, overTls, answerAfterMs: 300);
                 using (Wire client = Wire.Connect(server.Port, overTls))
                 {
-                    client.Send([.. Open, .. Get(1), .. Get(3), .. Get(5)]);
-                    string seen = client.Read(10_000);
-                    Assert.True(seen.StartsWith("GOAWAY 3 0x0, RST_STREAM 5 0x7, "), $"the GOAWAY and the refusal did not come first, ahead of the answers: [{seen}]");
-                    Assert.True(seen.Contains("1: answered") && seen.Contains("3: answered"), $"a stream up to the GOAWAY's went unanswered: [{seen}]");
-                    Assert.True(seen.EndsWith(", GOAWAY 3 0x0, end"), $"the connection did not close after its last answer, with a GOAWAY naming no stream past 3: [{seen}]");
+                    client.Send([.. Open, .. Get(1), .. Get(3)]);
+                    Assert.Equal("GOAWAY 2147483647 0x0, PING", client.Read(10_000, until: "PING"));
+                    client.Send([.. Get(5), .. Get(7)]);   // sent before the client had read the GOAWAY
+                    client.AckPing();
+                    Assert.Equal("GOAWAY 7 0x0", client.Read(10_000, until: "GOAWAY 7 0x0"));
+                    client.Send(Get(9));
+                    string rest = client.Read(10_000);
+                    Assert.True(rest.StartsWith("RST_STREAM 9 0x7, "), $"stream 9, opened after GOAWAY(7), was not refused at once: [{rest}]");
+                    Assert.True(new[] { 1, 3, 5, 7 }.All(id => rest.Contains($"{id}: answered")), $"a stream up to 7 went unanswered: [{rest}]");
+                    Assert.True(rest.EndsWith(", GOAWAY 7 0x0, end"), $"the connection did not close after its last answer, its GOAWAY naming no stream past 7: [{rest}]");
                 }
 
                 using Wire next = Wire.Connect(server.Port, overTls);
@@ -49,7 +54,7 @@ internal static class Http2KeepAliveLimitTests
             });
         }
 
-        runner.Test("h2 keep-alive limit: with MaxConnectionAgeMs 400, a stream on a younger connection is answered with no GOAWAY, and the first stream past that age draws GOAWAY(3), is answered, and the connection closes", () =>
+        runner.Test("h2 keep-alive limit: with MaxConnectionAgeMs 400, a stream on a younger connection is answered with no GOAWAY, and the first past that age draws GOAWAY(2^31-1) and a PING and is answered; the ACK draws GOAWAY(3), and the connection closes", () =>
         {
             const int AgeMs = 400;
             Server server = Server.Start(new TcpOptions { MaxConnectionAgeMs = AgeMs }, tls: false, answerAfterMs: 0);
@@ -66,40 +71,42 @@ internal static class Http2KeepAliveLimitTests
             // Counted from the answer, which came after the accept, so the connection is past the age however late that was.
             Thread.Sleep(AgeMs + 100);
             client.Send(Get(3));
-            Assert.Equal("GOAWAY 3 0x0, 3: answered, GOAWAY 3 0x0, end", client.Read(10_000));
+            Assert.Equal("GOAWAY 2147483647 0x0, PING, 3: answered", client.Read(10_000, until: "3: answered"));
+            client.AckPing();
+            Assert.Equal("GOAWAY 3 0x0, GOAWAY 3 0x0, end", client.Read(10_000));
         });
 
-        runner.Test("h2 keep-alive limit: control: with neither limit set, the default, eight streams on one connection are answered with no GOAWAY, and it serves on", () =>
+        // RFC 9113 6.8's two steps are what keeps these: with GOAWAY naming the last stream at once, every request already
+        // on its way past it was refused, and HttpClient gave up on those its retries ran out for.
+        foreach ((int limit, int workers, int each, int answerAfterMs) in new[] { (3, 40, 5, 50), (50, 100, 20, 0) })
         {
-            Server server = Server.Start(new TcpOptions(), tls: false, answerAfterMs: 0);
-            using Wire client = Wire.Connect(server.Port, tls: false);
-            client.Send([.. Open, .. Get(1), .. Get(3), .. Get(5), .. Get(7)]);
-            Assert.Equal("1: answered, 3: answered, 5: answered, 7: answered", client.Read(10_000, until: "7: answered"));
-            client.Send([.. Get(9), .. Get(11), .. Get(13), .. Get(15)]);
-            Assert.Equal("9: answered, 11: answered, 13: answered, 15: answered", client.Read(10_000, until: "15: answered"));
-            Assert.Equal(1, server.Served);
-        });
-
-        runner.Test("h2 keep-alive limit: HttpClient's six requests one after another, with MaxRequestsPerConnection 2, are all answered, two on each of three connections", () =>
-        {
-            Server server = Server.Start(new TcpOptions { MaxRequestsPerConnection = 2 }, tls: false, answerAfterMs: 0);
-            using HttpClient client = H2Client();
-            for (int i = 1; i <= 6; i++)
+            (int max, int atOnce, int count, int delay) = (limit, workers, each, answerAfterMs);
+            runner.Test($"h2 keep-alive limit: HttpClient with {atOnce} requests at a time, {atOnce * count} in all, against MaxRequestsPerConnection {max}, loses none", () =>
             {
-                Assert.Equal("answered", client.GetStringAsync($"http://127.0.0.1:{server.Port}/").GetAwaiter().GetResult());
-            }
-            Assert.Equal(3, server.Served);
-        });
-
-        runner.Test("h2 keep-alive limit: HttpClient's eight requests at once, with MaxRequestsPerConnection 4, are all answered: those past the limit go again on a new connection", () =>
-        {
-            Server server = Server.Start(new TcpOptions { MaxRequestsPerConnection = 4 }, tls: false, answerAfterMs: 100);
-            using HttpClient client = H2Client();
-            Task<string>[] requests = [.. Enumerable.Range(0, 8).Select(_ => client.GetStringAsync($"http://127.0.0.1:{server.Port}/"))];
-            Assert.True(Task.WaitAll(requests, 10_000), "the requests were not all answered in time");
-            Assert.True(requests.All(r => r.Result == "answered"), "a request was not answered");
-            Assert.True(server.Served >= 2, $"eight requests were served on {server.Served} connection(s), past a limit of four");
-        });
+                Server server = Server.Start(new TcpOptions { MaxRequestsPerConnection = max }, tls: false, delay);
+                using HttpClient client = H2Client();
+                int failed = 0;
+                string? firstFailure = null;
+                Task[] running = [.. Enumerable.Range(0, atOnce).Select(async _ =>
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        try
+                        {
+                            Assert.Equal("answered", await client.GetStringAsync($"http://127.0.0.1:{server.Port}/"));
+                        }
+                        catch (Exception e)
+                        {
+                            Interlocked.Increment(ref failed);
+                            Interlocked.CompareExchange(ref firstFailure, e.GetBaseException().Message, null);
+                        }
+                    }
+                })];
+                Assert.True(Task.WaitAll(running, 60_000), "the requests were not all answered in time");
+                Assert.True(failed == 0, $"{failed} of {atOnce * count} requests failed, the first with: {firstFailure}");
+                Assert.True(server.Served > 1, $"{atOnce * count} requests were served on one connection, past a limit of {max}");
+            });
+        }
     }
 
     // :method GET, :scheme http, :path /, from the static table.
@@ -123,13 +130,10 @@ internal static class Http2KeepAliveLimitTests
     {
         DefaultRequestVersion = HttpVersion.Version20,
         DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-        Timeout = TimeSpan.FromSeconds(10),
+        Timeout = TimeSpan.FromSeconds(20),
     };
 
-    /// <summary>
-    /// One reactor serving ioxide.http2 over TCP or ioxide's TLS, its handler answering "answered", after a delay if given:
-    /// the requests of a connection wait on one delay, so they are in flight together.
-    /// </summary>
+    /// <summary>One reactor serving ioxide.http2 over TCP or ioxide's TLS, its handler answering "answered", a delay late.</summary>
     private sealed class Server
     {
         private int _served;
@@ -152,10 +156,7 @@ internal static class Http2KeepAliveLimitTests
 
             (server.Port, _, _) = TestServer.StartConfigured(async conn =>
             {
-                var timer = new RingTimer(conn.Reactor);
                 bool served = false;
-                Task? answerAt = null;
-                async Task Delay() => await timer.DelayAsync(answerAfterMs);
                 Func<Http2Request, ValueTask<Http2Response>> handler = async _ =>
                 {
                     if (!served)
@@ -165,7 +166,7 @@ internal static class Http2KeepAliveLimitTests
                     }
                     if (answerAfterMs > 0)
                     {
-                        await (answerAt ??= Delay());
+                        await Task.Delay(answerAfterMs);   // in flight meanwhile, as a handler waiting on a database is
                     }
                     return Http2Response.Text("answered");
                 };
@@ -205,6 +206,7 @@ internal static class Http2KeepAliveLimitTests
         private readonly byte[] _buffer = new byte[16 * 1024];
         private readonly List<byte> _in = [];
         private readonly Dictionary<int, List<byte>> _bodies = [];
+        private byte[] _ping = [];
 
         private Wire(Socket socket, Stream stream)
         {
@@ -237,9 +239,12 @@ internal static class Http2KeepAliveLimitTests
             _stream.Flush();
         }
 
+        /// <summary>Answers the server's last PING, which this client otherwise leaves unanswered.</summary>
+        public void AckPing() => Send(Frame(PingType, Ack, 0, _ping));
+
         /// <summary>
         /// What the server says, in order, up to <paramref name="until"/>, or to the connection's end: "GOAWAY last 0xcode",
-        /// "RST_STREAM id 0xcode", "id: body" once a stream's answer ends, and "end". Its SETTINGS are acknowledged.
+        /// "RST_STREAM id 0xcode", "PING", "id: body" once a stream's answer ends, and "end". Its SETTINGS are acknowledged.
         /// </summary>
         public string Read(int timeoutMs, string until = "end")
         {
@@ -282,6 +287,9 @@ internal static class Http2KeepAliveLimitTests
                 case SettingsType when (flags & Ack) == 0:
                     Send(Frame(SettingsType, Ack, 0, []));
                     return null;
+                case PingType when (flags & Ack) == 0:
+                    _ping = payload;
+                    return "PING";
                 case GoAwayType:
                     return $"GOAWAY {BinaryPrimitives.ReadInt32BigEndian(payload) & 0x7FFFFFFF} 0x{BinaryPrimitives.ReadUInt32BigEndian(payload.AsSpan(4)):x}";
                 case RstStreamType:

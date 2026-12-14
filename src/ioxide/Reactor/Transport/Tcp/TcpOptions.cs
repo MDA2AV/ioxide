@@ -160,25 +160,20 @@ public sealed record TcpOptions
     public int SendTimeoutMs { get; init; } = 60_000;
 
     /// <summary>
-    /// The most requests a connection serves: its protocol ends it gracefully after the one that reaches this, and the
-    /// client comes back on a new connection. 0, the default, sets no limit. ioxide parses no protocol, so the protocol
-    /// counts them (<see cref="TcpConnection.CountRequest"/>): <c>ioxide.http2</c>, given the connection or one of
-    /// ioxide's pipes, counts each stream, and at the last sends GOAWAY, serves the streams up to it and closes; an HTTP/1
-    /// server answers the last with <c>Connection: close</c>. ioxide closes nothing for it itself.
+    /// The requests after which a connection's protocol ends it gracefully; 0, the default, sets no limit. ioxide parses no
+    /// protocol: the one on the connection counts them (<see cref="TcpConnection.CountRequest"/>), and the client comes
+    /// back on a new connection.
     /// </summary>
     /// <remarks>
-    /// A new connection is placed afresh: by the kernel, over the reactors' listeners, and with accept balancing
-    /// (<c>BalanceAccepts</c>) away from a busy reactor. So clients that keep their connections for long come back now
-    /// and then as new ones, and their load spreads over the reactors with time, which placing them once can't do. The
-    /// cost is a reconnect each time: a TCP handshake, and a TLS one.
+    /// A new connection is placed afresh, so the load of clients that keep theirs spreads over the reactors with time,
+    /// which placing them once can't do, for a reconnect, and a TLS handshake, each time.
     /// </remarks>
     public int MaxRequestsPerConnection { get; init; }
 
     /// <summary>
-    /// The age, in milliseconds from its accept, past which a connection's next request is its last, ended as for
-    /// <see cref="MaxRequestsPerConnection"/>, which says what that is for. 0, the default, sets no limit. It is looked
-    /// at as a request is counted, with no clock of its own: a connection idle past it stays until its next request, or
-    /// until <see cref="ReadTimeoutMs"/> closes it.
+    /// The age, in milliseconds from its accept, past which a connection's next request is its last, as for
+    /// <see cref="MaxRequestsPerConnection"/>; 0, the default, sets no limit. Looked at only as a request is counted: a
+    /// connection idle past it stays until its next request, or until <see cref="ReadTimeoutMs"/> closes it.
     /// </summary>
     public int MaxConnectionAgeMs { get; init; }
 

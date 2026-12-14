@@ -15,35 +15,32 @@ public sealed unsafe partial class TcpConnection
     /// <summary>The listener port this connection was accepted on; set per accept.</summary>
     public ushort ListenerPort { get; internal set; }
 
-    // The reactor's NowMs at accept, and the requests counted since: the connection's keep-alive limit (CountRequest).
+    // The reactor's NowMs at accept, and the requests counted since, up to the limit: the connection's keep-alive limit
+    // (CountRequest).
     internal long AcceptedMs;
     private int _requests;
 
     /// <summary>
     /// Counts a request on this connection, and says whether it is to be the last: true once the connection has counted
     /// <see cref="TcpOptions.MaxRequestsPerConnection"/>, this one included, or is
-    /// <see cref="TcpOptions.MaxConnectionAgeMs"/> old, and from then on. With neither set, the default, it counts nothing
-    /// and is false.
+    /// <see cref="TcpOptions.MaxConnectionAgeMs"/> old, and from then on. With neither set, the default, it is false.
     /// </summary>
     /// <remarks>
-    /// The protocol on the connection calls it, and ends the connection gracefully after the last request. An HTTP/1 server
-    /// calls it for each request, and answers one that is the last with <c>Connection: close</c> and ends the connection
-    /// after that answer, as it does for a client's <c>Connection: close</c>: its handler returns, and the FIN follows what
-    /// it flushed. <c>ioxide.http2</c> calls it for each stream, with a limit set, and sends GOAWAY at the last. ioxide
-    /// itself never ends a connection for it. From the connection's handler, one request at a time.
+    /// For the protocol on the connection, from its handler, once per request: ioxide itself never ends a connection for
+    /// it. An HTTP/1 server answers a request that is the last with <c>Connection: close</c>, and ends the connection after
+    /// that answer as for a client's <c>Connection: close</c>: its handler returns, and the FIN follows what it flushed.
+    /// <c>ioxide.http2</c> counts each stream, and at the last sends GOAWAY.
     /// </remarks>
     public bool CountRequest()
     {
         TcpOptions tcp = _reactor.Tcp;
-        return (tcp.MaxRequestsPerConnection > 0 && ++_requests >= tcp.MaxRequestsPerConnection)
+        if (_requests < tcp.MaxRequestsPerConnection)
+        {
+            _requests++;   // up to the limit, where it stays: true from then on, however many follow
+        }
+        return (tcp.MaxRequestsPerConnection > 0 && _requests == tcp.MaxRequestsPerConnection)
             || (tcp.MaxConnectionAgeMs > 0 && _reactor.NowMs - AcceptedMs >= tcp.MaxConnectionAgeMs);
     }
-
-    /// <summary>
-    /// Whether either keep-alive limit is set: without one <see cref="CountRequest"/> is always false, so a protocol that
-    /// looks here once, as <c>ioxide.http2</c> does, counts nothing per request.
-    /// </summary>
-    public bool HasKeepAliveLimit => _reactor.Tcp is { MaxRequestsPerConnection: > 0 } or { MaxConnectionAgeMs: > 0 };
 
     /// <summary>
     /// The reader currently holding recv buffers taken out of this connection's queue, if any.

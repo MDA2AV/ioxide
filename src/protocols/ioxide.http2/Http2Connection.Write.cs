@@ -352,28 +352,35 @@ public sealed partial class Http2Connection
 
     private void GoAway(uint errorCode)
     {
-        StageGoAway(errorCode);
+        // RFC 9113 6.8: the highest stream that was or might be processed, so the client knows which of its requests it may
+        // retry elsewhere. Refused ones are among them, and REFUSED_STREAM already said so. Never past what an earlier
+        // GOAWAY named, which the client may have acted on.
+        StageGoAway(Math.Min(_highestStream, _lastStream), errorCode);
         _failed = true;
     }
 
-    // The keep-alive limit is reached at the stream just opened (TcpConnection.CountRequest). The client hears it at once
-    // and opens its next streams on a new connection; those it opened before it heard are refused, to be sent again there.
-    // This one closes once the streams up to here are done (CloseIfDrained).
+    // The opaque data of the keep-alive limit's PING, by which its ACK is known.
+    private const ulong LimitPing = 0x696F786964654B41;   // "ioxideKA"
+
+    // The keep-alive limit is reached (TcpConnection.CountRequest), and the connection shuts down as RFC 9113 6.8 asks: a
+    // GOAWAY naming no stream yet tells the client to open no more, and the PING behind it comes back once the client has
+    // read it, behind any stream it opened meanwhile. Those are served, and the ACK names the last of them (HandlePing).
     private void GoAwayAtLimit()
     {
-        _lastStream = _highestStream;
-        StageGoAway(Http2Error.NoError);
-        _goingAway = true;
+        _limitReached = true;
+        StageGoAway(int.MaxValue, Http2Error.NoError);
+
+        Span<byte> ping = stackalloc byte[FrameHeader.Size + 8];
+        new FrameHeader(8, FrameType.Ping, FrameFlags.None, 0).Write(ping);
+        BinaryPrimitives.WriteUInt64BigEndian(ping[FrameHeader.Size..], LimitPing);
+        Stage(ping);
     }
 
-    private void StageGoAway(uint errorCode)
+    private void StageGoAway(int lastStream, uint errorCode)
     {
         Span<byte> frame = stackalloc byte[FrameHeader.Size + 8];
         new FrameHeader(8, FrameType.GoAway, FrameFlags.None, 0).Write(frame);
-        // RFC 9113 6.8: the highest stream that was or might be processed, so the client knows which of its
-        // requests it may retry elsewhere. Refused ones are among them, and REFUSED_STREAM already said so, up to
-        // the one the keep-alive limit's GOAWAY named.
-        BinaryPrimitives.WriteUInt32BigEndian(frame[FrameHeader.Size..], (uint)Math.Min(_highestStream, _lastStream));
+        BinaryPrimitives.WriteUInt32BigEndian(frame[FrameHeader.Size..], (uint)lastStream);
         BinaryPrimitives.WriteUInt32BigEndian(frame[(FrameHeader.Size + 4)..], errorCode);
         Stage(frame);
     }
