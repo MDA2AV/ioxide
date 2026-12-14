@@ -5,12 +5,14 @@ using ioxide.utils;
 using Playground.Shared;
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
-//  taskrun - proof that ordinary .NET async works inside a handler. Each request awaits a
-//  Task.Run, which is the escape hatch for anything CPU-bound or not ring-native.
+//  taskrun - proof that ordinary .NET async works inside a handler. Each request runs its work on
+//  the thread pool with conn.RunOffReactorAsync, the way out for anything CPU-bound or not
+//  ring-native: a handler runs on its reactor's thread, so such work done there would stall every
+//  connection the reactor serves.
 //
-//  The continuation resumes where Task.Run finished, on the thread pool; ReactorSwitch brings it
-//  HOME to the reactor, so connection state stays single-threaded. The sample logs once if it is
-//  ever off the reactor after that - if that line never prints, the switch held.
+//  RunOffReactorAsync is Task.Run, then ReactorSwitch: the handler comes back HOME to the reactor
+//  with the result, so connection state stays single-threaded. The sample logs once if it is ever
+//  off the reactor after that - if that line never prints, the switch held.
 //
 //      dotnet run -c Release --project Playground/Tcp/TaskRun
 //      curl http://127.0.0.1:8080/          # -> "hello world"
@@ -74,8 +76,7 @@ for (int i = 0; i < threads.Length; i++)
             }
 
             // Ordinary thread-pool work, awaited from a reactor handler, then home again.
-            string json = await Task.Run(static () => JsonSerializer.Serialize("hello world"));
-            await new ReactorSwitch(conn.RingHost);
+            string json = await conn.RunOffReactorAsync(static () => JsonSerializer.Serialize("hello world"));
 
             // We should be back on the reactor here. If not, say so once.
             if (!conn.RingHost.OnReactorThread && Interlocked.Exchange(ref offReactorSeen, 1) == 0)
@@ -95,7 +96,7 @@ for (int i = 0; i < threads.Length; i++)
     threads[i].Start();
 }
 
-Console.WriteLine($"[taskrun] {config.ReactorCount} reactors on :{config.Tcp.Port} (each request awaits a Task.Run)");
+Console.WriteLine($"[taskrun] {config.ReactorCount} reactors on :{config.Tcp.Port} (each request runs its work off the reactor)");
 
 foreach (Thread thread in threads)
 {

@@ -16,6 +16,7 @@ internal static class Program
         ListenerAddressTests.Register(runner);
         TimerTests.Register(runner);
         AffinityTests.Register(runner);
+        RunOffReactorTests.Register(runner);
         HardeningTests.Register(runner);
         IncrementalTests.Register(runner);
         RecvBufferReclaimTests.Register(runner);

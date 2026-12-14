@@ -147,6 +147,12 @@
     previous pool life resolves to a closed result instead of the new tenant's state.</p>
 
     <h2>Leaving the reactor (and coming back)</h2>
+    <p>A handler runs inline on its reactor's thread, so while it computes, none of the reactor's
+    other connections is served. CPU-heavy work, roughly anything past a millisecond such as
+    hashing, compression or a big serialization, goes off the reactor:
+    <code>await conn.RunOffReactorAsync(() =&gt; Compute())</code> runs it on the thread pool and
+    comes back to the connection's reactor with its result, or throws its exception there, while
+    the reactor goes on serving its other connections.</p>
     <p>Handlers may wander - <code>await Task.Delay</code>, any BCL async - and resume on the
     thread pool. Every reactor-touching operation checks the current thread: on the reactor it
     takes the direct path (write the SQE, touch the buf_ring); off it, the operation is queued -
