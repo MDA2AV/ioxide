@@ -38,6 +38,7 @@ internal static class Program
         WriteContractTests.Register(runner);
         AdapterEndTests.Register(runner);
         OffReactorPipeFlushTests.Register(runner);
+        OffReactorFlushTests.Register(runner);
         SegmentedIovLimitTests.Register(runner);
         PipeValidityTests.Register(runner);
         TcpTimeoutTests.Register(runner);
@@ -104,6 +105,8 @@ internal static class Program
         OffReactorStreamTests.Register(runner);
         OffReactorH2FixTests.Register(runner);
         OffReactorH2EarlyFlushTests.Register(runner);
+        Http2HostedPipeTests.Register(runner);
+        Http2BusyReactorTests.Register(runner);
         OffReactorH3FixTests.Register(runner);
 
         return runner.Summary();
