@@ -169,7 +169,9 @@ public sealed record TcpOptions
     /// <see cref="AcceptBalanceOptions"/> says when a reactor hands a socket on, and to which one.
     /// </summary>
     /// <remarks>
-    /// In incremental mode a socket goes only to a reactor with a group id left (<see cref="IncrementalOptions.MaxConnections"/>).
+    /// In incremental mode a socket goes only to a reactor that had a group id left at its last tick
+    /// (<see cref="IncrementalOptions.MaxConnections"/>). One whose last id went in the meantime closes the socket, as it
+    /// does one it accepts at the cap.
     /// </remarks>
     public AcceptBalanceOptions? AcceptBalance { get; init; }
 }

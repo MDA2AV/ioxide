@@ -84,9 +84,9 @@ internal static class AcceptBalanceTests
                 Assert.Equal($"hello {i:D2}", answer[1..]);
                 servedByA += answer[0] == '0' ? 1 : 0;
             }
-            BusyReactor.SkipUnlessStill(fleet.A);
-            Assert.True(servedByA > 0, "the kernel gave the busy reactor none of 40");
             Assert.Equal(0L, fleet.A.AcceptsForwarded);
+            Assert.True(servedByA > 0, "the kernel gave the busy reactor none of 40");
+            BusyReactor.SkipUnlessStill(fleet.A);
         });
 
         runner.Test("accept balance: in incremental mode a reactor two group ids from its cap is handed two sockets at most", () =>
@@ -120,8 +120,8 @@ internal static class AcceptBalanceTests
             {
                 client.Dispose();
             }
-            BusyReactor.SkipUnlessStill(fleet.A);
             Assert.True(forwarded <= 2, $"the busy reactor handed {forwarded} sockets to one with two group ids left");
+            BusyReactor.SkipUnlessStill(fleet.A);
         }, !TestServer.KernelAtLeast(6, 12));
 
         runner.Test("accept balance: short-lived connections stay where the kernel put them, beside a busy reactor's long-lived ones", () =>
@@ -149,9 +149,9 @@ internal static class AcceptBalanceTests
                 servedByA += forwardedAtOne >= 0 && answer[0] == '0' ? 1 : 0;
             }
             long forwarded = fleet.A.AcceptsForwarded - forwardedAtOne;
-            BusyReactor.SkipUnlessStill(fleet.A);
             Assert.True(servedByA > 0 && forwarded * 20 <= servedByA,
                 $"over the last 3 s the busy reactor handed on {forwarded} short-lived connections and served {servedByA}");
+            BusyReactor.SkipUnlessStill(fleet.A);
         });
 
         runner.Test("accept balance: a reactor with no group id left is handed nothing, and the busy one serves what it accepts itself", () =>
@@ -176,9 +176,9 @@ internal static class AcceptBalanceTests
                     // the kernel gave it to the reactor with no room, which shed it
                 }
             }
-            BusyReactor.SkipUnlessStill(fleet.A);   // else it had room of its own, and nothing would go anyway
             Assert.True(servedByA == 5, $"the busy reactor served {servedByA} of what it accepted");
             Assert.Equal(0L, fleet.A.AcceptsForwarded);
+            BusyReactor.SkipUnlessStill(fleet.A);   // else it had room of its own, and nothing would go anyway
         }, !TestServer.KernelAtLeast(6, 12));
     }
 

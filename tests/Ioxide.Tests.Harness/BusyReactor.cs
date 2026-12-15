@@ -52,7 +52,10 @@ public sealed class BusyReactor : IDisposable
         }
     }
 
-    /// <summary>At the end of a test that expects nothing to be handed on: skipped unless the reactor still reads busy.</summary>
+    /// <summary>
+    /// At the end of a test that expects nothing to be handed on, after its assertions: skipped unless the reactor still
+    /// reads busy. A failure stands whatever it reads.
+    /// </summary>
     public static void SkipUnlessStill(Reactor reactor, int percent = 50)
     {
         int now = Volatile.Read(ref CpuPercentOf(reactor));

@@ -45,12 +45,13 @@ internal static class AcceptBalanceTests
 
         runner.Test("accept balance: a reactor hands nothing on before it has run StartAfterMs", () =>
         {
+            // It joined after the fleet's now and before joined, on the same clock: its start is somewhere in between.
             Reactor[] fleet = Fleet(Open with { StartAfterMs = 10_000 }, [100, 0], keepStart: true);
-            long now = fleet[0].NowMs;
-            PlanForwards(fleet[0], now);
-            Assert.True(!ForwardAccept(fleet[0], -1, 8080), "it handed a socket on as soon as it started");
-            PlanForwards(fleet[0], now + 10_000);
-            Assert.True(ReferenceEquals(DrawTaker(fleet[0]), fleet[1]), "it kept its sockets past StartAfterMs");
+            long joined = Native.MonotonicMs;
+            PlanForwards(fleet[0], fleet[0].NowMs + 10_000 - 1);
+            Assert.True(!ForwardAccept(fleet[0], -1, 8080), "it handed a socket on before it had run StartAfterMs");
+            PlanForwards(fleet[0], joined + 10_000);
+            Assert.True(ForwardAccept(fleet[0], -1, 8080), "it kept its sockets past StartAfterMs");
         });
 
         runner.Test("accept balance: a reactor under BusyFromPercent, or under the mean, keeps what it accepts", () =>
@@ -245,6 +246,7 @@ internal static class AcceptBalanceTests
             var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open } };
             var reactor = new Reactor(0, config);
             JoinAcceptFleet(reactor);
+            long joinedAt = CpuReadAtOf(reactor);
             long until = Native.ThreadCpuNs + 100_000_000;
             while (Native.ThreadCpuNs < until)
             {
@@ -256,7 +258,11 @@ internal static class AcceptBalanceTests
             Thread.Sleep(200);
             ReadLoad(reactor);
             int slept = CpuPercentOf(reactor);
-            Assert.True(spun > 30 && slept < 10, $"{spun}% for a tick spent spinning, and {slept}% for one spent asleep");
+            // At least 100 ms on a CPU over the time the spin took on the reading's clock: all of a CPU on an idle machine,
+            // whatever share it was given on a busy one.
+            long spunMs = Math.Max(1, spunAt - joinedAt);
+            Assert.True(spun >= 10_000 / spunMs && slept < 10,
+                $"{spun}% for {spunMs} ms of which it spun 100, and {slept}% for a tick spent asleep");
             Assert.True(CpuReadAtOf(reactor) >= spunAt + 150, "the reading's time stood still");   // a coarse clock: 200 ms can read as 190
         });
 
