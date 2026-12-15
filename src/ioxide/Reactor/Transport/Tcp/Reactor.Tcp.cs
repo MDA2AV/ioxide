@@ -473,7 +473,7 @@ public sealed unsafe partial class Reactor
         conn.ListenerPort = port;
         conn.BindSendOpFlags(_sendOpFlags);   // TcpOptions.SendWaitAll; the kTLS handoff clears it
         SubmitRecvMultishot(conn, (ushort)conn.Generation, bgid);
-        _started++;
+        Volatile.Write(ref _started, _started + 1);
 
         _ = RunHandlerAsync(conn);
     }

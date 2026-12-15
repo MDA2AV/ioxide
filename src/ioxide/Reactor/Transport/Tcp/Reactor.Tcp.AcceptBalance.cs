@@ -29,13 +29,14 @@ public sealed unsafe partial class Reactor
     private int _endedPerTick256;
     private int _gidsLeftAtRead;
 
-    // Sockets handed to it that it has not started yet, whoever handed them: what it took that its live count can't show.
-    private int _inbound;
-
-    // Its own: the thread's CPU time at the last tick, and the connections it ever started.
-    private long _cpuNsAtRead;
+    // What it took since: the connections it ever started (its own and handed ones), the count at its last reading, and
+    // the sockets handed to it that it has not started yet.
     private int _started;
     private int _startedAtRead;
+    private int _inbound;
+
+    // Its own: the thread's CPU time at the last tick.
+    private long _cpuNsAtRead;
 
     // Its plan until the next tick: whether it hands sockets on, the mean of the readings, what a connection costs on
     // average (points of a CPU), and the reactors that may take one, with their running weights.
@@ -57,9 +58,6 @@ public sealed unsafe partial class Reactor
 
     // An accepted socket on its way to the reactor that is to serve it, and the port it came in on.
     private sealed record Accepted(Reactor Target, int Fd, ushort Port);
-
-    // Read from another thread: a count that can be a step behind, which is all a share of room needs.
-    private int LiveForPeers => Volatile.Read(ref _slotsUsed) - _freeSlots.Count;
 
     // Before the loop.
     private void JoinAcceptFleet()
@@ -97,7 +95,7 @@ public sealed unsafe partial class Reactor
         int live = TcpLive;
         int ended = Math.Max(0, _started - _startedAtRead - (live - _liveAtRead));   // started, less the growth in live ones
         Volatile.Write(ref _endedPerTick256, (3 * _endedPerTick256 + ended * 256) / 4);
-        _startedAtRead = _started;
+        Volatile.Write(ref _startedAtRead, _started);
         Volatile.Write(ref _cpuPercent, (int)((cpuNs - _cpuNsAtRead) / (10_000 * Math.Max(1, nowMs - _cpuReadAtMs))));
         Volatile.Write(ref _liveAtRead, live);
         if (_incremental)
@@ -169,8 +167,9 @@ public sealed unsafe partial class Reactor
 
     // A reactor drawn in proportion to how far under the mean it read, if it reads enough less than this one and has room:
     // what it took since its last reading (started there, or on its way), at the average cost of a connection, short of
-    // FillPercent of its way to the mean, and in incremental mode fewer than the group ids it had left. One that took
-    // nothing yet has room.
+    // FillPercent of its way to the mean, and in incremental mode fewer than the group ids it had left. What it took, not
+    // what it gained: connections that ended since make no room before its next reading, or a wave of them reconnecting
+    // together would pile onto whoever read lightest. One that took nothing yet has room.
     private Reactor? DrawTaker()
     {
         if (_takerCount == 0)
@@ -196,7 +195,7 @@ public sealed unsafe partial class Reactor
             }
 
             double room = (_fleetMean - reading) * options.FillPercent / 100.0;
-            int took = taker!.LiveForPeers - Volatile.Read(ref taker._liveAtRead) + Volatile.Read(ref taker._inbound);
+            int took = Volatile.Read(ref taker!._started) - Volatile.Read(ref taker._startedAtRead) + Volatile.Read(ref taker._inbound);
             if (taker._incremental && took >= Volatile.Read(ref taker._gidsLeftAtRead))
             {
                 continue;

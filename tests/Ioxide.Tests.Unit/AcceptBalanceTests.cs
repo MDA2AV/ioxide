@@ -112,7 +112,7 @@ internal static class AcceptBalanceTests
                 Reactor[] fleet = Fleet(Open with { FillPercent = fill }, [100, 0], live: [10, 10]);
                 for (int took = 0; took <= room; took++)
                 {
-                    SlotsUsedOf(fleet[1]) = 10 + took;
+                    StartedOf(fleet[1]) = took;
                     Reactor? picked = DrawTaker(fleet[0]);
                     Assert.True(took < room ? ReferenceEquals(picked, fleet[1]) : picked is null,
                         $"with FillPercent {fill}, having taken {took}, it was {(picked is null ? "passed over" : "picked")}");
@@ -173,11 +173,19 @@ internal static class AcceptBalanceTests
             GidsLeftOf(fleet[1]) = 2;
             for (int took = 0; took <= 2; took++)
             {
-                SlotsUsedOf(fleet[1]) = took;
+                StartedOf(fleet[1]) = took;
                 Reactor? picked = DrawTaker(fleet[0]);
                 Assert.True(took < 2 ? ReferenceEquals(picked, fleet[1]) : picked is null,
                     $"with 2 group ids left at its reading and {took} taken since, it was {(picked is null ? "passed over" : "drawn")}");
             }
+        });
+
+        runner.Test("accept balance: connections that ended since a reactor's reading make no room before its next one", () =>
+        {
+            // Room for 5 at 5 points a connection. It took 5 and lost 5 since: a wave of connections reconnecting together.
+            Reactor[] fleet = Fleet(Open, [100, 0], live: [10, 10]);
+            StartedOf(fleet[1]) = 5;
+            Assert.True(DrawTaker(fleet[0]) is null, "five that left made room for more");
         });
 
         runner.Test("accept balance: sockets on their way to a reactor count as taken", () =>
