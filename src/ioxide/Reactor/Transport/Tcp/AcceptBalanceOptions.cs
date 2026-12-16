@@ -11,11 +11,12 @@ namespace ioxide;
 /// least the mean, the server's connections live <see cref="MinLifetimeMs"/> or longer, and some reactor reads
 /// <see cref="UnderMeanPercent"/> or more under the mean. Then, for each socket it accepts, it draws one of those, each in
 /// proportion to how far under the mean it read, and hands the socket over if that one reads
-/// <see cref="LighterByPercent"/> or more less than it and has room left (<see cref="FillPercent"/>). Up to four draws;
-/// failing those it keeps the socket.
+/// <see cref="LighterByPercent"/> or more less than it and has room left (<see cref="FillPercent"/>, and on the shared
+/// ring <see cref="MinFreeBuffersPercent"/>). Up to four draws; failing those it keeps the socket.
 ///
 /// It places new connections only: one placed stays where it is, however busy it turns. A reactor whose handlers block
-/// reads less busy than it is.
+/// reads less busy than it is, and one whose handlers hold its shared ring's buffers while they wait reads idle:
+/// <see cref="MinFreeBuffersPercent"/> keeps sockets from that one.
 /// </remarks>
 public sealed record AcceptBalanceOptions
 {
@@ -50,4 +51,14 @@ public sealed record AcceptBalanceOptions
     /// fill the same one until its next reading.
     /// </summary>
     public int FillPercent { get; init; } = 50;
+
+    /// <summary>
+    /// On the shared ring, the share of its buffers, in percent, a reactor keeps free: it takes sockets only while more
+    /// than this share of the ring is free, and before its next reading no more sockets than it has free buffers above
+    /// that share. Handlers that hold the ring's buffers, awaiting something before they read what came, make a reactor
+    /// read idle, while the sockets handed to it would wait for a buffer. In incremental mode its group ids limit it
+    /// instead (<see cref="IncrementalOptions.MaxConnections"/>). Before Linux 6.8 the kernel doesn't tell how full the
+    /// ring is, and this isn't checked.
+    /// </summary>
+    public int MinFreeBuffersPercent { get; init; } = 25;
 }

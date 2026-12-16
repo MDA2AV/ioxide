@@ -177,8 +177,12 @@
     how far under, if it reads <code>LighterByPercent</code> (10) less than the giver and has room: what it took since its
     last reading (sockets on their way to it included), at the average cost of a connection, short of
     <code>FillPercent</code> (50) percent of its way to the mean; in incremental mode, also fewer than the group ids it had
-    left. A reactor that can't take a socket now (stopping, stuck with its reading overdue, or out of group ids) counts for
-    none of this. Every busy reactor reads the same loads, and that share keeps them from all filling the same one. Only the
+    left, and on the shared ring fewer than the buffers it had free past <code>MinFreeBuffersPercent</code> (25) percent
+    of the ring: handlers that hold the ring's buffers while they wait make a reactor read idle, and a socket handed to it
+    would wait for one. The kernel tells how full the ring is from Linux 6.8; before, the buffers aren't counted. A reactor
+    that can't take a socket now (stopping, stuck with its reading overdue, out of group ids, or with no more than
+    <code>MinFreeBuffersPercent</code> of its buffers free) counts for none of this. Every busy reactor reads the same
+    loads, and that share keeps them from all filling the same one. Only the
     descriptor travels, through the other reactor's post queue, before the connection has a buffer, a recv or a handler,
     so its handler, a TLS handshake included, runs there from the start. A connection that turns busy once placed stays
     where it is.</p>

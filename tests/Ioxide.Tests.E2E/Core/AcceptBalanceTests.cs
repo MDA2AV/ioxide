@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
@@ -180,6 +181,111 @@ internal static class AcceptBalanceTests
             Assert.Equal(0L, fleet.A.AcceptsForwarded);
             BusyReactor.SkipUnlessStill(fleet.A);   // else it had room of its own, and nothing would go anyway
         }, !TestServer.KernelAtLeast(6, 12));
+
+        runner.Test("accept balance: a reactor reads how many of its shared ring's buffers are free, all when idle and fewer by those its handlers hold", () =>
+        {
+            var hold = new BufferHold();
+            var options = new AcceptBalanceOptions { StartAfterMs = 0, MinLifetimeMs = 0, MinFreeBuffersPercent = 0 };   // all it has free it spares
+            using var fleet = new MoveFleet(2, hold.Handle, On(MoveFleet.Shared() with { RecvSlots = 64 }, options));
+            AwaitSpare(fleet.B, 64);
+
+            hold.Take(fleet, 5);
+            AwaitSpare(fleet.B, 64 - 5);
+
+            hold.Release(fleet.B);
+            AwaitSpare(fleet.B, 64);
+        }, !TestServer.KernelAtLeast(6, 8));
+
+        runner.Test("accept balance: a reactor short of free buffers on its shared ring is handed nothing until they come back, and the busy one serves what it accepts itself", () =>
+        {
+            var hold = new BufferHold();
+            using var fleet = new MoveFleet(2, hold.Handle, On(MoveFleet.Shared() with { RecvSlots = 32 }));   // MinFreeBuffersPercent 25: 8 kept free
+            hold.Take(fleet, 25);   // 7 free: one short of what it keeps, and enough to serve what the kernel gives it
+            int spare = 0;
+            Assert.True(SpinWait.SpinUntil(() => (spare = Volatile.Read(ref SpareBuffersOf(fleet.B))) <= 0, 5_000),
+                $"with 25 of its 32 buffers held, reactor 1 read {spare} free past the 8 it keeps");
+            using var busy = new BusyReactor(fleet.A);
+            BusyReactor.AwaitReading(fleet.A);
+
+            int servedByA = 0;
+            for (int i = 0; i < 100 && servedByA < 5; i++)
+            {
+                using Socket client = Moves.Connect(fleet.Port);
+                servedByA += MoveFleet.Exchange(client, "hello") == "0hello" ? 1 : 0;   // the other serves the rest
+            }
+            Assert.True(servedByA == 5, $"the busy reactor served {servedByA} of what it accepted");
+            Assert.Equal(0L, fleet.A.AcceptsForwarded);
+
+            // Its buffers back, it is handed sockets again: they were what kept them from it.
+            hold.Release(fleet.B);
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref SpareBuffersOf(fleet.B)) > 0, 5_000), "reactor 1 never read its buffers back");
+            AwaitTick(fleet.A);   // and the busy one plans from that
+            for (int i = 0; i < 100 && fleet.A.AcceptsForwarded == 0; i++)
+            {
+                using Socket client = Moves.Connect(fleet.Port);
+                Assert.Equal("hello", MoveFleet.Exchange(client, "hello")[1..]);
+            }
+            Assert.True(fleet.A.AcceptsForwarded > 0, "the busy reactor handed nothing on to the other with its buffers back");
+            BusyReactor.SkipUnlessStill(fleet.A);
+        }, !TestServer.KernelAtLeast(6, 8));
+    }
+
+    // Until the reactor reads that many free buffers past what it keeps, and again at its next tick: what is held has landed,
+    // and nothing else comes or goes.
+    private static void AwaitSpare(Reactor reactor, int spare)
+    {
+        int read = 0;
+        Assert.True(SpinWait.SpinUntil(() => (read = Volatile.Read(ref SpareBuffersOf(reactor))) == spare, 5_000),
+            $"reactor {reactor.ShardIndex} read {read} free buffers past what it keeps, not {spare}");
+        AwaitTick(reactor);
+        Assert.Equal(spare, Volatile.Read(ref SpareBuffersOf(reactor)));
+    }
+
+    // A handler that, on the reactor asked, holds what a connection is sent, in the buffers it came in, until let go; it
+    // answers the rest as MoveFleet.Tell does.
+    private sealed class BufferHold
+    {
+        private readonly ConcurrentQueue<TaskCompletionSource> _gates = new();
+        private Reactor? _on;
+
+        public async Task Handle(TcpConnection conn)
+        {
+            if (!ReferenceEquals(conn.Reactor, Volatile.Read(ref _on)))
+            {
+                await MoveFleet.Tell(conn);
+                return;
+            }
+
+            var gate = new TaskCompletionSource();   // its own: a task's first awaiter alone continues inline, the rest on the pool
+            _gates.Enqueue(gate);
+            await gate.Task;
+            while ((await MoveFleet.ReadText(conn)).Length > 0)
+            {
+                // each delivery's buffers handed back, until the peer closes
+            }
+        }
+
+        // Connections on B, each sent one message: one delivery, one buffer held.
+        public void Take(MoveFleet fleet, int count)
+        {
+            Volatile.Write(ref _on, fleet.B);
+            for (int i = 0; i < count; i++)
+            {
+                fleet.Connect(fleet.B).Client.Send("held"u8);
+            }
+            // A handler decides as it starts, which can be after Connect has its connection.
+            Assert.True(SpinWait.SpinUntil(() => _gates.Count == count, 5_000), $"{_gates.Count} of {count} handlers held what they were sent");
+            Volatile.Write(ref _on, null);
+        }
+
+        // On the reactor, where each handler then goes on.
+        public void Release(Reactor reactor) => reactor.ScheduleOnReactor(static state =>
+        {
+            foreach (TaskCompletionSource gate in (ConcurrentQueue<TaskCompletionSource>)state!)
+            {
+                gate.TrySetResult();
+            }
+        }, _gates);
     }
 
     // Balancing from the start, whatever the connections' lifetimes, unless told otherwise.
@@ -230,4 +336,7 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_freeGids")]
     private static extern ref Stack<ushort>? FreeGidsOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_spareBuffersAtRead")]
+    private static extern ref int SpareBuffersOf(Reactor reactor);
 }

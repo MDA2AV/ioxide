@@ -138,6 +138,7 @@ public sealed unsafe partial class Reactor
             ThrowUnlessPercent(balance.UnderMeanPercent, "config.Tcp.AcceptBalance.UnderMeanPercent");
             ThrowUnlessPercent(balance.LighterByPercent, "config.Tcp.AcceptBalance.LighterByPercent");
             ThrowUnlessPercent(balance.FillPercent, "config.Tcp.AcceptBalance.FillPercent");
+            ThrowUnlessPercent(balance.MinFreeBuffersPercent, "config.Tcp.AcceptBalance.MinFreeBuffersPercent");
         }
         if (config.Incremental is { } incremental)
         {

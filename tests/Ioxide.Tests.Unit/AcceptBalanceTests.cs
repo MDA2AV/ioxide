@@ -36,6 +36,7 @@ internal static class AcceptBalanceTests
             {
                 Open with { StartAfterMs = -1 }, Open with { MinLifetimeMs = -1 }, Open with { BusyFromPercent = 101 },
                 Open with { UnderMeanPercent = -1 }, Open with { LighterByPercent = 101 }, Open with { FillPercent = -1 },
+                Open with { MinFreeBuffersPercent = -1 }, Open with { MinFreeBuffersPercent = 101 },
             })
             {
                 var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = bad } };
@@ -178,6 +179,37 @@ internal static class AcceptBalanceTests
                 Reactor? picked = DrawTaker(fleet[0]);
                 Assert.True(took < 2 ? ReferenceEquals(picked, fleet[1]) : picked is null,
                     $"with 2 group ids left at its reading and {took} taken since, it was {(picked is null ? "passed over" : "drawn")}");
+            }
+        });
+
+        runner.Test("accept balance: on the shared ring a reactor with no free buffers past MinFreeBuffersPercent is neither drawn nor in the mean", () =>
+        {
+            // As a full one in incremental mode: at 0%, and in the mean, it would make it 46 and the one at 50 no taker.
+            foreach (int spare in new[] { 0, -1 })
+            {
+                Reactor[] fleet = Fleet(Open, [90, 0, 50]);
+                SpareBuffersOf(fleet[1]) = spare;
+                PlanForwards(fleet[0], fleet[0].NowMs);
+                for (int i = 0; i < 20; i++)
+                {
+                    Assert.True(ReferenceEquals(DrawTaker(fleet[0]), fleet[2]),
+                        $"the one at 50 was not drawn beside one with {spare} free buffers past MinFreeBuffersPercent");
+                }
+            }
+        });
+
+        runner.Test("accept balance: on the shared ring a reactor takes no more sockets than it had free buffers past MinFreeBuffersPercent at its reading", () =>
+        {
+            Reactor[] fleet = Fleet(Open, [100, 0], live: [0, 0]);   // no cost known: only the buffers limit it
+            Assert.True(SpareBuffersOf(fleet[1]) == int.MaxValue,
+                $"a reactor that never ran, with no ring to count, joined with a limit of {SpareBuffersOf(fleet[1])} sockets");
+            SpareBuffersOf(fleet[1]) = 2;
+            for (int took = 0; took <= 2; took++)
+            {
+                StartedOf(fleet[1]) = took;
+                Reactor? picked = DrawTaker(fleet[0]);
+                Assert.True(took < 2 ? ReferenceEquals(picked, fleet[1]) : picked is null,
+                    $"with 2 free buffers past its reserve at its reading and {took} taken since, it was {(picked is null ? "passed over" : "drawn")}");
             }
         });
 
@@ -339,7 +371,7 @@ internal static class AcceptBalanceTests
             CpuPercentOf(fleet[i]) = loads[i];
             CpuReadAtOf(fleet[i]) = now;
             LiveAtReadOf(fleet[i]) = SlotsUsedOf(fleet[i]) = live?[i] ?? 10;
-            GidsLeftOf(fleet[i]) = 1;
+            GidsLeftOf(fleet[i]) = 1;   // its spare buffers are no limit, as it joined with no ring
             if (!keepStart)
             {
                 BalanceFromOf(fleet[i]) = 0;
@@ -409,6 +441,9 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_gidsLeftAtRead")]
     private static extern ref int GidsLeftOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_spareBuffersAtRead")]
+    private static extern ref int SpareBuffersOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_inbound")]
     private static extern ref int InboundOf(Reactor reactor);

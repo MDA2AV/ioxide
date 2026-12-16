@@ -171,7 +171,8 @@ public sealed record TcpOptions
     /// <remarks>
     /// In incremental mode a socket goes only to a reactor that had a group id left at its last tick
     /// (<see cref="IncrementalOptions.MaxConnections"/>). One whose last id went in the meantime closes the socket, as it
-    /// does one it accepts at the cap.
+    /// does one it accepts at the cap. On the shared ring, from Linux 6.8, it goes only to one that had more than
+    /// <see cref="AcceptBalanceOptions.MinFreeBuffersPercent"/> of its buffers free.
     /// </remarks>
     public AcceptBalanceOptions? AcceptBalance { get; init; }
 }

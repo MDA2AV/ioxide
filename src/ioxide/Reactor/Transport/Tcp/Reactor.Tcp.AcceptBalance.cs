@@ -21,13 +21,15 @@ public sealed unsafe partial class Reactor
     private Reactor?[] _acceptFleet = [];
 
     // What the others read of it, written at each tick: the share of the tick its thread was on a CPU, when, the
-    // connections it had then, those that ended per tick (smoothed over about a second, x256), and in incremental mode
-    // the group ids it had left.
+    // connections it had then, those that ended per tick (smoothed over about a second, x256), in incremental mode the
+    // group ids it had left, and on the shared ring its free buffers past MinFreeBuffersPercent (int.MaxValue, no limit,
+    // in incremental mode or where the kernel can't tell).
     private int _cpuPercent;
     private long _cpuReadAtMs;
     private int _liveAtRead;
     private int _endedPerTick256;
     private int _gidsLeftAtRead;
+    private int _spareBuffersAtRead;
 
     // What it took since: the connections it ever started (its own and handed ones), the count at its last reading, and
     // the sockets handed to it that it has not started yet.
@@ -69,7 +71,9 @@ public sealed unsafe partial class Reactor
 
         _cpuNsAtRead = Native.ThreadCpuNs;
         _cpuReadAtMs = Native.MonotonicMs;
-        _gidsLeftAtRead = _freeGids?.Count ?? 0;   // a target from the start, not from its first tick (InitIncremental ran)
+        // A target from the start, not from its first tick: InitIncremental or InitSharedRingBuffer ran.
+        _gidsLeftAtRead = _freeGids?.Count ?? 0;
+        _spareBuffersAtRead = SpareBuffers(options);
         _balanceFromMs = _cpuReadAtMs + options.StartAfterMs;
         _takers = new int[ShardCount];
         _takerWeights = new int[ShardCount];
@@ -95,22 +99,37 @@ public sealed unsafe partial class Reactor
         int live = TcpLive;
         int ended = Math.Max(0, _started - _startedAtRead - (live - _liveAtRead));   // started, less the growth in live ones
         Volatile.Write(ref _endedPerTick256, (3 * _endedPerTick256 + ended * 256) / 4);
-        Volatile.Write(ref _startedAtRead, _started);
-        Volatile.Write(ref _cpuPercent, (int)((cpuNs - _cpuNsAtRead) / (10_000 * Math.Max(1, nowMs - _cpuReadAtMs))));
-        Volatile.Write(ref _liveAtRead, live);
         if (_incremental)
         {
             Volatile.Write(ref _gidsLeftAtRead, _freeGids!.Count);
         }
+        Volatile.Write(ref _spareBuffersAtRead, SpareBuffers(_tcp.AcceptBalance!));
+        // After the room above: a draw reads this before it, so one that sees this reading's count sees its room too.
+        Volatile.Write(ref _startedAtRead, _started);
+        Volatile.Write(ref _cpuPercent, (int)((cpuNs - _cpuNsAtRead) / (10_000 * Math.Max(1, nowMs - _cpuReadAtMs))));
+        Volatile.Write(ref _liveAtRead, live);
         Volatile.Write(ref _cpuReadAtMs, nowMs);
         _cpuNsAtRead = cpuNs;
         PlanForwards(nowMs);
     }
 
+    // The shared ring's free buffers past MinFreeBuffersPercent of them, by the kernel's head, which takes a syscall
+    // (Linux 6.8+). No limit without a shared ring, as in incremental mode, which its group ids limit, nor where the
+    // kernel can't tell.
+    private int SpareBuffers(AcceptBalanceOptions options)
+    {
+        if (_bufRing == null || !_ringHeadReadable || !TryReadRingHead(out ushort head))
+        {
+            return int.MaxValue;
+        }
+        int free = (ushort)(_bufRingTail - head);
+        return free - (int)(_bufferRingEntries * options.MinFreeBuffersPercent / 100);
+    }
+
     // From the readings of all: their mean, what a connection costs on average, how long one lives, who may take a socket
     // (those far enough under the mean, weighted by how far), and whether this one hands sockets on at all
-    // (AcceptBalanceOptions). A reactor that can't take a socket now (stopping, stuck in something, or in incremental mode
-    // out of group ids) counts for none of it.
+    // (AcceptBalanceOptions). A reactor that can't take a socket now (stopping, stuck in something, out of group ids in
+    // incremental mode, or short of free buffers on the shared ring) counts for none of it.
     private void PlanForwards(long nowMs)
     {
         AcceptBalanceOptions options = _tcp.AcceptBalance!;
@@ -167,9 +186,10 @@ public sealed unsafe partial class Reactor
 
     // A reactor drawn in proportion to how far under the mean it read, if it reads enough less than this one and has room:
     // what it took since its last reading (started there, or on its way), at the average cost of a connection, short of
-    // FillPercent of its way to the mean, and in incremental mode fewer than the group ids it had left. What it took, not
-    // what it gained: connections that ended since make no room before its next reading, or a wave of them reconnecting
-    // together would pile onto whoever read lightest. One that took nothing yet has room.
+    // FillPercent of its way to the mean, in incremental mode fewer than the group ids it had left, and on the shared ring
+    // fewer than its free buffers past MinFreeBuffersPercent. What it took, not what it gained: connections that ended
+    // since make no room before its next reading, or a wave of them reconnecting together would pile onto whoever read
+    // lightest. One that took nothing yet has room.
     private Reactor? DrawTaker()
     {
         if (_takerCount == 0)
@@ -196,7 +216,8 @@ public sealed unsafe partial class Reactor
 
             double room = (_fleetMean - reading) * options.FillPercent / 100.0;
             int took = Volatile.Read(ref taker!._started) - Volatile.Read(ref taker._startedAtRead) + Volatile.Read(ref taker._inbound);
-            if (taker._incremental && took >= Volatile.Read(ref taker._gidsLeftAtRead))
+            if ((taker._incremental && took >= Volatile.Read(ref taker._gidsLeftAtRead))
+                || took >= Volatile.Read(ref taker._spareBuffersAtRead))
             {
                 continue;
             }
@@ -208,10 +229,12 @@ public sealed unsafe partial class Reactor
         return null;
     }
 
-    // Its last reading; none for a reactor that is stopping, stuck in something (its tick overdue), or out of group ids then.
+    // Its last reading; none for a reactor that is stopping, stuck in something (its tick overdue), or then out of group ids
+    // or short of free buffers.
     private int LoadAsTarget(Reactor? reactor)
         => reactor is null || reactor._stopRequested || NowMs - Volatile.Read(ref reactor._cpuReadAtMs) > ReadingStaleMs
             || (reactor._incremental && Volatile.Read(ref reactor._gidsLeftAtRead) <= 0)
+            || Volatile.Read(ref reactor._spareBuffersAtRead) <= 0
             ? int.MaxValue
             : Volatile.Read(ref reactor._cpuPercent);
 
