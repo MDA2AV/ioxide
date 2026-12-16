@@ -81,6 +81,7 @@ public sealed unsafe partial class Reactor
         if (_tcpEnabled)
         {
             AddTicker(TcpSweep);
+            JoinAcceptFleet();
         }
 
         StartTicker();
@@ -90,6 +91,8 @@ public sealed unsafe partial class Reactor
         }
         catch (Exception e) when (OnFault is not null)
         {
+            LeaveAcceptFleet();   // first: no socket is handed to it while OnFault runs
+
             // A refused ring takes no op from here on, from OnFault on this thread either, where one would reach no ring.
             if (_ring is null)
             {
@@ -195,6 +198,7 @@ public sealed unsafe partial class Reactor
         // A faulted loop never set it: UdpSendTo sends directly from here, as the ring may never be submitted again.
         _stopRequested = true;
         _loopOver = true;   // nor does TcpSweepClose cancel a recv: the ring may take no more SQEs
+        LeaveAcceptFleet();   // first: a loop that faulted was never stopped, and its card would take sockets while it closes
         CloseAll();
 
         // Taken away before it is closed, and its writers waited out: closing under one would
@@ -315,6 +319,7 @@ public sealed unsafe partial class Reactor
     public void Stop()
     {
         _stopRequested = true;
+        _loadCard?.Stopping = true;   // the others hand it no more sockets (TcpOptions.AcceptBalance)
 
         // Wake a loop parked in io_uring_enter so it observes the flag promptly. Writing the eventfd is
         // the only ring-adjacent action safe off the reactor thread. WakeFdWrite skips a _wakeFd Run() has

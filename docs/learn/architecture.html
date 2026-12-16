@@ -165,6 +165,28 @@
     memory is freed). Pooled connections keep their slab and buffer-ring allocations across
     lives.</p>
 
+    <h2 id="balance-accepts">New connections and busy reactors</h2>
+    <p>The kernel hands each new connection to a reactor's listener by a hash of its addresses, however busy
+    that reactor is. With <code>Tcp.AcceptBalance</code> (an <code>AcceptBalanceOptions</code>, off by default) a busy
+    reactor hands what it accepts to a less busy one. Once a tick each reactor reads the share of the tick its thread
+    spent on a CPU and, from all the readings, their mean. It hands sockets on while it reads at least
+    <code>BusyFromPercent</code> (50) and the mean, once it has run <code>StartAfterMs</code> (10 s: a load generator's
+    first burst stays where the kernel put it), and while the server's connections live <code>MinLifetimeMs</code> (4 s)
+    or longer on average: shorter ones come and go faster than the readings follow them, and the hash spreads them better. Each
+    socket goes to a reactor that read <code>UnderMeanPercent</code> (5) or more under the mean, drawn in proportion to
+    how far under, if it reads <code>LighterByPercent</code> (10) less than the giver and has room: what it took since its
+    last reading (sockets on their way to it included), at the average cost of a connection, short of
+    <code>FillPercent</code> (50) percent of its way to the mean; in incremental mode, also fewer than the group ids it had
+    left, and on the shared ring fewer than the buffers it had free past <code>MinFreeBuffersPercent</code> (25) percent
+    of the ring: handlers that hold the ring's buffers while they wait make a reactor read idle, and a socket handed to it
+    would wait for one. The kernel tells how full the ring is from Linux 6.8; before, the buffers aren't counted. A reactor
+    that can't take a socket now (stopping, stuck with its reading overdue, out of group ids, or with no more than
+    <code>MinFreeBuffersPercent</code> of its buffers free) counts for none of this. Every busy reactor reads the same
+    loads, and that share keeps them from all filling the same one. Only the
+    descriptor travels, through the other reactor's post queue, before the connection has a buffer, a recv or a handler,
+    so its handler, a TLS handshake included, runs there from the start. A connection that turns busy once placed stays
+    where it is.</p>
+
     <h2>Wiring and services</h2>
     <p>Three seams connect an application: <code>TcpHandle</code> (the per-connection loop, given the
     connection alone, with <code>QuicHandle</code> its QUIC twin), <code>OnStart</code> (runs on the reactor thread before
@@ -206,6 +228,7 @@
       <tr><td><code>Tcp.RecvQueueEntries</code></td><td>128</td><td>shared mode: per-connection slice queue depth; each queued slice holds a recv buffer; overflow closes the connection and readers see an error</td></tr>
       <tr><td><code>Tcp.RecvQueuePauseAt</code></td><td>32</td><td>shared mode: slices queued at which a connection's recv pauses, and what its peer sends waits in the kernel; a recv can bring about 99 more in a batch, so leave about 100 entries past it</td></tr>
       <tr><td><code>Tcp.RecvQueueResumeAt</code></td><td>16</td><td>shared mode: slices queued at or under which the paused recv is armed again, as the handler reads; past it, a recv that ended stays down too</td></tr>
+      <tr><td><code>Tcp.AcceptBalance</code></td><td>null</td><td>a busy reactor hands <a href="#balance-accepts">what it accepts to a less busy one</a></td></tr>
       <tr><td><code>Udp.Ports</code></td><td>[]</td><td>raw UDP sockets; datagrams reach <code>Reactor.OnDatagram</code></td></tr>
       <tr><td><code>Udp.Address</code></td><td>null</td><td>the address the UDP ports bind; null = every interface</td></tr>
       <tr><td><code>Udp.RecvSlots</code></td><td>16</td><td>shared UDP provided-buffer ring depth (in-flight datagrams)</td></tr>
