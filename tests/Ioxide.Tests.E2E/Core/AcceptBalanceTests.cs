@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using ioxide;
@@ -37,6 +38,36 @@ internal static class AcceptBalanceTests
                     $"the busy reactor handed {forwarded} connections on and served {servedBy[0]} itself; the others served {servedBy[1]} and {servedBy[2]}");
             }, skip);
 
+            runner.Test($"accept balance: a socket handed on stops counting on its way once it has started on the reactor it went to ({mode})", () =>
+            {
+                using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()));
+                using var busy = new BusyReactor(fleet.A);
+                BusyReactor.AwaitReading(fleet.A);
+
+                // Each answered, so started wherever it went, and kept open.
+                var clients = new List<Socket>();
+                try
+                {
+                    for (int i = 0; i < 60; i++)
+                    {
+                        Socket client = Moves.Connect(fleet.Port);
+                        clients.Add(client);
+                        Assert.Equal($"hello {i:D2}", MoveFleet.Exchange(client, $"hello {i:D2}")[1..]);
+                    }
+                    long forwarded = fleet.A.AcceptsForwarded;
+                    int onTheirWay = InboundOf(fleet.Reactors[1]) + InboundOf(fleet.Reactors[2]);
+                    Assert.True(forwarded > 0 && onTheirWay == 0,
+                        $"the busy reactor handed {forwarded} sockets on, each of them answered, and {onTheirWay} still count as on their way");
+                }
+                finally
+                {
+                    foreach (Socket client in clients)
+                    {
+                        client.Dispose();
+                    }
+                }
+            }, skip);
+
             runner.Test($"accept balance: a reactor that stops with sockets on their way to it closes them, and its stop ends ({mode})", () =>
             {
                 using var fleet = new MoveFleet(2, MoveFleet.Tell, On(config()));
@@ -47,7 +78,7 @@ internal static class AcceptBalanceTests
                 var clients = new List<Socket>();
                 using (Moves.Hold(fleet.B))
                 {
-                    CpuReadAtOf(fleet.B) = long.MaxValue / 2;   // held, its tick is never overdue
+                    ReadAtOf(fleet.B) = long.MaxValue / 2;   // held, its tick is never overdue
                     while (fleet.A.AcceptsForwarded < 1)
                     {
                         Assert.True(clients.Count < 200, $"{clients.Count} connections, and none handed on");
@@ -339,18 +370,31 @@ internal static class AcceptBalanceTests
 
     private static void AwaitTick(Reactor reactor)
     {
-        long readAt = Volatile.Read(ref CpuReadAtOf(reactor));
-        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref CpuReadAtOf(reactor)) != readAt, 5_000), $"reactor {reactor.ShardIndex} never ticked");
+        long readAt = Volatile.Read(ref ReadAtOf(reactor));
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref ReadAtOf(reactor)) != readAt, 5_000), $"reactor {reactor.ShardIndex} never ticked");
     }
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_cpuReadAtMs")]
-    private static extern ref long CpuReadAtOf(Reactor reactor);
+    // What the reactor publishes for the others, on its card: a LoadCard, which is internal to ioxide, so the reactor's
+    // field is read by reflection, the card's own through accessors that name its type.
+    private static readonly FieldInfo LoadCardField = typeof(Reactor).GetField("_loadCard", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+    private static ref long ReadAtOf(Reactor reactor) => ref ReadAtMs(LoadCardField.GetValue(reactor)!);
+
+    private static ref int SpareBuffersOf(Reactor reactor) => ref SpareBuffersAtRead(LoadCardField.GetValue(reactor)!);
+
+    private static int InboundOf(Reactor reactor) => Volatile.Read(ref Inbound(LoadCardField.GetValue(reactor)!));
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ReadAtMs")]
+    private static extern ref long ReadAtMs([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "SpareBuffersAtRead")]
+    private static extern ref int SpareBuffersAtRead([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Inbound")]
+    private static extern ref int Inbound([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_freeGids")]
     private static extern ref Stack<ushort>? FreeGidsOf(Reactor reactor);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_spareBuffersAtRead")]
-    private static extern ref int SpareBuffersOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_ringHeadReadable")]
     private static extern ref bool RingHeadReadableOf(Reactor reactor);

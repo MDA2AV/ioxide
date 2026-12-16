@@ -188,6 +188,7 @@ public sealed unsafe partial class Reactor
         _sendTimeoutMs = _tcp.SendTimeoutMs;
         _recvQueuePauseAt = _tcp.RecvQueuePauseAt;
         _recvQueueResumeAt = _tcp.RecvQueueResumeAt;
+        InitAcceptBalance();
     }
 
     private static void ThrowUnlessPow2(int value, string paramName)

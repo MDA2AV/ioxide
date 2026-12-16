@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using ioxide;
 
@@ -46,7 +47,7 @@ public sealed class BusyReactor : IDisposable
     public static void AwaitReading(Reactor reactor, int percent = 90)
     {
         int busiest = 0;
-        if (!SpinWait.SpinUntil(() => (busiest = Math.Max(busiest, Volatile.Read(ref CpuPercentOf(reactor)))) >= percent, 10_000))
+        if (!SpinWait.SpinUntil(() => (busiest = Math.Max(busiest, CpuPercentOf(reactor))) >= percent, 10_000))
         {
             throw new SkipException($"reactor {reactor.ShardIndex} read {busiest}% of a CPU at most, short of {percent}%");
         }
@@ -58,7 +59,7 @@ public sealed class BusyReactor : IDisposable
     /// </summary>
     public static void SkipUnlessStill(Reactor reactor, int percent = 50)
     {
-        int now = Volatile.Read(ref CpuPercentOf(reactor));
+        int now = CpuPercentOf(reactor);
         if (now < percent)
         {
             throw new SkipException($"reactor {reactor.ShardIndex} read {now}% of a CPU by the end, short of {percent}%");
@@ -71,6 +72,14 @@ public sealed class BusyReactor : IDisposable
         _thread.Join(10_000);
     }
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_cpuPercent")]
-    private static extern ref int CpuPercentOf(Reactor reactor);
+    // The share of a CPU the reactor read at its last tick, on its card: a LoadCard, which is internal to ioxide, so the
+    // reactor's field is read by reflection, the card's own through an accessor that names its type. 0 for a reactor that
+    // balances nothing, which has no card and reads nothing.
+    private static readonly FieldInfo LoadCardField = typeof(Reactor).GetField("_loadCard", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+    private static int CpuPercentOf(Reactor reactor)
+        => LoadCardField.GetValue(reactor) is { } card ? Volatile.Read(ref Load(card)) : 0;
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Load")]
+    private static extern ref int Load([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
 }

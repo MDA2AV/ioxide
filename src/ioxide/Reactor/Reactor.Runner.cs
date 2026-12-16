@@ -198,8 +198,8 @@ public sealed unsafe partial class Reactor
         // A faulted loop never set it: UdpSendTo sends directly from here, as the ring may never be submitted again.
         _stopRequested = true;
         _loopOver = true;   // nor does TcpSweepClose cancel a recv: the ring may take no more SQEs
+        LeaveAcceptFleet();   // first: a loop that faulted was never stopped, and its card would take sockets while it closes
         CloseAll();
-        LeaveAcceptFleet();
 
         // Taken away before it is closed, and its writers waited out: closing under one would
         // free the number and let that writer's 8 bytes land in whatever socket took it next.
@@ -319,6 +319,7 @@ public sealed unsafe partial class Reactor
     public void Stop()
     {
         _stopRequested = true;
+        _loadCard?.Stopping = true;   // the others hand it no more sockets (TcpOptions.AcceptBalance)
 
         // Wake a loop parked in io_uring_enter so it observes the flag promptly. Writing the eventfd is
         // the only ring-adjacent action safe off the reactor thread. WakeFdWrite skips a _wakeFd Run() has

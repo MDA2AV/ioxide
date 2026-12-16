@@ -90,7 +90,7 @@ public sealed unsafe partial class Reactor
             else if (item.Callback == StartAccepted)
             {
                 Native.close(((Accepted)item.State!).Fd);
-                Interlocked.Decrement(ref _inbound);
+                Interlocked.Decrement(ref _loadCard!.Inbound);
             }
         }
     }

@@ -394,7 +394,7 @@ public sealed unsafe partial class Reactor
         {
             _acceptPauseReported = false;
             ushort port = PortOf(listenFd);
-            if (_acceptFleet.Length == 0 || !ForwardAccept(res, port))
+            if (_balancer is not { Giving: true } || !ForwardAccept(res, port))
             {
                 StartConnection(res, port);
             }
@@ -473,7 +473,7 @@ public sealed unsafe partial class Reactor
         conn.ListenerPort = port;
         conn.BindSendOpFlags(_sendOpFlags);   // TcpOptions.SendWaitAll; the kTLS handoff clears it
         SubmitRecvMultishot(conn, (ushort)conn.Generation, bgid);
-        Volatile.Write(ref _started, _started + 1);
+        _loadCard?.CountStarted();
 
         _ = RunHandlerAsync(conn);
     }
