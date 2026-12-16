@@ -201,9 +201,7 @@ internal static class AcceptBalanceTests
             var hold = new BufferHold();
             using var fleet = new MoveFleet(2, hold.Handle, On(MoveFleet.Shared() with { RecvSlots = 32 }));   // MinFreeBuffersPercent 25: 8 kept free
             hold.Take(fleet, 25);   // 7 free: one short of what it keeps, and enough to serve what the kernel gives it
-            int spare = 0;
-            Assert.True(SpinWait.SpinUntil(() => (spare = Volatile.Read(ref SpareBuffersOf(fleet.B))) <= 0, 5_000),
-                $"with 25 of its 32 buffers held, reactor 1 read {spare} free past the 8 it keeps");
+            AwaitSpare(fleet.B, -1);
             using var busy = new BusyReactor(fleet.A);
             BusyReactor.AwaitReading(fleet.A);
 
@@ -215,18 +213,32 @@ internal static class AcceptBalanceTests
             }
             Assert.True(servedByA == 5, $"the busy reactor served {servedByA} of what it accepted");
             Assert.Equal(0L, fleet.A.AcceptsForwarded);
+            BusyReactor.SkipUnlessStill(fleet.A);   // else nothing would go anyway
 
-            // Its buffers back, it is handed sockets again: they were what kept them from it.
+            // Its buffers back, it is handed sockets again: they were what kept them from it. For seconds, not a count of
+            // connections: those the kernel gives it fill its room too, until its next reading.
             hold.Release(fleet.B);
             Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref SpareBuffersOf(fleet.B)) > 0, 5_000), "reactor 1 never read its buffers back");
             AwaitTick(fleet.A);   // and the busy one plans from that
-            for (int i = 0; i < 100 && fleet.A.AcceptsForwarded == 0; i++)
+            var watch = Stopwatch.StartNew();
+            while (fleet.A.AcceptsForwarded == 0 && watch.ElapsedMilliseconds < 5_000)
             {
                 using Socket client = Moves.Connect(fleet.Port);
                 Assert.Equal("hello", MoveFleet.Exchange(client, "hello")[1..]);
             }
+            if (fleet.A.AcceptsForwarded == 0)
+            {
+                BusyReactor.SkipUnlessStill(fleet.A);   // one that no longer reads busy hands nothing on, buffers or not
+            }
             Assert.True(fleet.A.AcceptsForwarded > 0, "the busy reactor handed nothing on to the other with its buffers back");
-            BusyReactor.SkipUnlessStill(fleet.A);
+        }, !TestServer.KernelAtLeast(6, 8));
+
+        runner.Test("accept balance: a reactor that can't read its shared ring's head, as before Linux 6.8, sets no limit by its buffers", () =>
+        {
+            using var fleet = new MoveFleet(2, MoveFleet.Tell, On(MoveFleet.Shared() with { RecvSlots = 64 }));
+            AwaitSpare(fleet.B, 64 - 16);   // read, past the 16 that MinFreeBuffersPercent 25 keeps
+            Moves.On(fleet.B, () => RingHeadReadableOf(fleet.B) = false);   // as when the kernel doesn't know the call
+            AwaitSpare(fleet.B, int.MaxValue);
         }, !TestServer.KernelAtLeast(6, 8));
     }
 
@@ -339,4 +351,7 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_spareBuffersAtRead")]
     private static extern ref int SpareBuffersOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_ringHeadReadable")]
+    private static extern ref bool RingHeadReadableOf(Reactor reactor);
 }

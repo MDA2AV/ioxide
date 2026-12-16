@@ -213,6 +213,20 @@ internal static class AcceptBalanceTests
             }
         });
 
+        runner.Test("accept balance: a reactor's spare buffers are its shared ring's tail less the kernel's head, past MinFreeBuffersPercent, across the 16-bit wrap", () =>
+        {
+            foreach ((ushort tail, ushort head, uint entries, int percent, int spare) in new (ushort, ushort, uint, int, int)[]
+            {
+                (28, 65_500, 64, 0, 64),   // the tail wrapped past 65,535 and the head not yet: all 64 free
+                (10, 65_530, 64, 25, 0),   // wrapped too: 16 free, all of them kept
+                (32, 25, 32, 25, -1),      // 25 of 32 taken: 7 free, one short of the 8 kept
+            })
+            {
+                int got = SpareBuffers(null, tail, head, entries, percent);
+                Assert.True(got == spare, $"tail {tail}, head {head} of {entries} keeping {percent}%: {got} spare, not {spare}");
+            }
+        });
+
         runner.Test("accept balance: connections that ended since a reactor's reading make no room before its next one", () =>
         {
             // Room for 5 at 5 points a connection. It took 5 and lost 5 since: a wave of connections reconnecting together.
@@ -444,6 +458,9 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_spareBuffersAtRead")]
     private static extern ref int SpareBuffersOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "SpareBuffers")]
+    private static extern int SpareBuffers(Reactor? type, ushort tail, ushort head, uint entries, int minFreePercent);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_inbound")]
     private static extern ref int InboundOf(Reactor reactor);

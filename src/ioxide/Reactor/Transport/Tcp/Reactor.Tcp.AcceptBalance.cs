@@ -122,9 +122,12 @@ public sealed unsafe partial class Reactor
         {
             return int.MaxValue;
         }
-        int free = (ushort)(_bufRingTail - head);
-        return free - (int)(_bufferRingEntries * options.MinFreeBuffersPercent / 100);
+        return SpareBuffers(_bufRingTail, head, _bufferRingEntries, options.MinFreeBuffersPercent);
     }
+
+    // What a ring holds from the kernel's head to its tail, both ushorts that wrap, past minFreePercent of its entries.
+    private static int SpareBuffers(ushort tail, ushort head, uint entries, int minFreePercent)
+        => (ushort)(tail - head) - (int)(entries * minFreePercent / 100);
 
     // From the readings of all: their mean, what a connection costs on average, how long one lives, who may take a socket
     // (those far enough under the mean, weighted by how far), and whether this one hands sockets on at all
@@ -215,9 +218,14 @@ public sealed unsafe partial class Reactor
             }
 
             double room = (_fleetMean - reading) * options.FillPercent / 100.0;
-            int took = Volatile.Read(ref taker!._started) - Volatile.Read(ref taker._startedAtRead) + Volatile.Read(ref taker._inbound);
-            if ((taker._incremental && took >= Volatile.Read(ref taker._gidsLeftAtRead))
-                || took >= Volatile.Read(ref taker._spareBuffersAtRead))
+            // In this order took never reads negative nor misses a socket starting meanwhile, and the room is that reading's.
+            int startedAtRead = Volatile.Read(ref taker!._startedAtRead);
+            int inbound = Volatile.Read(ref taker._inbound);
+            int started = Volatile.Read(ref taker._started);
+            int gidsLeft = Volatile.Read(ref taker._gidsLeftAtRead);
+            int spare = Volatile.Read(ref taker._spareBuffersAtRead);
+            int took = started - startedAtRead + inbound;
+            if ((taker._incremental && took >= gidsLeft) || took >= spare)
             {
                 continue;
             }
