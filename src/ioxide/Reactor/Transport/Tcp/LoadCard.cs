@@ -21,22 +21,22 @@ internal sealed class LoadCard
     /// <summary>The reactor this is the card of, which a socket is handed to. AcceptBalancer never looks at it.</summary>
     [FieldOffset(Fields)] internal readonly Reactor? Owner;
 
-    // Its last reading, written at each tick: when, the share of the tick its thread was on a CPU (percent), the
+    // Written at each tick: when, the share of the tick its thread was on a CPU (percent), the
     // connections it had then, those that ended per tick (smoothed over about a second, x256), in incremental mode the
     // group ids it had left, and on the shared ring its free buffers past MinFreeBuffersPercent (int.MaxValue, no limit,
     // in incremental mode or where the kernel can't tell).
-    [FieldOffset(Fields + 8)] internal long ReadAtMs;
-    [FieldOffset(Fields + 16)] internal int Load;
-    [FieldOffset(Fields + 20)] internal int LiveAtRead;
-    [FieldOffset(Fields + 24)] internal int EndedPerTick256;
-    [FieldOffset(Fields + 28)] internal int GidsLeftAtRead;
-    [FieldOffset(Fields + 32)] internal int SpareBuffersAtRead;
+    [FieldOffset(Fields + 8)] internal long LastTickMs;
+    [FieldOffset(Fields + 16)] internal int CpuPercent;
+    [FieldOffset(Fields + 20)] internal int ConnectionsAtLastTick;
+    [FieldOffset(Fields + 24)] internal int AvgEndedPerTickX256;
+    [FieldOffset(Fields + 28)] internal int FreeGroupIdsAtLastTick;
+    [FieldOffset(Fields + 32)] internal int SpareBuffersAtLastTick;
 
-    // What it took since: the connections it ever started (its own and handed ones), the count at its last reading, and
+    // What it took since: the connections it ever started (its own and handed ones), the count at its last tick, and
     // the sockets handed to it that it has not started yet.
-    [FieldOffset(Fields + 36)] internal int StartedAtRead;
-    [FieldOffset(Fields + 40)] internal int Started;
-    [FieldOffset(Fields + 44)] internal int Inbound;
+    [FieldOffset(Fields + 36)] internal int StartedTotalAtLastTick;
+    [FieldOffset(Fields + 40)] internal int StartedTotal;
+    [FieldOffset(Fields + 44)] internal int PendingHandoffs;
 
     /// <summary>Its reactor stops, or has faulted: it is handed nothing.</summary>
     [FieldOffset(Fields + 48)] internal volatile bool Stopping;
@@ -56,5 +56,5 @@ internal sealed class LoadCard
     }
 
     // A connection started on its reactor, its own or one handed to it. Its reactor's thread alone writes the count.
-    internal void CountStarted() => Volatile.Write(ref Started, Started + 1);
+    internal void CountStarted() => Volatile.Write(ref StartedTotal, StartedTotal + 1);
 }

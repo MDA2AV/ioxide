@@ -23,10 +23,10 @@ internal sealed class AcceptBalancer
     // The reactor's tick, which its readings come at; a reading older than two is a reactor stuck in something, which is
     // handed nothing.
     private readonly int _tickMs;
-    private readonly long _readingStaleMs;
+    private readonly long _staleAfterMs;
 
     // Its own: the thread's CPU time at the last reading, and when it starts handing sockets on (StartAfterMs).
-    private long _cpuNsAtRead;
+    private long _cpuNsAtLastTick;
     private long _balanceFromMs;
 
     // Its plan until the next tick: whether it hands sockets on, the mean of the readings, what a connection costs on
@@ -49,7 +49,7 @@ internal sealed class AcceptBalancer
         _fleet = fleet;
         _card = card;
         _tickMs = tickMs;
-        _readingStaleMs = 2L * tickMs;
+        _staleAfterMs = 2L * tickMs;
         _takers = new int[fleet.Length];
         _takerWeights = new int[fleet.Length];
         // splitmix64's finalizer: seeds next to each other start unrelated, and only 0 gives 0, which xorshift never
@@ -70,10 +70,10 @@ internal sealed class AcceptBalancer
     /// <summary>The reading it starts from, before its reactor's loop: it is a target from the start, not from its first tick.</summary>
     internal void Join(in LoadSample sample)
     {
-        _cpuNsAtRead = sample.CpuNs;
-        _card.ReadAtMs = sample.AtMs;
-        _card.GidsLeftAtRead = sample.GidsLeft;
-        _card.SpareBuffersAtRead = SpareBuffers(sample);
+        _cpuNsAtLastTick = sample.CpuNs;
+        _card.LastTickMs = sample.AtMs;
+        _card.FreeGroupIdsAtLastTick = sample.FreeGroupIds;
+        _card.SpareBuffersAtLastTick = SpareBuffers(sample);
         _balanceFromMs = sample.AtMs + _options.StartAfterMs;
     }
 
@@ -84,27 +84,27 @@ internal sealed class AcceptBalancer
     internal void Tick(in LoadSample sample, long nowMs)
     {
         LoadCard card = _card;
-        int started = card.Started;
-        int ended = Math.Max(0, started - card.StartedAtRead - (sample.Live - card.LiveAtRead));   // started, less the growth in live ones
-        Volatile.Write(ref card.EndedPerTick256, (3 * card.EndedPerTick256 + ended * 256) / 4);
+        int started = card.StartedTotal;
+        int ended = Math.Max(0, started - card.StartedTotalAtLastTick - (sample.Connections - card.ConnectionsAtLastTick));   // started, less the growth in connections
+        Volatile.Write(ref card.AvgEndedPerTickX256, (3 * card.AvgEndedPerTickX256 + ended * 256) / 4);
         if (card.Incremental)
         {
-            Volatile.Write(ref card.GidsLeftAtRead, sample.GidsLeft);
+            Volatile.Write(ref card.FreeGroupIdsAtLastTick, sample.FreeGroupIds);
         }
-        Volatile.Write(ref card.SpareBuffersAtRead, SpareBuffers(sample));
+        Volatile.Write(ref card.SpareBuffersAtLastTick, SpareBuffers(sample));
         // After the room above: a draw reads this before it, so one that sees this reading's count sees its room too.
-        Volatile.Write(ref card.StartedAtRead, started);
-        Volatile.Write(ref card.Load, (int)((sample.CpuNs - _cpuNsAtRead) / (10_000 * Math.Max(1, sample.AtMs - card.ReadAtMs))));
-        Volatile.Write(ref card.LiveAtRead, sample.Live);
-        Volatile.Write(ref card.ReadAtMs, sample.AtMs);
-        _cpuNsAtRead = sample.CpuNs;
+        Volatile.Write(ref card.StartedTotalAtLastTick, started);
+        Volatile.Write(ref card.CpuPercent, (int)((sample.CpuNs - _cpuNsAtLastTick) / (10_000 * Math.Max(1, sample.AtMs - card.LastTickMs))));
+        Volatile.Write(ref card.ConnectionsAtLastTick, sample.Connections);
+        Volatile.Write(ref card.LastTickMs, sample.AtMs);
+        _cpuNsAtLastTick = sample.CpuNs;
         Plan(sample.AtMs, nowMs);
     }
 
     // The shared ring's free buffers past MinFreeBuffersPercent of them, where the kernel told its head. No limit without a
     // shared ring, as in incremental mode, which its group ids limit, nor where the kernel can't tell.
     private int SpareBuffers(in LoadSample sample)
-        => sample.RingRead ? SpareBuffers(sample.RingTail, sample.RingHead, sample.RingEntries, _options.MinFreeBuffersPercent) : int.MaxValue;
+        => sample.RingHeadKnown ? SpareBuffers(sample.RingTail, sample.RingHead, sample.RingEntries, _options.MinFreeBuffersPercent) : int.MaxValue;
 
     /// <summary>What a ring holds from the kernel's head to its tail, both ushorts that wrap, past minFreePercent of its entries.</summary>
     internal static int SpareBuffers(ushort tail, ushort head, uint entries, int minFreePercent)
@@ -124,7 +124,7 @@ internal sealed class AcceptBalancer
         LoadCard?[] fleet = _fleet;
         LoadCard own = _card;
         int[] takers = _takers, weights = _takerWeights;
-        int ownLoad = own.Load, sum = 0, members = 0, candidates = 0;
+        int ownLoad = own.CpuPercent, sum = 0, members = 0, candidates = 0;
         long live = 0, ended = 0;
         for (int i = 0; i < fleet.Length; i++)
         {
@@ -144,8 +144,8 @@ internal sealed class AcceptBalancer
                 weights[candidates++] = load;
             }
             sum += load;
-            live += Volatile.Read(ref card.LiveAtRead);
-            ended += Volatile.Read(ref card.EndedPerTick256);
+            live += Volatile.Read(ref card.ConnectionsAtLastTick);
+            ended += Volatile.Read(ref card.AvgEndedPerTickX256);
             members++;
         }
 
@@ -201,26 +201,26 @@ internal sealed class AcceptBalancer
 
             // Each field of its card read once. One that has left, stops, is stuck, or reads too busy is passed over.
             LoadCard? taker = fleet[takers[k]];
-            if (taker is null || taker.Stopping || nowMs - Volatile.Read(ref taker.ReadAtMs) > _readingStaleMs)
+            if (taker is null || taker.Stopping || nowMs - Volatile.Read(ref taker.LastTickMs) > _staleAfterMs)
             {
                 continue;
             }
-            int reading = Volatile.Read(ref taker.Load);
-            if (reading > _takerLoadAtMost)
+            int cpuPercent = Volatile.Read(ref taker.CpuPercent);
+            if (cpuPercent > _takerLoadAtMost)
             {
                 continue;
             }
 
-            double room = (_fleetMean - reading) * fill / 100.0;
+            double room = (_fleetMean - cpuPercent) * fill / 100.0;
             // In this order took never reads negative nor misses a socket starting meanwhile, and the room is that
             // reading's. Never negative, it passes over one that had no group id or buffer to spare.
-            int startedAtRead = Volatile.Read(ref taker.StartedAtRead);
-            int inbound = Volatile.Read(ref taker.Inbound);
-            int started = Volatile.Read(ref taker.Started);
-            int gidsLeft = Volatile.Read(ref taker.GidsLeftAtRead);
-            int spare = Volatile.Read(ref taker.SpareBuffersAtRead);
-            int took = started - startedAtRead + inbound;
-            if ((taker.Incremental && took >= gidsLeft) || took >= spare)
+            int startedAtLastTick = Volatile.Read(ref taker.StartedTotalAtLastTick);
+            int pending = Volatile.Read(ref taker.PendingHandoffs);
+            int started = Volatile.Read(ref taker.StartedTotal);
+            int freeGroupIds = Volatile.Read(ref taker.FreeGroupIdsAtLastTick);
+            int spareBuffers = Volatile.Read(ref taker.SpareBuffersAtLastTick);
+            int took = started - startedAtLastTick + pending;
+            if ((taker.Incremental && took >= freeGroupIds) || took >= spareBuffers)
             {
                 continue;
             }
@@ -235,11 +235,11 @@ internal sealed class AcceptBalancer
     // Its last reading; none for a reactor that is stopping, stuck in something (its tick overdue), or then out of group ids
     // or short of free buffers.
     private int LoadAsTarget(LoadCard card, long nowMs)
-        => card.Stopping || nowMs - Volatile.Read(ref card.ReadAtMs) > _readingStaleMs
-            || (card.Incremental && Volatile.Read(ref card.GidsLeftAtRead) <= 0)
-            || Volatile.Read(ref card.SpareBuffersAtRead) <= 0
+        => card.Stopping || nowMs - Volatile.Read(ref card.LastTickMs) > _staleAfterMs
+            || (card.Incremental && Volatile.Read(ref card.FreeGroupIdsAtLastTick) <= 0)
+            || Volatile.Read(ref card.SpareBuffersAtLastTick) <= 0
             ? int.MaxValue
-            : Volatile.Read(ref card.Load);
+            : Volatile.Read(ref card.CpuPercent);
 
     // Below total, which is positive, from the high half of an xorshift64 step scaled down. Inlined into the draw even
     // without a profile, which the JIT does not do by itself.
@@ -261,4 +261,4 @@ internal sealed class AcceptBalancer
 /// kernel told it (Linux 6.8+), and its size.
 /// </summary>
 internal readonly record struct LoadSample(
-    long CpuNs, long AtMs, int Live, int GidsLeft, bool RingRead, ushort RingTail, ushort RingHead, uint RingEntries);
+    long CpuNs, long AtMs, int Connections, int FreeGroupIds, bool RingHeadKnown, ushort RingTail, ushort RingHead, uint RingEntries);

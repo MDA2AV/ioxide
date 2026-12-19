@@ -113,16 +113,16 @@ internal static class AcceptBalanceTests
         {
             // 20 connections between them read 100 points: 5 a connection. The idle one is 50 under the mean. What it took
             // counts from its count at its reading, 0 there or not.
-            foreach ((int fill, int room, int atRead) in new[] { (50, 5, 0), (100, 10, 0), (50, 5, 1_000) })
+            foreach ((int fill, int room, int startedAtLastTick) in new[] { (50, 5, 0), (100, 10, 0), (50, 5, 1_000) })
             {
                 Fleet fleet = Planned(Open with { FillPercent = fill }, [100, 0], live: [10, 10]);
-                fleet.Card[1].StartedAtRead = atRead;
+                fleet.Card[1].StartedTotalAtLastTick = startedAtLastTick;
                 for (int took = 0; took <= room; took++)
                 {
-                    fleet.Card[1].Started = atRead + took;
+                    fleet.Card[1].StartedTotal = startedAtLastTick + took;
                     LoadCard? picked = fleet.Balancer[0].Draw(Now);
                     Assert.True(took < room ? ReferenceEquals(picked, fleet.Card[1]) : picked is null,
-                        $"with FillPercent {fill}, having taken {took} since its reading at {atRead} started, it was {(picked is null ? "passed over" : "picked")}");
+                        $"with FillPercent {fill}, having taken {took} since its reading at {startedAtLastTick} started, it was {(picked is null ? "passed over" : "picked")}");
                 }
             }
         });
@@ -134,7 +134,7 @@ internal static class AcceptBalanceTests
             foreach ((int minLifetime, int endedPerTick, bool gives) in new[] { (4_000, 6, false), (4_000, 4, true), (0, 80, true) })
             {
                 Fleet fleet = Planned(Open with { MinLifetimeMs = minLifetime }, [100, 0], live: [40, 40]);
-                fleet.Card[1].EndedPerTick256 = endedPerTick * 256;
+                fleet.Card[1].AvgEndedPerTickX256 = endedPerTick * 256;
                 fleet.Balancer[0].Plan(Now, Now);
                 Assert.True(fleet.Balancer[0].Giving == gives,
                     $"with {endedPerTick} of 80 connections ending a tick and MinLifetimeMs {minLifetime} it {(gives ? "kept" : "handed on")} what it accepts");
@@ -145,7 +145,7 @@ internal static class AcceptBalanceTests
         {
             // At 0%, and in the mean, it would make it 46 and the one at 50 no taker; drawn, it would take every draw.
             Fleet fleet = Planned(Open, [90, 0, 50]);
-            fleet.Card[1].ReadAtMs = Now - (2 * Reactor.TickMs) - 1;
+            fleet.Card[1].LastTickMs = Now - (2 * Reactor.TickMs) - 1;
             fleet.Balancer[0].Plan(Now, Now);
             for (int i = 0; i < 20; i++)
             {
@@ -158,7 +158,7 @@ internal static class AcceptBalanceTests
             Assert.True(ReferenceEquals(fleet.Balancer[0].Draw(Now), fleet.Card[2]), "the one at 50 was not drawn beside a stopping one");
 
             fleet = Planned(Open, [90, 0, 50], incremental: true);
-            fleet.Card[1].GidsLeftAtRead = 0;
+            fleet.Card[1].FreeGroupIdsAtLastTick = 0;
             fleet.Balancer[0].Plan(Now, Now);
             for (int i = 0; i < 20; i++)
             {
@@ -169,10 +169,10 @@ internal static class AcceptBalanceTests
         runner.Test("accept balance: in incremental mode a reactor takes no more sockets than it had group ids left at its reading", () =>
         {
             Fleet fleet = Planned(Open, [100, 0], live: [0, 0], incremental: true);   // no cost known: only the group ids limit it
-            fleet.Card[1].GidsLeftAtRead = 2;
+            fleet.Card[1].FreeGroupIdsAtLastTick = 2;
             for (int took = 0; took <= 2; took++)
             {
-                fleet.Card[1].Started = took;
+                fleet.Card[1].StartedTotal = took;
                 LoadCard? picked = fleet.Balancer[0].Draw(Now);
                 Assert.True(took < 2 ? ReferenceEquals(picked, fleet.Card[1]) : picked is null,
                     $"with 2 group ids left at its reading and {took} taken since, it was {(picked is null ? "passed over" : "drawn")}");
@@ -185,7 +185,7 @@ internal static class AcceptBalanceTests
             foreach (int spare in new[] { 0, -1 })
             {
                 Fleet fleet = Planned(Open, [90, 0, 50]);
-                fleet.Card[1].SpareBuffersAtRead = spare;
+                fleet.Card[1].SpareBuffersAtLastTick = spare;
                 fleet.Balancer[0].Plan(Now, Now);
                 for (int i = 0; i < 20; i++)
                 {
@@ -198,12 +198,12 @@ internal static class AcceptBalanceTests
         runner.Test("accept balance: on the shared ring a reactor takes no more sockets than it had free buffers past MinFreeBuffersPercent at its reading", () =>
         {
             Fleet fleet = Planned(Open, [100, 0], live: [0, 0]);   // no cost known: only the buffers limit it
-            Assert.True(fleet.Card[1].SpareBuffersAtRead == int.MaxValue,
-                $"a reactor with no ring to count joined with a limit of {fleet.Card[1].SpareBuffersAtRead} sockets");
-            fleet.Card[1].SpareBuffersAtRead = 2;
+            Assert.True(fleet.Card[1].SpareBuffersAtLastTick == int.MaxValue,
+                $"a reactor with no ring to count joined with a limit of {fleet.Card[1].SpareBuffersAtLastTick} sockets");
+            fleet.Card[1].SpareBuffersAtLastTick = 2;
             for (int took = 0; took <= 2; took++)
             {
-                fleet.Card[1].Started = took;
+                fleet.Card[1].StartedTotal = took;
                 LoadCard? picked = fleet.Balancer[0].Draw(Now);
                 Assert.True(took < 2 ? ReferenceEquals(picked, fleet.Card[1]) : picked is null,
                     $"with 2 free buffers past its reserve at its reading and {took} taken since, it was {(picked is null ? "passed over" : "drawn")}");
@@ -217,9 +217,9 @@ internal static class AcceptBalanceTests
             {
                 var card = new LoadCard(null, false);
                 var balancer = new AcceptBalancer(Open, [card], card, Reactor.TickMs, seed: 1);
-                balancer.Join(Sample(Now, live: 0) with { RingRead = true, RingTail = 32, RingHead = head, RingEntries = 32 });
-                Assert.True(card.SpareBuffersAtRead == spare,
-                    $"with {(ushort)(32 - head)} of 32 free and 8 kept it joined with {card.SpareBuffersAtRead} to spare, not {spare}");
+                balancer.Join(Sample(Now, live: 0) with { RingHeadKnown = true, RingTail = 32, RingHead = head, RingEntries = 32 });
+                Assert.True(card.SpareBuffersAtLastTick == spare,
+                    $"with {(ushort)(32 - head)} of 32 free and 8 kept it joined with {card.SpareBuffersAtLastTick} to spare, not {spare}");
             }
         });
 
@@ -237,9 +237,9 @@ internal static class AcceptBalanceTests
 
                 // And as a reading: one with the ring's head read, from the kernel at the tick.
                 Fleet fleet = Planned(Open with { MinFreeBuffersPercent = percent }, [0, 0]);
-                fleet.Balancer[1].Tick(Sample(Now + Reactor.TickMs, live: 10) with { RingRead = true, RingTail = tail, RingHead = head, RingEntries = entries }, Now);
-                Assert.True(fleet.Card[1].SpareBuffersAtRead == spare,
-                    $"tail {tail}, head {head} of {entries} keeping {percent}%: read {fleet.Card[1].SpareBuffersAtRead} spare, not {spare}");
+                fleet.Balancer[1].Tick(Sample(Now + Reactor.TickMs, live: 10) with { RingHeadKnown = true, RingTail = tail, RingHead = head, RingEntries = entries }, Now);
+                Assert.True(fleet.Card[1].SpareBuffersAtLastTick == spare,
+                    $"tail {tail}, head {head} of {entries} keeping {percent}%: read {fleet.Card[1].SpareBuffersAtLastTick} spare, not {spare}");
             }
         });
 
@@ -247,7 +247,7 @@ internal static class AcceptBalanceTests
         {
             // Room for 5 at 5 points a connection. It took 5 and lost 5 since: a wave of connections reconnecting together.
             Fleet fleet = Planned(Open, [100, 0], live: [10, 10]);
-            fleet.Card[1].Started = 5;
+            fleet.Card[1].StartedTotal = 5;
             Assert.True(fleet.Balancer[0].Draw(Now) is null, "five that left made room for more");
         });
 
@@ -259,7 +259,7 @@ internal static class AcceptBalanceTests
             {
                 LoadCard? picked = fleet.Balancer[0].Draw(Now);
                 Assert.True(ReferenceEquals(picked, fleet.Card[1]), $"the socket {i + 1} was kept");
-                Interlocked.Increment(ref picked!.Inbound);   // on its way, as its reactor hands it over
+                Interlocked.Increment(ref picked!.PendingHandoffs);   // on its way, as its reactor hands it over
             }
             Assert.True(fleet.Balancer[0].Draw(Now) is null, "a sixth went to a reactor with five on their way and room for five");
         });
@@ -269,12 +269,12 @@ internal static class AcceptBalanceTests
             // Read as the reactor reads itself at its tick, its live connections its slots in use, set here by hand.
             Reactor reactor = Reactors(new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open } }, [0, 0])[0];
             LoadCard card = CardOf(reactor)!;
-            card.Started += 10;   // 10 started since its last reading, and it has 4 more than then: 6 ended
+            card.StartedTotal += 10;   // 10 started since its last reading, and it has 4 more than then: 6 ended
             SlotsUsedOf(reactor) += 4;
             ReadLoad(reactor);
-            Assert.Equal(6 * 256 / 4, card.EndedPerTick256);
+            Assert.Equal(6 * 256 / 4, card.AvgEndedPerTickX256);
             ReadLoad(reactor);   // none since
-            Assert.Equal(6 * 256 / 4 * 3 / 4, card.EndedPerTick256);
+            Assert.Equal(6 * 256 / 4 * 3 / 4, card.AvgEndedPerTickX256);
         });
 
         runner.Test("accept balance: nothing goes between reactors that are evenly busy", () =>
@@ -294,14 +294,14 @@ internal static class AcceptBalanceTests
         {
             Fleet fleet = Planned(Open, [100, 0, 0, 0]);
             fleet.Card[1].Stopping = true;
-            fleet.Card[2].ReadAtMs = Now - (2 * Reactor.TickMs) - 1;   // stuck since
+            fleet.Card[2].LastTickMs = Now - (2 * Reactor.TickMs) - 1;   // stuck since
             fleet.Slots[3] = null;   // as its reactor leaves
             for (int i = 0; i < 50; i++)
             {
                 Assert.True(fleet.Balancer[0].Draw(Now) is null, "a socket went to one that stops, is stuck, or has left");
             }
 
-            fleet.Card[2].ReadAtMs = Now - Reactor.TickMs;   // a tick late is no more than a busy pass
+            fleet.Card[2].LastTickMs = Now - Reactor.TickMs;   // a tick late is no more than a busy pass
             bool drawn = false;
             for (int i = 0; i < 100 && !drawn; i++)
             {
@@ -317,34 +317,34 @@ internal static class AcceptBalanceTests
             var reactor = new Reactor(0, config);
             JoinAcceptFleet(reactor);
             LoadCard card = CardOf(reactor)!;
-            long joinedAt = card.ReadAtMs;
+            long joinedAt = card.LastTickMs;
             long until = Native.ThreadCpuNs + 100_000_000;
             while (Native.ThreadCpuNs < until)
             {
                 Thread.SpinWait(100);   // on a CPU for 100 ms, however long that takes on a busy machine
             }
             ReadLoad(reactor);
-            int spun = card.Load;
-            long spunAt = card.ReadAtMs;
+            int spun = card.CpuPercent;
+            long spunAt = card.LastTickMs;
             Thread.Sleep(200);
             ReadLoad(reactor);
-            int slept = card.Load;
+            int slept = card.CpuPercent;
             // At least 100 ms on a CPU over the time the spin took on the reading's clock: all of a CPU on an idle machine,
             // whatever share it was given on a busy one.
             long spunMs = Math.Max(1, spunAt - joinedAt);
             Assert.True(spun >= 10_000 / spunMs && slept < 10,
                 $"{spun}% for {spunMs} ms of which it spun 100, and {slept}% for a tick spent asleep");
-            Assert.True(card.ReadAtMs >= spunAt + 150, "the reading's time stood still");   // a coarse clock: 200 ms can read as 190
+            Assert.True(card.LastTickMs >= spunAt + 150, "the reading's time stood still");   // a coarse clock: 200 ms can read as 190
         });
 
         runner.Test("accept balance: a reading is the time its thread was on a CPU over the time since the last, in whole percent", () =>
         {
             Fleet fleet = Planned(Open, [0, 0]);   // joined at Now, its thread's CPU time at 0
             fleet.Balancer[0].Tick(Sample(Now + 200, live: 10, cpuNs: 50_000_000), Now);
-            Assert.Equal(25, fleet.Card[0].Load);
+            Assert.Equal(25, fleet.Card[0].CpuPercent);
             fleet.Balancer[0].Tick(Sample(Now + 300, live: 10, cpuNs: 50_000_000 + 99_900_000), Now);   // 99.9 of 100 ms
-            Assert.Equal(99, fleet.Card[0].Load);
-            Assert.Equal(Now + 300, fleet.Card[0].ReadAtMs);
+            Assert.Equal(99, fleet.Card[0].CpuPercent);
+            Assert.Equal(Now + 300, fleet.Card[0].LastTickMs);
         });
 
         runner.Test("accept balance: a fleet is the reactors of one config; one that leaves it leaves the one restarted in its place", () =>
@@ -375,8 +375,8 @@ internal static class AcceptBalanceTests
             {
                 Assert.True(ForwardAccept(fleet[0], -1, 8080), $"the socket {i + 1} was kept");
             }
-            Assert.True(CardOf(fleet[1])!.Inbound == 3 && fleet[0].AcceptsForwarded == 3,
-                $"{CardOf(fleet[1])!.Inbound} counted on their way of {fleet[0].AcceptsForwarded} handed on");
+            Assert.True(CardOf(fleet[1])!.PendingHandoffs == 3 && fleet[0].AcceptsForwarded == 3,
+                $"{CardOf(fleet[1])!.PendingHandoffs} counted on their way of {fleet[0].AcceptsForwarded} handed on");
         });
 
         runner.Test("accept balance: at its tick a reactor plans without the readings its own clock finds overdue", () =>
@@ -385,23 +385,23 @@ internal static class AcceptBalanceTests
             // whenever it counts.
             var config = new ServerConfig { ReactorCount = 3, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open with { LighterByPercent = 0 } } };
             Reactor[] fleet = Reactors(config, [90, 0, 50]);
-            long readAt = CardOf(fleet[1])!.ReadAtMs;
-            fleet[0].NowMs = readAt + (2 * Reactor.TickMs) + 1;   // its loop's clock: the others are stuck
+            long lastTick = CardOf(fleet[1])!.LastTickMs;
+            fleet[0].NowMs = lastTick + (2 * Reactor.TickMs) + 1;   // its loop's clock: the others are stuck
             ReadLoad(fleet[0]);
-            Assert.True(BalancerOf(fleet[0])!.Draw(readAt) is null, "it planned from readings its own clock found overdue");
+            Assert.True(BalancerOf(fleet[0])!.Draw(lastTick) is null, "it planned from readings its own clock found overdue");
 
-            fleet[0].NowMs = readAt + Reactor.TickMs;   // a tick late is no more than a busy pass
+            fleet[0].NowMs = lastTick + Reactor.TickMs;   // a tick late is no more than a busy pass
             ReadLoad(fleet[0]);
-            Assert.True(BalancerOf(fleet[0])!.Draw(readAt) is not null, "control: it planned without readings a tick old");
+            Assert.True(BalancerOf(fleet[0])!.Draw(lastTick) is not null, "control: it planned without readings a tick old");
         });
 
         runner.Test("accept balance: at an accept a reactor passes over one whose reading its own clock finds overdue", () =>
         {
             Reactor[] fleet = Reactors(new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open } }, [100, 0]);
-            long readAt = CardOf(fleet[1])!.ReadAtMs;
-            fleet[0].NowMs = readAt + (2 * Reactor.TickMs) + 1;   // its loop's clock: the other is stuck since it planned
+            long lastTick = CardOf(fleet[1])!.LastTickMs;
+            fleet[0].NowMs = lastTick + (2 * Reactor.TickMs) + 1;   // its loop's clock: the other is stuck since it planned
             Assert.True(!ForwardAccept(fleet[0], -1, 8080), "it handed a socket to one its own clock found stuck");
-            fleet[0].NowMs = readAt + Reactor.TickMs;
+            fleet[0].NowMs = lastTick + Reactor.TickMs;
             Assert.True(ForwardAccept(fleet[0], -1, 8080), "control: it kept a socket for one a tick late");
         });
 
@@ -411,18 +411,18 @@ internal static class AcceptBalanceTests
             Reactor[] fleet = Reactors(config, [100, 0]);
             int fd = Native.eventfd(0, 0);   // as good as a socket here
             Assert.True(ForwardAccept(fleet[0], fd, 8080), "it was not handed on");
-            Assert.Equal(1, CardOf(fleet[1])!.Inbound);
+            Assert.Equal(1, CardOf(fleet[1])!.PendingHandoffs);
             fleet[1].Stop();
             DrainPostQ(fleet[1]);   // as its loop would: one that comes once the stop has begun is closed
-            Assert.True(CardOf(fleet[1])!.Inbound == 0 && new FileInfo($"/proc/self/fd/{fd}").LinkTarget is null,
-                $"{CardOf(fleet[1])!.Inbound} still on its way to the reactor that closed it as it stopped");
+            Assert.True(CardOf(fleet[1])!.PendingHandoffs == 0 && new FileInfo($"/proc/self/fd/{fd}").LinkTarget is null,
+                $"{CardOf(fleet[1])!.PendingHandoffs} still on its way to the reactor that closed it as it stopped");
 
             fleet = Reactors(config with { }, [100, 0]);
             PostsClosedOf(fleet[1]) = true;   // its teardown over: the post closes it there and then
             fd = Native.eventfd(0, 0);
             Assert.True(ForwardAccept(fleet[0], fd, 8080), "it was not handed on");
-            Assert.True(CardOf(fleet[1])!.Inbound == 0 && new FileInfo($"/proc/self/fd/{fd}").LinkTarget is null,
-                $"{CardOf(fleet[1])!.Inbound} still on its way to the reactor that closed it");
+            Assert.True(CardOf(fleet[1])!.PendingHandoffs == 0 && new FileInfo($"/proc/self/fd/{fd}").LinkTarget is null,
+                $"{CardOf(fleet[1])!.PendingHandoffs} still on its way to the reactor that closed it");
         });
 
         runner.Test("accept balance: a reactor that is stopped is handed nothing from then on, its loop started or not", () =>
@@ -449,9 +449,9 @@ internal static class AcceptBalanceTests
                 ReactorCount = 2, Udp = null, Incremental = new IncrementalOptions(), Tcp = new TcpOptions { AcceptBalance = Open },
             };
             Reactor[] fleet = Reactors(config, [100, 0]);
-            CardOf(fleet[1])!.GidsLeftAtRead = 1;
+            CardOf(fleet[1])!.FreeGroupIdsAtLastTick = 1;
             Assert.True(ForwardAccept(fleet[0], -1, 8080), "it kept a socket the other had room for");
-            CardOf(fleet[1])!.GidsLeftAtRead = 0;
+            CardOf(fleet[1])!.FreeGroupIdsAtLastTick = 0;
             Assert.True(!ForwardAccept(fleet[0], -1, 8080), "it handed a socket to one with no room for it");
             Assert.True(fleet[0].AcceptsForwarded == 1, "a socket it kept was counted as handed on");
         });
@@ -466,7 +466,7 @@ internal static class AcceptBalanceTests
             var reactor = new Reactor(1, config);
             InitIncremental(reactor);   // before the loop, then the fleet: as the reactor runs them
             JoinAcceptFleet(reactor);
-            Assert.Equal(32, CardOf(reactor)!.GidsLeftAtRead);
+            Assert.Equal(32, CardOf(reactor)!.FreeGroupIdsAtLastTick);
         });
 
         // Told it isn't stopping, the busy one posts the socket after its teardown has drained the queue for the last time.
@@ -492,15 +492,15 @@ internal static class AcceptBalanceTests
             foreach ((string name, long at, int length) in new (string, long, int)[]
             {
                 ("Owner", Unsafe.ByteOffset(ref data, ref Unsafe.As<Reactor?, byte>(ref Unsafe.AsRef(in card.Owner))), 8),
-                ("ReadAtMs", Unsafe.ByteOffset(ref data, ref Unsafe.As<long, byte>(ref card.ReadAtMs)), 8),
-                ("Load", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.Load)), 4),
-                ("LiveAtRead", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.LiveAtRead)), 4),
-                ("EndedPerTick256", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.EndedPerTick256)), 4),
-                ("GidsLeftAtRead", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.GidsLeftAtRead)), 4),
-                ("SpareBuffersAtRead", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.SpareBuffersAtRead)), 4),
-                ("StartedAtRead", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.StartedAtRead)), 4),
-                ("Started", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.Started)), 4),
-                ("Inbound", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.Inbound)), 4),
+                ("LastTickMs", Unsafe.ByteOffset(ref data, ref Unsafe.As<long, byte>(ref card.LastTickMs)), 8),
+                ("CpuPercent", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.CpuPercent)), 4),
+                ("ConnectionsAtLastTick", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.ConnectionsAtLastTick)), 4),
+                ("AvgEndedPerTickX256", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.AvgEndedPerTickX256)), 4),
+                ("FreeGroupIdsAtLastTick", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.FreeGroupIdsAtLastTick)), 4),
+                ("SpareBuffersAtLastTick", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.SpareBuffersAtLastTick)), 4),
+                ("StartedTotalAtLastTick", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.StartedTotalAtLastTick)), 4),
+                ("StartedTotal", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.StartedTotal)), 4),
+                ("PendingHandoffs", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.PendingHandoffs)), 4),
                 ("Stopping", Unsafe.ByteOffset(ref data, ref Unsafe.As<bool, byte>(ref card.Stopping)), 1),
                 ("Incremental", Unsafe.ByteOffset(ref data, ref Unsafe.As<bool, byte>(ref Unsafe.AsRef(in card.Incremental))), 1),
             })
@@ -524,9 +524,9 @@ internal static class AcceptBalanceTests
         {
             cards[i] = new LoadCard(null, incremental);
             balancers[i] = new AcceptBalancer(options, slots, cards[i], Reactor.TickMs, seed: (ulong)i + 1);
-            balancers[i].Join(Sample(Now, live: 0) with { GidsLeft = 1 });
-            cards[i].Load = loads[i];
-            cards[i].LiveAtRead = live?[i] ?? 10;
+            balancers[i].Join(Sample(Now, live: 0) with { FreeGroupIds = 1 });
+            cards[i].CpuPercent = loads[i];
+            cards[i].ConnectionsAtLastTick = live?[i] ?? 10;
             slots[i] = cards[i];
         }
         foreach (AcceptBalancer balancer in balancers)
@@ -549,7 +549,7 @@ internal static class AcceptBalanceTests
 
     // A reading's sample at that time, with that many connections, after that much of its thread's time on a CPU.
     private static LoadSample Sample(long atMs, int live, long cpuNs = 0)
-        => new(cpuNs, atMs, live, GidsLeft: 0, RingRead: false, RingTail: 0, RingHead: 0, RingEntries: 0);
+        => new(cpuNs, atMs, live, FreeGroupIds: 0, RingHeadKnown: false, RingTail: 0, RingHead: 0, RingEntries: 0);
 
     // Reactors of one config, joined, that read these loads just now with the 10 connections each has, each planned from
     // them.
@@ -564,10 +564,10 @@ internal static class AcceptBalanceTests
         for (int i = 0; i < loads.Length; i++)
         {
             LoadCard card = CardOf(fleet[i])!;
-            card.Load = loads[i];
-            card.ReadAtMs = now;
-            card.LiveAtRead = SlotsUsedOf(fleet[i]) = 10;   // its live connections are its slots in use
-            card.GidsLeftAtRead = 1;   // its spare buffers are no limit, as it joined with no ring
+            card.CpuPercent = loads[i];
+            card.LastTickMs = now;
+            card.ConnectionsAtLastTick = SlotsUsedOf(fleet[i]) = 10;   // its live connections are its slots in use
+            card.FreeGroupIdsAtLastTick = 1;   // its spare buffers are no limit, as it joined with no ring
             fleet[i].NowMs = now;
         }
         foreach (Reactor reactor in fleet)

@@ -78,8 +78,8 @@ public sealed class BusyReactor : IDisposable
     private static readonly FieldInfo LoadCardField = typeof(Reactor).GetField("_loadCard", BindingFlags.NonPublic | BindingFlags.Instance)!;
 
     private static int CpuPercentOf(Reactor reactor)
-        => LoadCardField.GetValue(reactor) is { } card ? Volatile.Read(ref Load(card)) : 0;
+        => LoadCardField.GetValue(reactor) is { } card ? Volatile.Read(ref CpuPercent(card)) : 0;
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Load")]
-    private static extern ref int Load([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "CpuPercent")]
+    private static extern ref int CpuPercent([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
 }

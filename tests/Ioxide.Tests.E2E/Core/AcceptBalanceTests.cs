@@ -55,7 +55,7 @@ internal static class AcceptBalanceTests
                         Assert.Equal($"hello {i:D2}", MoveFleet.Exchange(client, $"hello {i:D2}")[1..]);
                     }
                     long forwarded = fleet.A.AcceptsForwarded;
-                    int onTheirWay = InboundOf(fleet.Reactors[1]) + InboundOf(fleet.Reactors[2]);
+                    int onTheirWay = PendingHandoffsOf(fleet.Reactors[1]) + PendingHandoffsOf(fleet.Reactors[2]);
                     Assert.True(forwarded > 0 && onTheirWay == 0,
                         $"the busy reactor handed {forwarded} sockets on, each of them answered, and {onTheirWay} still count as on their way");
                 }
@@ -78,7 +78,7 @@ internal static class AcceptBalanceTests
                 var clients = new List<Socket>();
                 using (Moves.Hold(fleet.B))
                 {
-                    ReadAtOf(fleet.B) = long.MaxValue / 2;   // held, its tick is never overdue
+                    LastTickOf(fleet.B) = long.MaxValue / 2;   // held, its tick is never overdue
                     while (fleet.A.AcceptsForwarded < 1)
                     {
                         Assert.True(clients.Count < 200, $"{clients.Count} connections, and none handed on");
@@ -370,28 +370,28 @@ internal static class AcceptBalanceTests
 
     private static void AwaitTick(Reactor reactor)
     {
-        long readAt = Volatile.Read(ref ReadAtOf(reactor));
-        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref ReadAtOf(reactor)) != readAt, 5_000), $"reactor {reactor.ShardIndex} never ticked");
+        long lastTick = Volatile.Read(ref LastTickOf(reactor));
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref LastTickOf(reactor)) != lastTick, 5_000), $"reactor {reactor.ShardIndex} never ticked");
     }
 
     // What the reactor publishes for the others, on its card: a LoadCard, which is internal to ioxide, so the reactor's
     // field is read by reflection, the card's own through accessors that name its type.
     private static readonly FieldInfo LoadCardField = typeof(Reactor).GetField("_loadCard", BindingFlags.NonPublic | BindingFlags.Instance)!;
 
-    private static ref long ReadAtOf(Reactor reactor) => ref ReadAtMs(LoadCardField.GetValue(reactor)!);
+    private static ref long LastTickOf(Reactor reactor) => ref LastTickMs(LoadCardField.GetValue(reactor)!);
 
-    private static ref int SpareBuffersOf(Reactor reactor) => ref SpareBuffersAtRead(LoadCardField.GetValue(reactor)!);
+    private static ref int SpareBuffersOf(Reactor reactor) => ref SpareBuffersAtLastTick(LoadCardField.GetValue(reactor)!);
 
-    private static int InboundOf(Reactor reactor) => Volatile.Read(ref Inbound(LoadCardField.GetValue(reactor)!));
+    private static int PendingHandoffsOf(Reactor reactor) => Volatile.Read(ref PendingHandoffs(LoadCardField.GetValue(reactor)!));
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ReadAtMs")]
-    private static extern ref long ReadAtMs([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "LastTickMs")]
+    private static extern ref long LastTickMs([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "SpareBuffersAtRead")]
-    private static extern ref int SpareBuffersAtRead([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "SpareBuffersAtLastTick")]
+    private static extern ref int SpareBuffersAtLastTick([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Inbound")]
-    private static extern ref int Inbound([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "PendingHandoffs")]
+    private static extern ref int PendingHandoffs([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_freeGids")]
     private static extern ref Stack<ushort>? FreeGidsOf(Reactor reactor);

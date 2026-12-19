@@ -80,8 +80,8 @@ public sealed unsafe partial class Reactor
         long atMs = Native.MonotonicMs;
         int live = TcpLive;
         ushort head = 0;
-        bool ringRead = _bufRing != null && _ringHeadReadable && TryReadRingHead(out head);
-        return new LoadSample(cpuNs, atMs, live, _freeGids?.Count ?? 0, ringRead, _bufRingTail, head, _bufferRingEntries);
+        bool ringHeadKnown = _bufRing != null && _ringHeadReadable && TryReadRingHead(out head);
+        return new LoadSample(cpuNs, atMs, live, _freeGids?.Count ?? 0, ringHeadKnown, _bufRingTail, head, _bufferRingEntries);
     }
 
     // While the balancer gives. False, and the socket stays. A stop there closes it, from the queue if need be
@@ -94,7 +94,7 @@ public sealed unsafe partial class Reactor
         }
 
         Volatile.Write(ref _acceptsForwarded, _acceptsForwarded + 1);
-        Interlocked.Increment(ref taker.Inbound);
+        Interlocked.Increment(ref taker.PendingHandoffs);
         Reactor target = taker.Owner!;
         target.ScheduleOnReactor(StartAccepted, new Accepted(target, fd, port));
         return true;
@@ -121,7 +121,7 @@ public sealed unsafe partial class Reactor
         }
         finally
         {
-            Interlocked.Decrement(ref _loadCard!.Inbound);
+            Interlocked.Decrement(ref _loadCard!.PendingHandoffs);
         }
     }
 }
