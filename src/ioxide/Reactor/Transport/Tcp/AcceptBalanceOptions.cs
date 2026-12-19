@@ -5,17 +5,18 @@ namespace ioxide;
 /// (<see cref="TcpOptions.AcceptBalance"/>).
 /// </summary>
 /// <remarks>
-/// Once a tick (~250 ms) every reactor reads the share of the tick its thread spent on a CPU, and from the readings of all
-/// of them works out their mean, the reactors that may take a socket from it, and whether it hands sockets on at all until
-/// its next tick. It does when it has run <see cref="StartAfterMs"/>, reads <see cref="BusyFromPercent"/> or more and at
+/// Once a tick (~250 ms) every reactor reads how busy it was over the tick: the share of it its thread spent on a CPU or
+/// waiting for one, or its loop out of its wait for completions (in a handler that blocks, say), whichever is more. From
+/// the readings of all of them it works out their mean, the reactors that may take a socket from it, and whether it hands
+/// sockets on at all until its next tick. It does when it has run <see cref="StartAfterMs"/>, reads <see cref="BusyFromPercent"/> or more and at
 /// least the mean, the server's connections live <see cref="MinLifetimeMs"/> or longer, and some reactor reads
 /// <see cref="UnderMeanPercent"/> or more under the mean. Then, for each socket it accepts, it draws one of those, each in
 /// proportion to how far under the mean it read, and hands the socket over if that one reads
 /// <see cref="LighterByPercent"/> or more less than it and has room left (<see cref="FillPercent"/>, and on the shared
 /// ring <see cref="MinFreeBuffersPercent"/>). Up to four draws; failing those it keeps the socket.
 ///
-/// It places new connections only: one placed stays where it is, however busy it turns. A reactor whose handlers block
-/// reads less busy than it is, and one whose handlers hold its shared ring's buffers while they wait reads idle:
+/// It places new connections only: one placed stays where it is, however busy it turns. A reactor whose handlers hold
+/// its shared ring's buffers while they wait asynchronously reads idle, as its loop waits too:
 /// <see cref="MinFreeBuffersPercent"/> keeps sockets from that one.
 /// </remarks>
 public sealed record AcceptBalanceOptions
@@ -26,7 +27,7 @@ public sealed record AcceptBalanceOptions
     /// </summary>
     public int StartAfterMs { get; init; } = 10_000;
 
-    /// <summary>The share of a CPU, in percent, under which a reactor keeps every socket it accepts.</summary>
+    /// <summary>How busy a reactor reads itself, in percent, under which it keeps every socket it accepts.</summary>
     public int BusyFromPercent { get; init; } = 50;
 
     /// <summary>

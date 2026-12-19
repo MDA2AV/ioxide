@@ -168,8 +168,9 @@
     <h2 id="balance-accepts">New connections and busy reactors</h2>
     <p>The kernel hands each new connection to a reactor's listener by a hash of its addresses, however busy
     that reactor is. With <code>Tcp.AcceptBalance</code> (an <code>AcceptBalanceOptions</code>, off by default) a busy
-    reactor hands what it accepts to a less busy one. Once a tick each reactor reads the share of the tick its thread
-    spent on a CPU and, from all the readings, their mean. It hands sockets on while it reads at least
+    reactor hands what it accepts to a less busy one. Once a tick each reactor reads how busy it was: the share of the
+    tick its thread spent on a CPU or waiting for one, or its loop out of its wait for completions (in a handler that
+    blocks, say), whichever is more; and, from all the readings, their mean. It hands sockets on while it reads at least
     <code>BusyFromPercent</code> (50) and the mean, once it has run <code>StartAfterMs</code> (10 s: a load generator's
     first burst stays where the kernel put it), and while the server's connections live <code>MinLifetimeMs</code> (4 s)
     or longer on average: shorter ones come and go faster than the readings follow them, and the hash spreads them better. Each

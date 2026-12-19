@@ -21,6 +21,11 @@ public sealed unsafe partial class Reactor
     private AcceptBalancer? _balancer;
     private LoadCard? _loadCard;
 
+    // What it measures itself by: the time its loop has spent in the wait for completions (WaitForCompletions times it
+    // while it balances), and its thread's schedstat file, -1 where the kernel keeps none and before it joins.
+    private long _loopWaitNs;
+    private int _schedStatFd = -1;
+
     private long _acceptsForwarded;
 
     /// <summary>
@@ -53,6 +58,13 @@ public sealed unsafe partial class Reactor
             return;
         }
 
+        // On its own thread, as the file is that thread's. A kernel that keeps no schedstat may write zeros there, which a
+        // thread that has run can't have spent on a CPU: then it reads no time waiting for one.
+        _schedStatFd = OpenThreadSchedStat();
+        if (_schedStatFd >= 0 && !(TryReadSchedStat(_schedStatFd, out long cpuNs, out _) && cpuNs > 0))
+        {
+            CloseSchedStat();
+        }
         balancer.Join(MeasureLoad());
         Volatile.Write(ref balancer.Fleet[_id], _loadCard);
         AddTicker(ReadLoad);
@@ -66,22 +78,41 @@ public sealed unsafe partial class Reactor
         {
             _loadCard!.Stopping = true;
             Interlocked.CompareExchange(ref balancer.Fleet[_id], null, _loadCard);
+            CloseSchedStat();
+        }
+    }
+
+    private void CloseSchedStat()
+    {
+        if (_schedStatFd >= 0)
+        {
+            close(_schedStatFd);
+            _schedStatFd = -1;
         }
     }
 
     // Each tick.
     private void ReadLoad() => _balancer!.Tick(MeasureLoad(), NowMs);
 
-    // Its thread's CPU time and the clock, its connections, its group ids, and the shared ring's head, which takes a
-    // syscall (Linux 6.8+). Not where the kernel can't tell, nor in incremental mode, which has no shared ring.
+    // When, on both clocks; its thread's time on a CPU (a syscall, exact where schedstat's lags by up to a scheduler tick)
+    // and waiting for one (its schedstat file, another; none without one, nor once a read of it failed); its loop's time
+    // in the wait; its connections, its group ids, and the shared ring's head, which takes a syscall (Linux 6.8+). Not
+    // where the kernel can't tell, nor in incremental mode, which has no shared ring.
     private LoadSample MeasureLoad()
     {
-        long cpuNs = Native.ThreadCpuNs;
+        long atNs = Native.MonotonicNs;
         long atMs = Native.MonotonicMs;
+        long cpuNs = Native.ThreadCpuNs;
+        long cpuWaitNs = 0;
+        if (_schedStatFd >= 0 && !TryReadSchedStat(_schedStatFd, out _, out cpuWaitNs))
+        {
+            CloseSchedStat();
+        }
         int live = TcpLive;
         ushort head = 0;
         bool ringHeadKnown = _bufRing != null && _ringHeadReadable && TryReadRingHead(out head);
-        return new LoadSample(cpuNs, atMs, live, _freeGids?.Count ?? 0, ringHeadKnown, _bufRingTail, head, _bufferRingEntries);
+        return new LoadSample(atMs, atNs, cpuNs, cpuWaitNs, _loopWaitNs, live, _freeGids?.Count ?? 0, ringHeadKnown,
+            _bufRingTail, head, _bufferRingEntries);
     }
 
     // While the balancer gives. False, and the socket stays. A stop there closes it, from the queue if need be

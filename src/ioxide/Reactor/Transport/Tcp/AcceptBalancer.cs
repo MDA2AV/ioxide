@@ -25,17 +25,21 @@ internal sealed class AcceptBalancer
     private readonly int _tickMs;
     private readonly long _staleAfterMs;
 
-    // Its own: the thread's CPU time at the last reading, and when it starts handing sockets on (StartAfterMs).
+    // Its own: when its last tick's window ended, on the fine clock, and what its thread and its loop had spent by then
+    // (LoadSample); and when it starts handing sockets on (StartAfterMs).
+    private long _lastTickNs;
     private long _cpuNsAtLastTick;
+    private long _cpuWaitNsAtLastTick;
+    private long _loopWaitNsAtLastTick;
     private long _balanceFromMs;
 
     // Its plan until the next tick: whether it hands sockets on, the mean of the readings, what a connection costs on
-    // average (points of a CPU), the most a reactor may read to take one (LighterByPercent under this one's), and the
+    // average (percentage points), the busiest a reactor may read to take one (LighterByPercent under this one), and the
     // reactors that may, with their running weights.
     private bool _giving;
     private int _fleetMean;
     private double _costPerConnection;
-    private int _takerLoadAtMost;
+    private int _takerBusyAtMost;
     private readonly int[] _takers;
     private readonly int[] _takerWeights;
     private int _takerCount;
@@ -70,7 +74,7 @@ internal sealed class AcceptBalancer
     /// <summary>The reading it starts from, before its reactor's loop: it is a target from the start, not from its first tick.</summary>
     internal void Join(in LoadSample sample)
     {
-        _cpuNsAtLastTick = sample.CpuNs;
+        StartWindow(sample);
         _card.LastTickMs = sample.AtMs;
         _card.FreeGroupIdsAtLastTick = sample.FreeGroupIds;
         _card.SpareBuffersAtLastTick = SpareBuffers(sample);
@@ -79,7 +83,8 @@ internal sealed class AcceptBalancer
 
     /// <summary>
     /// Each tick: its reading, then its plan until the next one. <paramref name="nowMs"/> is its reactor's loop clock,
-    /// which the others' readings are judged by.
+    /// which the others' readings are judged by. A tick runs between passes, so one that comes long after the last, past
+    /// a long pass, reads how busy its reactor was over all that time.
     /// </summary>
     internal void Tick(in LoadSample sample, long nowMs)
     {
@@ -94,11 +99,32 @@ internal sealed class AcceptBalancer
         Volatile.Write(ref card.SpareBuffersAtLastTick, SpareBuffers(sample));
         // After the room above: a draw reads this before it, so one that sees this reading's count sees its room too.
         Volatile.Write(ref card.StartedTotalAtLastTick, started);
-        Volatile.Write(ref card.CpuPercent, (int)((sample.CpuNs - _cpuNsAtLastTick) / (10_000 * Math.Max(1, sample.AtMs - card.LastTickMs))));
+        Volatile.Write(ref card.BusyPercent, BusyPercent(sample.AtNs - _lastTickNs, sample.CpuNs - _cpuNsAtLastTick,
+            sample.CpuWaitNs - _cpuWaitNsAtLastTick, sample.LoopWaitNs - _loopWaitNsAtLastTick));
         Volatile.Write(ref card.ConnectionsAtLastTick, sample.Connections);
         Volatile.Write(ref card.LastTickMs, sample.AtMs);
-        _cpuNsAtLastTick = sample.CpuNs;
+        StartWindow(sample);
         Plan(sample.AtMs, nowMs);
+    }
+
+    /// <summary>
+    /// The share of a window its reactor was busy, in percent: on a CPU or waiting for one, or out of its loop's wait,
+    /// whichever is more. Neither alone: the kernel does much of a reactor's I/O inside the wait (DEFER_TASKRUN), which
+    /// time out of the wait misses, and a handler held up off a CPU is time that CPU time misses. The time waiting for a
+    /// CPU counts from 0, for the window its source is lost in (MeasureLoad).
+    /// </summary>
+    internal static int BusyPercent(long windowNs, long cpuNs, long cpuWaitNs, long loopWaitNs)
+        => windowNs <= 0
+            ? 0
+            : (int)Math.Clamp(Math.Max(cpuNs + Math.Max(0, cpuWaitNs), windowNs - loopWaitNs) * 100 / windowNs, 0, 100);
+
+    // The next window starts where this sample was taken.
+    private void StartWindow(in LoadSample sample)
+    {
+        _lastTickNs = sample.AtNs;
+        _cpuNsAtLastTick = sample.CpuNs;
+        _cpuWaitNsAtLastTick = sample.CpuWaitNs;
+        _loopWaitNsAtLastTick = sample.LoopWaitNs;
     }
 
     // The shared ring's free buffers past MinFreeBuffersPercent of them, where the kernel told its head. No limit without a
@@ -124,26 +150,26 @@ internal sealed class AcceptBalancer
         LoadCard?[] fleet = _fleet;
         LoadCard own = _card;
         int[] takers = _takers, weights = _takerWeights;
-        int ownLoad = own.CpuPercent, sum = 0, members = 0, candidates = 0;
+        int ownBusy = own.BusyPercent, sum = 0, members = 0, candidates = 0;
         long live = 0, ended = 0;
         for (int i = 0; i < fleet.Length; i++)
         {
             LoadCard? card = fleet[i];
-            int load;
+            int busy;
             if (card == own)
             {
-                load = ownLoad;
+                busy = ownBusy;
             }
-            else if (card is null || (load = LoadAsTarget(card, nowMs)) == int.MaxValue)
+            else if (card is null || (busy = BusyAsTarget(card, nowMs)) == int.MaxValue)
             {
                 continue;
             }
             else
             {
                 takers[candidates] = i;   // weighed below, once the mean is known
-                weights[candidates++] = load;
+                weights[candidates++] = busy;
             }
-            sum += load;
+            sum += busy;
             live += Volatile.Read(ref card.ConnectionsAtLastTick);
             ended += Volatile.Read(ref card.AvgEndedPerTickX256);
             members++;
@@ -163,9 +189,9 @@ internal sealed class AcceptBalancer
 
         _fleetMean = mean;
         _costPerConnection = live > 0 ? (double)sum / live : 0;
-        _takerLoadAtMost = ownLoad - options.LighterByPercent;
+        _takerBusyAtMost = ownBusy - options.LighterByPercent;
         _takerCount = count;
-        _giving = count > 0 && atMs >= _balanceFromMs && ownLoad >= options.BusyFromPercent && ownLoad >= mean
+        _giving = count > 0 && atMs >= _balanceFromMs && ownBusy >= options.BusyFromPercent && ownBusy >= mean
             // the server's connections' average lifetime, live / ended per ms over all its reactors (a socket handed on ends
             // on the one it went to), at least MinLifetimeMs
             && ended * options.MinLifetimeMs <= live * 256 * _tickMs;
@@ -205,13 +231,13 @@ internal sealed class AcceptBalancer
             {
                 continue;
             }
-            int cpuPercent = Volatile.Read(ref taker.CpuPercent);
-            if (cpuPercent > _takerLoadAtMost)
+            int busy = Volatile.Read(ref taker.BusyPercent);
+            if (busy > _takerBusyAtMost)
             {
                 continue;
             }
 
-            double room = (_fleetMean - cpuPercent) * fill / 100.0;
+            double room = (_fleetMean - busy) * fill / 100.0;
             // In this order took never reads negative nor misses a socket starting meanwhile, and the room is that
             // reading's. Never negative, it passes over one that had no group id or buffer to spare.
             int startedAtLastTick = Volatile.Read(ref taker.StartedTotalAtLastTick);
@@ -234,12 +260,12 @@ internal sealed class AcceptBalancer
 
     // Its last reading; none for a reactor that is stopping, stuck in something (its tick overdue), or then out of group ids
     // or short of free buffers.
-    private int LoadAsTarget(LoadCard card, long nowMs)
+    private int BusyAsTarget(LoadCard card, long nowMs)
         => card.Stopping || nowMs - Volatile.Read(ref card.LastTickMs) > _staleAfterMs
             || (card.Incremental && Volatile.Read(ref card.FreeGroupIdsAtLastTick) <= 0)
             || Volatile.Read(ref card.SpareBuffersAtLastTick) <= 0
             ? int.MaxValue
-            : Volatile.Read(ref card.CpuPercent);
+            : Volatile.Read(ref card.BusyPercent);
 
     // Below total, which is positive, from the high half of an xorshift64 step scaled down. Inlined into the draw even
     // without a profile, which the JIT does not do by itself.
@@ -256,9 +282,12 @@ internal sealed class AcceptBalancer
 }
 
 /// <summary>
-/// What a reactor measured of itself, raw, for its <see cref="AcceptBalancer"/>: its thread's CPU time, when, its
-/// connections, in incremental mode the group ids it has left, and on the shared ring its tail, the kernel's head, if the
-/// kernel told it (Linux 6.8+), and its size.
+/// What a reactor measured of itself, raw, for its <see cref="AcceptBalancer"/>: when, on the coarse clock the fleet
+/// judges a card's age by and on the fine one its windows are measured by; what its thread has spent on a CPU and waiting
+/// for one, and its loop in the wait for completions, all so far, of which only the differences count; its connections,
+/// in incremental mode the group ids it has left, and on the shared ring its tail, the kernel's head, if the kernel told
+/// it (Linux 6.8+), and its size.
 /// </summary>
 internal readonly record struct LoadSample(
-    long CpuNs, long AtMs, int Connections, int FreeGroupIds, bool RingHeadKnown, ushort RingTail, ushort RingHead, uint RingEntries);
+    long AtMs, long AtNs, long CpuNs, long CpuWaitNs, long LoopWaitNs,
+    int Connections, int FreeGroupIds, bool RingHeadKnown, ushort RingTail, ushort RingHead, uint RingEntries);

@@ -18,31 +18,18 @@ internal static class AcceptBalanceTests
     {
         foreach ((string mode, Func<ServerConfig> config, bool skip) in MoveFleet.Modes())
         {
-            runner.Test($"accept balance: a busy reactor hands what it accepts to the others, which serve it ({mode})", () =>
-            {
-                using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()));
-                using var busy = new BusyReactor(fleet.A);
-                BusyReactor.AwaitReading(fleet.A);
+            runner.Test($"accept balance: a busy reactor hands what it accepts to the others, which serve it ({mode})",
+                () => HandsOnWhatItAccepts(config(), asleep: false), skip);
 
-                Socket[] clients = Enumerable.Range(0, 60).Select(_ => Moves.Connect(fleet.Port)).ToArray();
-                var servedBy = new int[3];
-                for (int i = 0; i < clients.Length; i++)
-                {
-                    string answer = MoveFleet.Exchange(clients[i], $"hello {i:D2}");
-                    Assert.Equal($"hello {i:D2}", answer[1..]);
-                    servedBy[answer[0] - '0']++;
-                    clients[i].Dispose();
-                }
-                long forwarded = fleet.A.AcceptsForwarded;
-                Assert.True(forwarded > 0 && servedBy[0] * 4 <= forwarded,
-                    $"the busy reactor handed {forwarded} connections on and served {servedBy[0]} itself; the others served {servedBy[1]} and {servedBy[2]}");
-            }, skip);
+            // Out of its loop's wait, with hardly any CPU time: what CPU time alone would read as idle.
+            runner.Test($"accept balance: a reactor held up in a handler, asleep off a CPU, reads itself busy and hands what it accepts to the others ({mode})",
+                () => HandsOnWhatItAccepts(config(), asleep: true), skip);
 
             runner.Test($"accept balance: a socket handed on stops counting on its way once it has started on the reactor it went to ({mode})", () =>
             {
                 using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()));
                 using var busy = new BusyReactor(fleet.A);
-                BusyReactor.AwaitReading(fleet.A);
+                busy.AwaitReading();
 
                 // Each answered, so started wherever it went, and kept open.
                 var clients = new List<Socket>();
@@ -72,7 +59,7 @@ internal static class AcceptBalanceTests
             {
                 using var fleet = new MoveFleet(2, MoveFleet.Tell, On(config()));
                 using var busy = new BusyReactor(fleet.A);
-                BusyReactor.AwaitReading(fleet.A);
+                busy.AwaitReading();
                 AwaitTick(fleet.B);   // held next, it reads nothing more: this reading counts what it has, the start-up probe too
 
                 var clients = new List<Socket>();
@@ -102,11 +89,34 @@ internal static class AcceptBalanceTests
             }, skip);
         }
 
+        // Its ticks come between passes, each over two ticks after the last: its readings are as good as any.
+        runner.Test("accept balance: a reactor held in passes longer than two ticks reads itself busy and hands what it accepts to the others",
+            () => HandsOnWhatItAccepts(MoveFleet.Shared(), asleep: false, holdMs: 600));
+
+        runner.Test("accept balance: a reactor times its loop's wait only while it balances accepts", () =>
+        {
+            using var on = new MoveFleet(2, MoveFleet.Tell, On());
+            using var off = new MoveFleet(2, MoveFleet.Tell, MoveFleet.Shared());
+            foreach (MoveFleet fleet in new[] { on, off })
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    using Socket client = Moves.Connect(fleet.Port);
+                    Assert.Equal($"hello {i:D2}", MoveFleet.Exchange(client, $"hello {i:D2}")[1..]);
+                }
+            }
+            AwaitTick(on.A);
+            AwaitTick(on.B);
+            long[] waited = [.. new[] { on.A, on.B, off.A, off.B }.Select(reactor => Volatile.Read(ref LoopWaitNsOf(reactor)))];
+            Assert.True(waited[0] > 0 && waited[1] > 0 && waited[2] == 0 && waited[3] == 0,
+                $"balancing, its reactors timed {waited[0]} and {waited[1]} ns of waits; not balancing, {waited[2]} and {waited[3]}");
+        });
+
         runner.Test("accept balance: a busy reactor hands nothing on before it has run StartAfterMs, and serves what it accepts", () =>
         {
             using var fleet = new MoveFleet(2, MoveFleet.Tell, On(options: new AcceptBalanceOptions { StartAfterMs = 60_000, MinLifetimeMs = 0 }));
             using var busy = new BusyReactor(fleet.A);
-            BusyReactor.AwaitReading(fleet.A);
+            busy.AwaitReading();
 
             int servedByA = 0;
             for (int i = 0; i < 40; i++)
@@ -129,7 +139,7 @@ internal static class AcceptBalanceTests
                 fleet.Connect(fleet.B);   // kept open: each holds one of its group ids
             }
             using var busy = new BusyReactor(fleet.A);
-            BusyReactor.AwaitReading(fleet.A);
+            busy.AwaitReading();
             AwaitTick(fleet.B);   // its reading counts the two left
             AwaitTick(fleet.A);   // and the busy one plans from it
 
@@ -164,7 +174,7 @@ internal static class AcceptBalanceTests
                 fleet.Connect(fleet.A);   // long-lived and idle: the busy one's own never end
             }
             using var busy = new BusyReactor(fleet.A);
-            BusyReactor.AwaitReading(fleet.A);
+            busy.AwaitReading();
 
             // A second for the server to count the short ones ending, wherever they went; then three more.
             var watch = Stopwatch.StartNew();
@@ -192,7 +202,7 @@ internal static class AcceptBalanceTests
             (Socket Client, TcpConnection _)[] onB = Enumerable.Range(0, 4).Select(_ => fleet.Connect(fleet.B)).ToArray();
             Assert.Equal(0, FreeGidsOf(fleet.B)!.Count);
             using var busy = new BusyReactor(fleet.A);
-            BusyReactor.AwaitReading(fleet.A);
+            busy.AwaitReading();
 
             int servedByA = 0;
             for (int i = 0; i < 100 && servedByA < 5; i++)
@@ -234,7 +244,7 @@ internal static class AcceptBalanceTests
             hold.Take(fleet, 25);   // 7 free: one short of what it keeps, and enough to serve what the kernel gives it
             AwaitSpare(fleet.B, -1);
             using var busy = new BusyReactor(fleet.A);
-            BusyReactor.AwaitReading(fleet.A);
+            busy.AwaitReading();
 
             int servedByA = 0;
             for (int i = 0; i < 100 && servedByA < 5; i++)
@@ -368,6 +378,28 @@ internal static class AcceptBalanceTests
         }
     }
 
+    // Three reactors, the first kept busy, on a CPU or asleep out of its loop's wait, a hold at a time: of the 60
+    // connections, it hands on at least four for each one it serves itself.
+    private static void HandsOnWhatItAccepts(ServerConfig config, bool asleep, int holdMs = 5)
+    {
+        using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config));
+        using var busy = new BusyReactor(fleet.A, asleep, holdMs);
+        busy.AwaitReading();
+
+        Socket[] clients = Enumerable.Range(0, 60).Select(_ => Moves.Connect(fleet.Port)).ToArray();
+        var servedBy = new int[3];
+        for (int i = 0; i < clients.Length; i++)
+        {
+            string answer = MoveFleet.Exchange(clients[i], $"hello {i:D2}");
+            Assert.Equal($"hello {i:D2}", answer[1..]);
+            servedBy[answer[0] - '0']++;
+            clients[i].Dispose();
+        }
+        long forwarded = fleet.A.AcceptsForwarded;
+        Assert.True(forwarded > 0 && servedBy[0] * 4 <= forwarded,
+            $"the busy reactor handed {forwarded} connections on and served {servedBy[0]} itself; the others served {servedBy[1]} and {servedBy[2]}");
+    }
+
     private static void AwaitTick(Reactor reactor)
     {
         long lastTick = Volatile.Read(ref LastTickOf(reactor));
@@ -392,6 +424,9 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "PendingHandoffs")]
     private static extern ref int PendingHandoffs([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_loopWaitNs")]
+    private static extern ref long LoopWaitNsOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_freeGids")]
     private static extern ref Stack<ushort>? FreeGidsOf(Reactor reactor);

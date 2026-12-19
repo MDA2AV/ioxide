@@ -1,4 +1,6 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using ioxide;
 
 namespace Ioxide.Tests;
@@ -310,41 +312,142 @@ internal static class AcceptBalanceTests
             Assert.True(drawn, "it was taken for stuck");
         });
 
-        runner.Test("accept balance: a reactor reads the share of its last tick its thread was on a CPU", () =>
+        runner.Test("accept balance: a reactor reads itself busy for the time its thread spends out of its loop's wait, on a CPU or asleep, and idle for the time it waits there", () =>
         {
-            // Its readings taken on this thread, which is the reactor's thread here.
+            // Its readings taken on this thread, which is the reactor's thread here. Its loop never runs: the time it would
+            // spend in its wait is time this thread spends asleep and puts on the wait's count by hand.
             var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open } };
             var reactor = new Reactor(0, config);
             JoinAcceptFleet(reactor);
             LoadCard card = CardOf(reactor)!;
-            long joinedAt = card.LastTickMs;
-            long until = Native.ThreadCpuNs + 100_000_000;
-            while (Native.ThreadCpuNs < until)
+            int schedStat = SchedStatFdOf(reactor);
+            try
             {
-                Thread.SpinWait(100);   // on a CPU for 100 ms, however long that takes on a busy machine
+                long from = Native.MonotonicNs;
+                Thread.Sleep(200);
+                LoopWaitNsOf(reactor) += Native.MonotonicNs - from;
+                ReadLoad(reactor);
+                int waited = card.BusyPercent;
+                long waitedAt = card.LastTickMs;
+                Thread.Sleep(200);   // as a handler that blocks
+                ReadLoad(reactor);
+                int asleep = card.BusyPercent;
+                SpinFor(200);   // as a handler that computes
+                ReadLoad(reactor);
+                int spun = card.BusyPercent;
+                Assert.True(waited <= 10 && asleep >= 90 && spun >= 90,
+                    $"{waited}% for a tick in its wait, {asleep}% for one asleep out of it, {spun}% for one on a CPU out of it");
+                Assert.True(card.LastTickMs >= waitedAt + 350, "the reading's time stood still");   // a coarse clock
             }
-            ReadLoad(reactor);
-            int spun = card.CpuPercent;
-            long spunAt = card.LastTickMs;
-            Thread.Sleep(200);
-            ReadLoad(reactor);
-            int slept = card.CpuPercent;
-            // At least 100 ms on a CPU over the time the spin took on the reading's clock: all of a CPU on an idle machine,
-            // whatever share it was given on a busy one.
-            long spunMs = Math.Max(1, spunAt - joinedAt);
-            Assert.True(spun >= 10_000 / spunMs && slept < 10,
-                $"{spun}% for {spunMs} ms of which it spun 100, and {slept}% for a tick spent asleep");
-            Assert.True(card.LastTickMs >= spunAt + 150, "the reading's time stood still");   // a coarse clock: 200 ms can read as 190
+            finally
+            {
+                LeaveAcceptFleet(reactor);
+            }
+            Assert.True(SchedStatFdOf(reactor) == -1
+                && !(new FileInfo($"/proc/self/fd/{schedStat}").LinkTarget?.EndsWith("/schedstat") ?? false),
+                $"its schedstat file, {schedStat}, is still open after it left");
         });
 
-        runner.Test("accept balance: a reading is the time its thread was on a CPU over the time since the last, in whole percent", () =>
+        runner.Test("accept balance: a reactor reads itself busy for the time its thread spends on a CPU or waiting for one, in its loop's wait too, where the kernel does its I/O", () =>
         {
-            Fleet fleet = Planned(Open, [0, 0]);   // joined at Now, its thread's CPU time at 0
-            fleet.Balancer[0].Tick(Sample(Now + 200, live: 10, cpuNs: 50_000_000), Now);
-            Assert.Equal(25, fleet.Card[0].CpuPercent);
-            fleet.Balancer[0].Tick(Sample(Now + 300, live: 10, cpuNs: 50_000_000 + 99_900_000), Now);   // 99.9 of 100 ms
-            Assert.Equal(99, fleet.Card[0].CpuPercent);
+            // On a thread of its own, the reactor's here, pinned to one CPU: alone there, then with another thread spinning
+            // there, so that it has about half of that CPU and waits for it the rest of the time. All of its time is put on
+            // its wait's count, as the kernel's work in the wait is.
+            var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open } };
+            var reactor = new Reactor(0, config);
+            int cpu = FirstAllowedCpu(), alone = 0, shared = 0;
+            long cpuShare = 0;
+            ExceptionDispatchInfo? failed = null;
+            var measured = new Thread(() =>
+            {
+                try
+                {
+                    PinTo(cpu);
+                    JoinAcceptFleet(reactor);
+                    if (SchedStatFdOf(reactor) < 0)
+                    {
+                        throw new SkipException("the kernel keeps no schedstat file: a reactor reads its CPU time alone");
+                    }
+                    LoadCard card = CardOf(reactor)!;
+                    SpinInWait(reactor, 200);
+                    ReadLoad(reactor);
+                    alone = card.BusyPercent;
+                    using (new Spinner(cpu))
+                    {
+                        // Until a tick the other thread took its share of: on a machine whose CPUs are taken by other
+                        // things the scheduler may keep it off for a while.
+                        for (int attempt = 0; attempt < 5 && (attempt == 0 || cpuShare > 75); attempt++)
+                        {
+                            long cpuFrom = Native.ThreadCpuNs, from = Native.MonotonicNs;
+                            SpinInWait(reactor, 200);
+                            cpuShare = (Native.ThreadCpuNs - cpuFrom) * 100 / (Native.MonotonicNs - from);
+                            ReadLoad(reactor);
+                            shared = card.BusyPercent;
+                        }
+                    }
+                }
+                catch (Exception e)
+                {
+                    failed = ExceptionDispatchInfo.Capture(e);
+                }
+                finally
+                {
+                    LeaveAcceptFleet(reactor);
+                }
+            }) { Name = "test-measured" };
+            measured.Start();
+            measured.Join();
+            failed?.Throw();
+            if (cpuShare > 75)
+            {
+                throw new SkipException($"the CPU it shared gave it {cpuShare}% of the time: it hardly waited for it");
+            }
+            Assert.True(alone >= 90 && shared >= 90,
+                $"{alone}% for a tick on a CPU in its wait, {shared}% for one sharing that CPU, on it {cpuShare}% of the time");
+        });
+
+        runner.Test("accept balance: a reading is the share of the time since the last its reactor was busy: on a CPU or waiting for one, or out of its loop's wait, whichever is more", () =>
+        {
+            Assert.Equal(90, AcceptBalancer.BusyPercent(100, cpuNs: 90, cpuWaitNs: 0, loopWaitNs: 95));   // the kernel's I/O, in the wait
+            Assert.Equal(80, AcceptBalancer.BusyPercent(100, cpuNs: 10, cpuWaitNs: 0, loopWaitNs: 20));   // a handler that blocks
+            Assert.Equal(70, AcceptBalancer.BusyPercent(100, cpuNs: 30, cpuWaitNs: 40, loopWaitNs: 80));   // waiting for a CPU
+            Assert.Equal(100, AcceptBalancer.BusyPercent(100, cpuNs: 101, cpuWaitNs: 0, loopWaitNs: 0));   // never past the window
+            Assert.Equal(50, AcceptBalancer.BusyPercent(100, cpuNs: 50, cpuWaitNs: -1_000, loopWaitNs: 100));   // its source lost
+            Assert.Equal(0, AcceptBalancer.BusyPercent(0, cpuNs: 0, cpuWaitNs: 0, loopWaitNs: 0));
+
+            // At its ticks, from what its thread and its loop spent since the last, in whole percent.
+            Fleet fleet = Planned(Open, [0, 0]);   // joined at Now
+            AcceptBalancer balancer = fleet.Balancer[0];
+            balancer.Tick(Sample(Now + 200, live: 10, cpuNs: 50_000_000), Now);   // 50 of 200 ms on a CPU, the rest in its wait
+            Assert.Equal(25, fleet.Card[0].BusyPercent);
+            balancer.Tick(Sample(Now + 300, live: 10, cpuNs: 149_900_000), Now);   // 99.9 of 100 ms
+            Assert.Equal(99, fleet.Card[0].BusyPercent);
             Assert.Equal(Now + 300, fleet.Card[0].LastTickMs);
+            long waited = ((Now + 300) * 1_000_000) - 149_900_000;   // its wait's count then
+            balancer.Tick(Sample(Now + 400, live: 10, cpuNs: 169_900_000, cpuWaitNs: 30_000_000, loopWaitNs: waited + 10_000_000), Now);
+            Assert.Equal(90, fleet.Card[0].BusyPercent);   // 20 ms on a CPU and 30 waiting for one, but 90 out of its wait
+        });
+
+        runner.Test("accept balance: a tick that comes long after the last, past a long pass, reads how busy the reactor was over all that time and plans from it", () =>
+        {
+            // A tick runs between passes: one due in a long pass comes when the pass ends, however long after the last.
+            Fleet fleet = Planned(Open, [0, 10]);
+            AcceptBalancer giver = fleet.Balancer[0];
+            long late = Now + (2 * Reactor.TickMs) + 100;
+            fleet.Card[1].LastTickMs = late;   // the other ticked meanwhile
+            giver.Tick(Sample(late, live: 10, cpuNs: (late - Now) * 900_000), late);   // 90% of the time on a CPU
+            Assert.True(fleet.Card[0].BusyPercent == 90 && fleet.Card[0].LastTickMs == late && HandsOn(giver),
+                $"it read {fleet.Card[0].BusyPercent}% at {fleet.Card[0].LastTickMs - Now} ms, and hands sockets on: {HandsOn(giver)}");
+        });
+
+        runner.Test("accept balance: a schedstat file reads as the time on a CPU and waiting for one, anything else as unread", () =>
+        {
+            Assert.True(Native.TryParseSchedStat("6534529 2910 2\n"u8, out long cpuNs, out long cpuWaitNs) && cpuNs == 6534529 && cpuWaitNs == 2910,
+                $"read {cpuNs} and {cpuWaitNs}");
+            foreach (string text in new[] { "", "\n", "6534529", "6534529 ", "6534529 2910", "x 2910 2\n", "6534529 x 2\n" })
+            {
+                Assert.True(!Native.TryParseSchedStat(System.Text.Encoding.ASCII.GetBytes(text), out _, out _), $"\"{text}\" was read");
+            }
         });
 
         runner.Test("accept balance: a fleet is the reactors of one config; one that leaves it leaves the one restarted in its place", () =>
@@ -381,8 +484,7 @@ internal static class AcceptBalanceTests
 
         runner.Test("accept balance: at its tick a reactor plans without the readings its own clock finds overdue", () =>
         {
-            // LighterByPercent 0: whatever this thread's share of a CPU makes its own reading, the one at 0 is a taker
-            // whenever it counts.
+            // LighterByPercent 0: however busy it reads itself, the one at 0 is a taker whenever it counts.
             var config = new ServerConfig { ReactorCount = 3, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open with { LighterByPercent = 0 } } };
             Reactor[] fleet = Reactors(config, [90, 0, 50]);
             long lastTick = CardOf(fleet[1])!.LastTickMs;
@@ -493,7 +595,7 @@ internal static class AcceptBalanceTests
             {
                 ("Owner", Unsafe.ByteOffset(ref data, ref Unsafe.As<Reactor?, byte>(ref Unsafe.AsRef(in card.Owner))), 8),
                 ("LastTickMs", Unsafe.ByteOffset(ref data, ref Unsafe.As<long, byte>(ref card.LastTickMs)), 8),
-                ("CpuPercent", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.CpuPercent)), 4),
+                ("BusyPercent", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.BusyPercent)), 4),
                 ("ConnectionsAtLastTick", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.ConnectionsAtLastTick)), 4),
                 ("AvgEndedPerTickX256", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.AvgEndedPerTickX256)), 4),
                 ("FreeGroupIdsAtLastTick", Unsafe.ByteOffset(ref data, ref Unsafe.As<int, byte>(ref card.FreeGroupIdsAtLastTick)), 4),
@@ -525,7 +627,7 @@ internal static class AcceptBalanceTests
             cards[i] = new LoadCard(null, incremental);
             balancers[i] = new AcceptBalancer(options, slots, cards[i], Reactor.TickMs, seed: (ulong)i + 1);
             balancers[i].Join(Sample(Now, live: 0) with { FreeGroupIds = 1 });
-            cards[i].CpuPercent = loads[i];
+            cards[i].BusyPercent = loads[i];
             cards[i].ConnectionsAtLastTick = live?[i] ?? 10;
             slots[i] = cards[i];
         }
@@ -547,9 +649,103 @@ internal static class AcceptBalanceTests
     // As its reactor gives: it hands sockets on, and the next one would go.
     private static bool HandsOn(AcceptBalancer balancer) => balancer.Giving && balancer.Draw(Now) is not null;
 
-    // A reading's sample at that time, with that many connections, after that much of its thread's time on a CPU.
-    private static LoadSample Sample(long atMs, int live, long cpuNs = 0)
-        => new(cpuNs, atMs, live, FreeGroupIds: 0, RingHeadKnown: false, RingTail: 0, RingHead: 0, RingEntries: 0);
+    // A reading's sample at that time, with that many connections, after that much of its thread's time on a CPU and
+    // waiting for one, and of its loop's in the wait: by default all of its time on no CPU, so that it reads busy for its
+    // time on a CPU alone.
+    private static LoadSample Sample(long atMs, int live, long cpuNs = 0, long cpuWaitNs = 0, long? loopWaitNs = null)
+        => new(atMs, atMs * 1_000_000, cpuNs, cpuWaitNs, loopWaitNs ?? (atMs * 1_000_000) - cpuNs - cpuWaitNs, live,
+            FreeGroupIds: 0, RingHeadKnown: false, RingTail: 0, RingHead: 0, RingEntries: 0);
+
+    // This thread on a CPU for that long, out of the reactor's wait, or in it, put on its count as the wait would.
+    private static void SpinFor(int ms)
+    {
+        long until = Native.MonotonicNs + (ms * 1_000_000L);
+        while (Native.MonotonicNs < until)
+        {
+            Thread.SpinWait(20);
+        }
+    }
+
+    private static void SpinInWait(Reactor reactor, int ms)
+    {
+        long from = Native.MonotonicNs;
+        SpinFor(ms);
+        LoopWaitNsOf(reactor) += Native.MonotonicNs - from;
+    }
+
+    // A thread spinning on one CPU from when it is made, once it has been seen to spin, until it is disposed.
+    private sealed class Spinner : IDisposable
+    {
+        private readonly Thread _thread;
+        private volatile bool _over;
+        private long _spins;
+
+        public Spinner(int cpu)
+        {
+            var started = new ManualResetEventSlim();
+            _thread = new Thread(() =>
+            {
+                try
+                {
+                    PinTo(cpu);
+                }
+                catch (SkipException)
+                {
+                    // Unpinned, it spins elsewhere, and the test finds the reactor hardly waited for its CPU.
+                }
+                started.Set();
+                while (!_over)
+                {
+                    Thread.SpinWait(20);
+                    Volatile.Write(ref _spins, _spins + 1);
+                }
+            }) { IsBackground = true, Name = "test-spinner" };
+            _thread.Start();
+            started.Wait();
+            SpinWait.SpinUntil(() => Volatile.Read(ref _spins) >= 10_000, 1_000);
+        }
+
+        public void Dispose()
+        {
+            _over = true;
+            _thread.Join();
+        }
+    }
+
+    // The calling thread, on that CPU alone.
+    private static void PinTo(int cpu)
+    {
+        var mask = new ulong[16];
+        mask[cpu / 64] = 1UL << (cpu % 64);
+        if (sched_setaffinity(0, mask.Length * sizeof(ulong), mask) != 0)
+        {
+            throw new SkipException($"a thread could not be pinned to CPU {cpu}: errno {Marshal.GetLastPInvokeError()}");
+        }
+    }
+
+    // The lowest-numbered CPU this thread may run on.
+    private static int FirstAllowedCpu()
+    {
+        var mask = new ulong[16];
+        if (sched_getaffinity(0, mask.Length * sizeof(ulong), mask) != 0)
+        {
+            throw new SkipException($"this thread's CPUs could not be read: errno {Marshal.GetLastPInvokeError()}");
+        }
+        for (int cpu = 0; cpu < mask.Length * 64; cpu++)
+        {
+            if ((mask[cpu / 64] & (1UL << (cpu % 64))) != 0)
+            {
+                return cpu;
+            }
+        }
+        throw new SkipException("this thread may run on no CPU");
+    }
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int sched_setaffinity(int pid, nint size, ulong[] mask);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int sched_getaffinity(int pid, nint size, ulong[] mask);
 
     // Reactors of one config, joined, that read these loads just now with the 10 connections each has, each planned from
     // them.
@@ -564,7 +760,7 @@ internal static class AcceptBalanceTests
         for (int i = 0; i < loads.Length; i++)
         {
             LoadCard card = CardOf(fleet[i])!;
-            card.CpuPercent = loads[i];
+            card.BusyPercent = loads[i];
             card.LastTickMs = now;
             card.ConnectionsAtLastTick = SlotsUsedOf(fleet[i]) = 10;   // its live connections are its slots in use
             card.FreeGroupIdsAtLastTick = 1;   // its spare buffers are no limit, as it joined with no ring
@@ -604,6 +800,12 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_loadCard")]
     private static extern ref LoadCard? CardOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_loopWaitNs")]
+    private static extern ref long LoopWaitNsOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_schedStatFd")]
+    private static extern ref int SchedStatFdOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "DrainPostQ")]
     private static extern void DrainPostQ(Reactor reactor);

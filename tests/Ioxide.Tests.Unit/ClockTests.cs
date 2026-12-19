@@ -53,5 +53,21 @@ internal static class ClockTests
                 + "so every read takes Environment.TickCount64's slower path");
         }, skip: RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64)
                  || getauxval(AT_SYSINFO_EHDR) == 0);
+
+        runner.Test("clock: Native.MonotonicNs reads the vDSO's fine clock where a read costs what a vDSO read does, and the coarse one where it costs a syscall", () =>
+        {
+            // Judged once, at startup; a read timed now must agree, but near the bound, where neither is wrong.
+            if (!Native.MonotonicMsFromVdso)
+            {
+                throw new SkipException("no vDSO clock: the coarse fallback serves both");
+            }
+            long ns = Native.FineReadNs();
+            if (ns is >= 40 and <= 150)
+            {
+                throw new SkipException($"a fine read costs {ns} ns, too near the bound to judge");
+            }
+            Assert.True(Native.FineClockCheap == ns < 40,
+                $"a fine read costs {ns} ns, and MonotonicNs reads the {(Native.FineClockCheap ? "fine" : "coarse")} clock");
+        });
     }
 }

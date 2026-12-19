@@ -21,12 +21,12 @@ internal sealed class LoadCard
     /// <summary>The reactor this is the card of, which a socket is handed to. AcceptBalancer never looks at it.</summary>
     [FieldOffset(Fields)] internal readonly Reactor? Owner;
 
-    // Written at each tick: when, the share of the tick its thread was on a CPU (percent), the
-    // connections it had then, those that ended per tick (smoothed over about a second, x256), in incremental mode the
-    // group ids it had left, and on the shared ring its free buffers past MinFreeBuffersPercent (int.MaxValue, no limit,
-    // in incremental mode or where the kernel can't tell).
+    // Written at each tick: when, the share of the tick it was busy (percent: on a CPU or waiting for one, or out of
+    // its loop's wait, in a handler that blocks), the connections it had then, those that ended per tick (smoothed over
+    // about a second, x256), in incremental mode the group ids it had left, and on the shared ring its free buffers past
+    // MinFreeBuffersPercent (int.MaxValue, no limit, in incremental mode or where the kernel can't tell).
     [FieldOffset(Fields + 8)] internal long LastTickMs;
-    [FieldOffset(Fields + 16)] internal int CpuPercent;
+    [FieldOffset(Fields + 16)] internal int BusyPercent;
     [FieldOffset(Fields + 20)] internal int ConnectionsAtLastTick;
     [FieldOffset(Fields + 24)] internal int AvgEndedPerTickX256;
     [FieldOffset(Fields + 28)] internal int FreeGroupIdsAtLastTick;
