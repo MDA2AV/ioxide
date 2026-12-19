@@ -15,6 +15,7 @@ internal static class AcceptBalanceTests
 {
     // Every test sets what it tests; the rest is out of the way.
     private static readonly AcceptBalanceOptions Open = new() { StartAfterMs = 0, MinLifetimeMs = 0 };
+    private static readonly AcceptBalanceOptions OpenBusy = Open with { Reading = LoadReading.BusyTime };
 
     // The time of the readings: any will do, as nothing here reads a clock.
     private const long Now = 1_000_000;
@@ -44,6 +45,7 @@ internal static class AcceptBalanceTests
                 Open with { StartAfterMs = -1 }, Open with { MinLifetimeMs = -1 }, Open with { BusyFromPercent = 101 },
                 Open with { UnderMeanPercent = -1 }, Open with { LighterByPercent = 101 }, Open with { FillPercent = -1 },
                 Open with { MinFreeBuffersPercent = -1 }, Open with { MinFreeBuffersPercent = 101 },
+                Open with { Reading = (LoadReading)2 },
             })
             {
                 var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = bad } };
@@ -312,11 +314,43 @@ internal static class AcceptBalanceTests
             Assert.True(drawn, "it was taken for stuck");
         });
 
+        runner.Test("accept balance: reading its CPU time, the default, a reactor reads itself busy for its time on a CPU alone, and opens no schedstat file", () =>
+        {
+            // Its readings taken on this thread, which is the reactor's thread here.
+            var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open } };
+            var reactor = new Reactor(0, config);
+            JoinAcceptFleet(reactor);
+            LoadCard card = CardOf(reactor)!;
+            try
+            {
+                Assert.True(new AcceptBalanceOptions().Reading == LoadReading.CpuTime && SchedStatFdOf(reactor) == -1,
+                    "the default reads something else, or opened a schedstat file it never reads");
+                long from = Native.MonotonicNs, until = Native.ThreadCpuNs + 100_000_000;
+                while (Native.ThreadCpuNs < until)
+                {
+                    Thread.SpinWait(100);   // on a CPU for 100 ms, however long that takes on a busy machine
+                }
+                ReadLoad(reactor);
+                int spun = card.BusyPercent;
+                long spunMs = Math.Max(1, (Native.MonotonicNs - from) / 1_000_000);
+                Thread.Sleep(200);   // as a handler that blocks: off a CPU, out of the wait
+                ReadLoad(reactor);
+                int asleep = card.BusyPercent;
+                // At least 100 ms on a CPU over the time the spin took, but for the moment from the join to the spin.
+                Assert.True(spun + 5 >= 10_000 / spunMs && asleep <= 10,
+                    $"{spun}% for {spunMs} ms of which it spun 100, and {asleep}% for a tick spent asleep");
+            }
+            finally
+            {
+                LeaveAcceptFleet(reactor);
+            }
+        });
+
         runner.Test("accept balance: a reactor reads itself busy for the time its thread spends out of its loop's wait, on a CPU or asleep, and idle for the time it waits there", () =>
         {
             // Its readings taken on this thread, which is the reactor's thread here. Its loop never runs: the time it would
             // spend in its wait is time this thread spends asleep and puts on the wait's count by hand.
-            var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open } };
+            var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = OpenBusy } };
             var reactor = new Reactor(0, config);
             JoinAcceptFleet(reactor);
             LoadCard card = CardOf(reactor)!;
@@ -353,7 +387,7 @@ internal static class AcceptBalanceTests
             // On a thread of its own, the reactor's here, pinned to one CPU: alone there, then with another thread spinning
             // there, so that it has about half of that CPU and waits for it the rest of the time. All of its time is put on
             // its wait's count, as the kernel's work in the wait is.
-            var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = Open } };
+            var config = new ServerConfig { ReactorCount = 2, Udp = null, Tcp = new TcpOptions { AcceptBalance = OpenBusy } };
             var reactor = new Reactor(0, config);
             int cpu = FirstAllowedCpu(), alone = 0, shared = 0;
             long cpuShare = 0;
@@ -414,9 +448,12 @@ internal static class AcceptBalanceTests
             Assert.Equal(100, AcceptBalancer.BusyPercent(100, cpuNs: 101, cpuWaitNs: 0, loopWaitNs: 0));   // never past the window
             Assert.Equal(50, AcceptBalancer.BusyPercent(100, cpuNs: 50, cpuWaitNs: -1_000, loopWaitNs: 100));   // its source lost
             Assert.Equal(0, AcceptBalancer.BusyPercent(0, cpuNs: 0, cpuWaitNs: 0, loopWaitNs: 0));
+            Assert.Equal(40, AcceptBalancer.CpuPercent(100, cpuNs: 40));   // its CPU time alone, the default
+            Assert.Equal(100, AcceptBalancer.CpuPercent(100, cpuNs: 101));
+            Assert.Equal(0, AcceptBalancer.CpuPercent(0, cpuNs: 0));
 
             // At its ticks, from what its thread and its loop spent since the last, in whole percent.
-            Fleet fleet = Planned(Open, [0, 0]);   // joined at Now
+            Fleet fleet = Planned(OpenBusy, [0, 0]);   // joined at Now
             AcceptBalancer balancer = fleet.Balancer[0];
             balancer.Tick(Sample(Now + 200, live: 10, cpuNs: 50_000_000), Now);   // 50 of 200 ms on a CPU, the rest in its wait
             Assert.Equal(25, fleet.Card[0].BusyPercent);
@@ -426,6 +463,12 @@ internal static class AcceptBalanceTests
             long waited = ((Now + 300) * 1_000_000) - 149_900_000;   // its wait's count then
             balancer.Tick(Sample(Now + 400, live: 10, cpuNs: 169_900_000, cpuWaitNs: 30_000_000, loopWaitNs: waited + 10_000_000), Now);
             Assert.Equal(90, fleet.Card[0].BusyPercent);   // 20 ms on a CPU and 30 waiting for one, but 90 out of its wait
+
+            // The same, read by its CPU time: 20 of the 100 ms.
+            Fleet byCpu = Planned(Open, [0, 0]);
+            byCpu.Balancer[0].Tick(Sample(Now + 300, live: 10, cpuNs: 149_900_000), Now);
+            byCpu.Balancer[0].Tick(Sample(Now + 400, live: 10, cpuNs: 169_900_000, cpuWaitNs: 30_000_000, loopWaitNs: waited + 10_000_000), Now);
+            Assert.Equal(20, byCpu.Card[0].BusyPercent);
         });
 
         runner.Test("accept balance: a tick that comes long after the last, past a long pass, reads how busy the reactor was over all that time and plans from it", () =>

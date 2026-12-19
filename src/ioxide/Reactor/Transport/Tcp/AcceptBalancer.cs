@@ -99,8 +99,11 @@ internal sealed class AcceptBalancer
         Volatile.Write(ref card.SpareBuffersAtLastTick, SpareBuffers(sample));
         // After the room above: a draw reads this before it, so one that sees this reading's count sees its room too.
         Volatile.Write(ref card.StartedTotalAtLastTick, started);
-        Volatile.Write(ref card.BusyPercent, BusyPercent(sample.AtNs - _lastTickNs, sample.CpuNs - _cpuNsAtLastTick,
-            sample.CpuWaitNs - _cpuWaitNsAtLastTick, sample.LoopWaitNs - _loopWaitNsAtLastTick));
+        long windowNs = sample.AtNs - _lastTickNs;
+        Volatile.Write(ref card.BusyPercent, _options.Reading == LoadReading.BusyTime
+            ? BusyPercent(windowNs, sample.CpuNs - _cpuNsAtLastTick, sample.CpuWaitNs - _cpuWaitNsAtLastTick,
+                sample.LoopWaitNs - _loopWaitNsAtLastTick)
+            : CpuPercent(windowNs, sample.CpuNs - _cpuNsAtLastTick));
         Volatile.Write(ref card.ConnectionsAtLastTick, sample.Connections);
         Volatile.Write(ref card.LastTickMs, sample.AtMs);
         StartWindow(sample);
@@ -108,15 +111,19 @@ internal sealed class AcceptBalancer
     }
 
     /// <summary>
-    /// The share of a window its reactor was busy, in percent: on a CPU or waiting for one, or out of its loop's wait,
-    /// whichever is more. Neither alone: the kernel does much of a reactor's I/O inside the wait (DEFER_TASKRUN), which
-    /// time out of the wait misses, and a handler held up off a CPU is time that CPU time misses. The time waiting for a
-    /// CPU counts from 0, for the window its source is lost in (MeasureLoad).
+    /// The share of a window its reactor was busy, in percent (<see cref="LoadReading.BusyTime"/>): on a CPU or waiting
+    /// for one, or out of its loop's wait, whichever is more. Neither alone: the kernel does much of a reactor's I/O inside
+    /// the wait (DEFER_TASKRUN), which time out of the wait misses, and a handler held up off a CPU is time that CPU time
+    /// misses. The time waiting for a CPU counts from 0, for the window its source is lost in (MeasureLoad).
     /// </summary>
     internal static int BusyPercent(long windowNs, long cpuNs, long cpuWaitNs, long loopWaitNs)
         => windowNs <= 0
             ? 0
             : (int)Math.Clamp(Math.Max(cpuNs + Math.Max(0, cpuWaitNs), windowNs - loopWaitNs) * 100 / windowNs, 0, 100);
+
+    /// <summary>The share of a window its reactor's thread was on a CPU, in percent (<see cref="LoadReading.CpuTime"/>).</summary>
+    internal static int CpuPercent(long windowNs, long cpuNs)
+        => windowNs <= 0 ? 0 : (int)Math.Clamp(cpuNs * 100 / windowNs, 0, 100);
 
     // The next window starts where this sample was taken.
     private void StartWindow(in LoadSample sample)

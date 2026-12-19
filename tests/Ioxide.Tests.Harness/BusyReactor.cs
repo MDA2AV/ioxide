@@ -62,9 +62,10 @@ public sealed class BusyReactor : IDisposable
     };
 
     /// <summary>
-    /// Waits until the reactor has read itself at least this busy. Held out of its loop's wait that much of the time, on a
-    /// CPU or not, it reads busy however loaded the machine, and reading less fails the test. On a machine whose CPUs are
-    /// taken by other things this thread may not keep it held that much, and the test is skipped rather than failed.
+    /// Waits until the reactor has read itself at least this busy. Reading how busy it was (LoadReading.BusyTime) and held
+    /// out of its loop's wait that much of the time, on a CPU or not, it reads busy however loaded the machine, and reading
+    /// less fails the test. On a machine whose CPUs are taken by other things this thread may not keep it held that much,
+    /// nor a reactor reading its CPU time get that much of a CPU, and the test is skipped rather than failed.
     /// </summary>
     public void AwaitReading(int percent = 90)
     {
@@ -77,7 +78,7 @@ public sealed class BusyReactor : IDisposable
         long heldPercent = (Volatile.Read(ref _holds) - holdsFrom) * _holdMs * 100
             / Math.Max(1, (long)Stopwatch.GetElapsedTime(from).TotalMilliseconds);
         string what = $"reactor {_reactor.ShardIndex} was held {heldPercent}% of the time and read itself {busiest}% busy at most";
-        Assert.True(heldPercent < percent, what);
+        Assert.True(heldPercent < percent || TcpOf(_reactor).AcceptBalance?.Reading != LoadReading.BusyTime, what);
         throw new SkipException($"{what}, short of {percent}%");
     }
 
@@ -109,6 +110,9 @@ public sealed class BusyReactor : IDisposable
         => LoadCardField.GetValue(reactor) is { } card ? Volatile.Read(ref BusyPercent(card)) : 0;
 
     private static readonly FieldInfo LoadCardField = typeof(Reactor).GetField("_loadCard", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_tcp")]
+    private static extern ref TcpOptions TcpOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "BusyPercent")]
     private static extern ref int BusyPercent([UnsafeAccessorType("ioxide.LoadCard, ioxide")] object card);

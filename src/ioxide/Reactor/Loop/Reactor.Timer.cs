@@ -59,12 +59,12 @@ public sealed unsafe partial class Reactor
 
         // +1: the ms clock can read just short of the deadline when the kernel's timer wakes us.
         long timeoutMs = Math.Max(0, wakeAt - now) + 1;
-        if (_balancer is null)
+        if (!_timesWait)
         {
             return _ring.SubmitAndWait(1, timeoutMs);
         }
 
-        // Balancing accepts, it times the wait: the rest of the tick is what it reads as busy (MeasureLoad).
+        // Balancing accepts by how busy it was, it times the wait: the rest of the tick it reads as busy (MeasureLoad).
         long waitFromNs = Native.MonotonicNs;
         int rc = _ring.SubmitAndWait(1, timeoutMs);
         _loopWaitNs += Native.MonotonicNs - waitFromNs;

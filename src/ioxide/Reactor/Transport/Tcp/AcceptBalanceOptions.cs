@@ -5,19 +5,20 @@ namespace ioxide;
 /// (<see cref="TcpOptions.AcceptBalance"/>).
 /// </summary>
 /// <remarks>
-/// Once a tick (~250 ms) every reactor reads how busy it was over the tick: the share of it its thread spent on a CPU or
-/// waiting for one, or its loop out of its wait for completions (in a handler that blocks, say), whichever is more. From
-/// the readings of all of them it works out their mean, the reactors that may take a socket from it, and whether it hands
-/// sockets on at all until its next tick. It does when it has run <see cref="StartAfterMs"/>, reads <see cref="BusyFromPercent"/> or more and at
+/// Once a tick (~250 ms) every reactor reads how busy it was over the tick (<see cref="Reading"/>), and from the readings
+/// of all of them works out their mean, the reactors that may take a socket from it, and whether it hands sockets on at
+/// all until its next tick. It does when it has run <see cref="StartAfterMs"/>, reads <see cref="BusyFromPercent"/> or more and at
 /// least the mean, the server's connections live <see cref="MinLifetimeMs"/> or longer, and some reactor reads
 /// <see cref="UnderMeanPercent"/> or more under the mean. Then, for each socket it accepts, it draws one of those, each in
 /// proportion to how far under the mean it read, and hands the socket over if that one reads
 /// <see cref="LighterByPercent"/> or more less than it and has room left (<see cref="FillPercent"/>, and on the shared
 /// ring <see cref="MinFreeBuffersPercent"/>). Up to four draws; failing those it keeps the socket.
 ///
-/// It places new connections only: one placed stays where it is, however busy it turns. A reactor whose handlers hold
-/// its shared ring's buffers while they wait asynchronously reads idle, as its loop waits too:
-/// <see cref="MinFreeBuffersPercent"/> keeps sockets from that one.
+/// It places new connections only: one placed stays where it is, however busy it turns. By its CPU time, the default
+/// reading, a reactor whose handlers block, or that waits for a CPU other work takes, reads less busy than it is
+/// (<see cref="LoadReading.BusyTime"/> counts both). A reactor whose handlers hold its shared ring's buffers while they
+/// wait asynchronously reads idle either way, as its loop waits too: <see cref="MinFreeBuffersPercent"/> keeps sockets
+/// from that one.
 /// </remarks>
 public sealed record AcceptBalanceOptions
 {
@@ -62,4 +63,30 @@ public sealed record AcceptBalanceOptions
     /// ring is, and this isn't checked.
     /// </summary>
     public int MinFreeBuffersPercent { get; init; } = 25;
+
+    /// <summary>
+    /// How a reactor reads how busy it is: its thread's CPU time, the default, or <see cref="LoadReading.BusyTime"/>,
+    /// which also counts a handler that blocks and a reactor waiting for a CPU, for two clock reads around each wait of its
+    /// loop.
+    /// </summary>
+    public LoadReading Reading { get; init; } = LoadReading.CpuTime;
+}
+
+/// <summary>How a reactor balancing accepts reads how busy it is (<see cref="AcceptBalanceOptions.Reading"/>).</summary>
+public enum LoadReading
+{
+    /// <summary>
+    /// The share of the tick its thread was on a CPU: one syscall a tick, nothing in its loop. A reactor whose handlers
+    /// block, or that waits for a CPU other work takes, reads less busy than it is, and is handed more.
+    /// </summary>
+    CpuTime,
+
+    /// <summary>
+    /// The share of the tick it was on a CPU or waiting for one, or out of its loop's wait for completions, whichever is
+    /// more: a handler that blocks and a CPU taken by other work count as busy. Two clock reads around each wait of its
+    /// loop (~30 ns), and two syscalls a tick (its CPU time, and its wait for a CPU from /proc/thread-self/schedstat).
+    /// Neither part alone would do: with DEFER_TASKRUN the kernel does much of a reactor's I/O inside the wait, which time
+    /// out of the wait misses.
+    /// </summary>
+    BusyTime,
 }

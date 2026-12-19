@@ -139,6 +139,10 @@ public sealed unsafe partial class Reactor
             ThrowUnlessPercent(balance.LighterByPercent, "config.Tcp.AcceptBalance.LighterByPercent");
             ThrowUnlessPercent(balance.FillPercent, "config.Tcp.AcceptBalance.FillPercent");
             ThrowUnlessPercent(balance.MinFreeBuffersPercent, "config.Tcp.AcceptBalance.MinFreeBuffersPercent");
+            if (!Enum.IsDefined(balance.Reading))
+            {
+                throw new ArgumentOutOfRangeException("config.Tcp.AcceptBalance.Reading", balance.Reading, "not a LoadReading");
+            }
         }
         if (config.Incremental is { } incremental)
         {

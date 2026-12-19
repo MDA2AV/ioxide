@@ -21,8 +21,10 @@ public sealed unsafe partial class Reactor
     private AcceptBalancer? _balancer;
     private LoadCard? _loadCard;
 
-    // What it measures itself by: the time its loop has spent in the wait for completions (WaitForCompletions times it
-    // while it balances), and its thread's schedstat file, -1 where the kernel keeps none and before it joins.
+    // What it measures itself by, reading how busy it was (LoadReading.BusyTime): whether its loop times its wait, the time
+    // spent there (WaitForCompletions), and its thread's schedstat file, -1 where the kernel keeps none, before it joins,
+    // and reading its CPU time.
+    private bool _timesWait;
     private long _loopWaitNs;
     private int _schedStatFd = -1;
 
@@ -48,6 +50,7 @@ public sealed unsafe partial class Reactor
         _loadCard = new LoadCard(this, _incremental);
         LoadCard?[] fleet = AcceptFleets.GetValue(_config, static config => new LoadCard?[config.ReactorCount]);
         _balancer = new AcceptBalancer(options, fleet, _loadCard, TickMs, (ulong)Random.Shared.NextInt64());
+        _timesWait = options.Reading == LoadReading.BusyTime;
     }
 
     // Before the loop. A target from the start, not from its first tick: InitIncremental or InitSharedRingBuffer ran.
@@ -60,10 +63,13 @@ public sealed unsafe partial class Reactor
 
         // On its own thread, as the file is that thread's. A kernel that keeps no schedstat may write zeros there, which a
         // thread that has run can't have spent on a CPU: then it reads no time waiting for one.
-        _schedStatFd = OpenThreadSchedStat();
-        if (_schedStatFd >= 0 && !(TryReadSchedStat(_schedStatFd, out long cpuNs, out _) && cpuNs > 0))
+        if (_timesWait)
         {
-            CloseSchedStat();
+            _schedStatFd = OpenThreadSchedStat();
+            if (_schedStatFd >= 0 && !(TryReadSchedStat(_schedStatFd, out long cpuNs, out _) && cpuNs > 0))
+            {
+                CloseSchedStat();
+            }
         }
         balancer.Join(MeasureLoad());
         Volatile.Write(ref balancer.Fleet[_id], _loadCard);
@@ -94,10 +100,10 @@ public sealed unsafe partial class Reactor
     // Each tick.
     private void ReadLoad() => _balancer!.Tick(MeasureLoad(), NowMs);
 
-    // When, on both clocks; its thread's time on a CPU (a syscall, exact where schedstat's lags by up to a scheduler tick)
-    // and waiting for one (its schedstat file, another; none without one, nor once a read of it failed); its loop's time
-    // in the wait; its connections, its group ids, and the shared ring's head, which takes a syscall (Linux 6.8+). Not
-    // where the kernel can't tell, nor in incremental mode, which has no shared ring.
+    // When, on both clocks; its thread's time on a CPU (a syscall, exact where schedstat's lags by up to a scheduler tick);
+    // reading how busy it was, its time waiting for a CPU (its schedstat file, another; none without one, nor once a read
+    // of it failed) and its loop's time in the wait; its connections, its group ids, and the shared ring's head, which
+    // takes a syscall (Linux 6.8+). Not where the kernel can't tell, nor in incremental mode, which has no shared ring.
     private LoadSample MeasureLoad()
     {
         long atNs = Native.MonotonicNs;

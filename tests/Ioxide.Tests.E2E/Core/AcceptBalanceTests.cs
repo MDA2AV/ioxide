@@ -19,11 +19,11 @@ internal static class AcceptBalanceTests
         foreach ((string mode, Func<ServerConfig> config, bool skip) in MoveFleet.Modes())
         {
             runner.Test($"accept balance: a busy reactor hands what it accepts to the others, which serve it ({mode})",
-                () => HandsOnWhatItAccepts(config(), asleep: false), skip);
+                () => HandsOnWhatItAccepts(config(), LoadReading.CpuTime, asleep: false), skip);
 
-            // Out of its loop's wait, with hardly any CPU time: what CPU time alone would read as idle.
-            runner.Test($"accept balance: a reactor held up in a handler, asleep off a CPU, reads itself busy and hands what it accepts to the others ({mode})",
-                () => HandsOnWhatItAccepts(config(), asleep: true), skip);
+            // Out of its loop's wait, with hardly any CPU time: what its CPU time, the default reading, reads as idle.
+            runner.Test($"accept balance: reading how busy it was, a reactor held up in a handler, asleep off a CPU, reads itself busy and hands what it accepts to the others ({mode})",
+                () => HandsOnWhatItAccepts(config(), LoadReading.BusyTime, asleep: true), skip);
 
             runner.Test($"accept balance: a socket handed on stops counting on its way once it has started on the reactor it went to ({mode})", () =>
             {
@@ -90,14 +90,18 @@ internal static class AcceptBalanceTests
         }
 
         // Its ticks come between passes, each over two ticks after the last: its readings are as good as any.
-        runner.Test("accept balance: a reactor held in passes longer than two ticks reads itself busy and hands what it accepts to the others",
-            () => HandsOnWhatItAccepts(MoveFleet.Shared(), asleep: false, holdMs: 600));
-
-        runner.Test("accept balance: a reactor times its loop's wait only while it balances accepts", () =>
+        foreach (LoadReading reading in new[] { LoadReading.CpuTime, LoadReading.BusyTime })
         {
-            using var on = new MoveFleet(2, MoveFleet.Tell, On());
+            runner.Test($"accept balance: a reactor held in passes longer than two ticks reads itself busy and hands what it accepts to the others ({reading})",
+                () => HandsOnWhatItAccepts(MoveFleet.Shared(), reading, asleep: false, holdMs: 600));
+        }
+
+        runner.Test("accept balance: a reactor times its loop's wait only while it balances accepts by how busy it was", () =>
+        {
+            using var on = new MoveFleet(2, MoveFleet.Tell, On(options: OpenWith(LoadReading.BusyTime)));
+            using var byCpu = new MoveFleet(2, MoveFleet.Tell, On());
             using var off = new MoveFleet(2, MoveFleet.Tell, MoveFleet.Shared());
-            foreach (MoveFleet fleet in new[] { on, off })
+            foreach (MoveFleet fleet in new[] { on, byCpu, off })
             {
                 for (int i = 0; i < 4; i++)
                 {
@@ -107,9 +111,10 @@ internal static class AcceptBalanceTests
             }
             AwaitTick(on.A);
             AwaitTick(on.B);
-            long[] waited = [.. new[] { on.A, on.B, off.A, off.B }.Select(reactor => Volatile.Read(ref LoopWaitNsOf(reactor)))];
-            Assert.True(waited[0] > 0 && waited[1] > 0 && waited[2] == 0 && waited[3] == 0,
-                $"balancing, its reactors timed {waited[0]} and {waited[1]} ns of waits; not balancing, {waited[2]} and {waited[3]}");
+            AwaitTick(byCpu.A);
+            long[] waited = [.. new[] { on.A, on.B, byCpu.A, byCpu.B, off.A, off.B }.Select(reactor => Volatile.Read(ref LoopWaitNsOf(reactor)))];
+            Assert.True(waited[0] > 0 && waited[1] > 0 && waited.Skip(2).All(ns => ns == 0),
+                $"by how busy they were, its reactors timed {waited[0]} and {waited[1]} ns of waits; by CPU time {waited[2]} and {waited[3]}; not balancing, {waited[4]} and {waited[5]}");
         });
 
         runner.Test("accept balance: a busy reactor hands nothing on before it has run StartAfterMs, and serves what it accepts", () =>
@@ -342,6 +347,9 @@ internal static class AcceptBalanceTests
     }
 
     // Balancing from the start, whatever the connections' lifetimes, unless told otherwise.
+    private static AcceptBalanceOptions OpenWith(LoadReading reading)
+        => new() { StartAfterMs = 0, MinLifetimeMs = 0, Reading = reading };
+
     private static ServerConfig On(ServerConfig? config = null, AcceptBalanceOptions? options = null)
     {
         config ??= MoveFleet.Shared();
@@ -378,11 +386,11 @@ internal static class AcceptBalanceTests
         }
     }
 
-    // Three reactors, the first kept busy, on a CPU or asleep out of its loop's wait, a hold at a time: of the 60
-    // connections, it hands on at least four for each one it serves itself.
-    private static void HandsOnWhatItAccepts(ServerConfig config, bool asleep, int holdMs = 5)
+    // Three reactors reading how busy they are as told, the first kept busy, on a CPU or asleep out of its loop's wait, a
+    // hold at a time: of the 60 connections, it hands on at least four for each one it serves itself.
+    private static void HandsOnWhatItAccepts(ServerConfig config, LoadReading reading, bool asleep, int holdMs = 5)
     {
-        using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config));
+        using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config, OpenWith(reading)));
         using var busy = new BusyReactor(fleet.A, asleep, holdMs);
         busy.AwaitReading();
 
