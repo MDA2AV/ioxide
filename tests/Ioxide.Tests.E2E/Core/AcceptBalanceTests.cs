@@ -18,10 +18,10 @@ internal static class AcceptBalanceTests
     {
         foreach ((string mode, Func<ServerConfig> config, bool skip) in MoveFleet.Modes())
         {
-            runner.Test($"accept balance: a busy reactor hands what it accepts to the others, which serve it ({mode})",
+            runner.Test($"accept balance: a busy reactor reading its CPU time hands what it accepts to the others, which serve it ({mode})",
                 () => HandsOnWhatItAccepts(config(), LoadReading.CpuTime, asleep: false), skip);
 
-            // Out of its loop's wait, with hardly any CPU time: what its CPU time, the default reading, reads as idle.
+            // Out of its loop's wait, with hardly any CPU time: what reading its CPU time reads as idle.
             runner.Test($"accept balance: reading how busy it was, a reactor held up in a handler, asleep off a CPU, reads itself busy and hands what it accepts to the others ({mode})",
                 () => HandsOnWhatItAccepts(config(), LoadReading.BusyTime, asleep: true), skip);
 
@@ -96,10 +96,10 @@ internal static class AcceptBalanceTests
                 () => HandsOnWhatItAccepts(MoveFleet.Shared(), reading, asleep: false, holdMs: 600));
         }
 
-        runner.Test("accept balance: a reactor times its loop's wait only while it balances accepts by how busy it was", () =>
+        runner.Test("accept balance: a reactor times its loop's wait only while it balances accepts by how busy it was, the default", () =>
         {
-            using var on = new MoveFleet(2, MoveFleet.Tell, On(options: OpenWith(LoadReading.BusyTime)));
-            using var byCpu = new MoveFleet(2, MoveFleet.Tell, On());
+            using var on = new MoveFleet(2, MoveFleet.Tell, On());
+            using var byCpu = new MoveFleet(2, MoveFleet.Tell, On(options: OpenWith(LoadReading.CpuTime)));
             using var off = new MoveFleet(2, MoveFleet.Tell, MoveFleet.Shared());
             foreach (MoveFleet fleet in new[] { on, byCpu, off })
             {
