@@ -45,7 +45,15 @@ public sealed class RingFile : IDisposable
     public ValueTask<int> ReadAsync(nint destination, int length, long offset)
     {
         ValueTask<int> pending = _read.Prepare();
-        _host.SubmitRead(Fd, destination, length, offset, _read);
+        try
+        {
+            _host.SubmitRead(Fd, destination, length, offset, _read);
+        }
+        catch
+        {
+            _read.Abandon();
+            throw;
+        }
         return pending;
     }
 

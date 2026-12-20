@@ -34,7 +34,7 @@ public sealed class RingOpSource : IRingCompletion, IValueTaskSource<int>
     }
 
     /// <summary>Disarm an operation whose submit threw: nothing reached the ring, so nothing will complete it.</summary>
-    internal void Abandon() => _inFlight = false;
+    public void Abandon() => _inFlight = false;
 
     public void Complete(int result)
     {
