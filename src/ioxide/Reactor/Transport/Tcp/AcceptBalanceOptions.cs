@@ -8,7 +8,7 @@ namespace ioxide;
 /// Once a tick (~250 ms) every reactor reads how busy it was over the tick (<see cref="Reading"/>), and from the readings
 /// of all of them works out their mean, the reactors that may take a socket from it, and whether it hands sockets on at
 /// all until its next tick. It does when it has run <see cref="StartAfterMs"/>, reads <see cref="BusyFromPercent"/> or more and at
-/// least the mean, the server has connections (with none, nothing tells what one costs) and they live
+/// least the mean, the server has connections open (with none, there is nothing to price one by) and they live
 /// <see cref="MinLifetimeMs"/> or longer, and some reactor reads <see cref="UnderMeanPercent"/> or more under the mean. Then, for each socket it accepts, it draws one of those, each in
 /// proportion to how far under the mean it read, and hands the socket over if that one reads
 /// <see cref="LighterByPercent"/> or more less than it and has room left (<see cref="FillPercent"/>, and on the shared
@@ -50,7 +50,9 @@ public sealed record AcceptBalanceOptions
     /// How much of its room to the mean a reactor fills before its next reading, in percent. What it took since its last
     /// reading, sockets still on their way to it included, is counted at the cost the server's connections have on
     /// average; past this share it is passed over. Every busy reactor reads the same loads, and without it they would all
-    /// fill the same one until its next reading.
+    /// fill the same one until its next reading. That average is the readings over all open connections, idle ones too:
+    /// many idle ones beside a few busy ones, or load from other work (QUIC, UDP, work posted to a reactor), price a
+    /// connection low, and a light reactor can then take a whole burst of busy ones before its next reading.
     /// </summary>
     public int FillPercent { get; init; } = 50;
 

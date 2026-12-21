@@ -195,12 +195,12 @@ internal sealed class AcceptBalancer
         }
 
         _fleetMean = mean;
-        _costPerConnection = live > 0 ? (double)sum / live : 0;
+        _costPerConnection = live > 0 ? (double)sum / live : 0;   // idle ones too, which price one low (FillPercent)
         _takerBusyAtMost = ownBusy - options.LighterByPercent;
         _takerCount = count;
         _giving = count > 0 && atMs >= _balanceFromMs && ownBusy >= options.BusyFromPercent && ownBusy >= mean
-            // some connection live, which tells what one costs: with none, the readings are other work's, and any number of
-            // sockets would fit a reactor's room
+            // some connection open to price one by: with none, the readings are other work's, and any number of sockets
+            // would fit a reactor's room
             && live > 0
             // the server's connections' average lifetime, live / ended per ms over all its reactors (a socket handed on ends
             // on the one it went to), at least MinLifetimeMs

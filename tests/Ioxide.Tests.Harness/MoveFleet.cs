@@ -80,7 +80,8 @@ public sealed class MoveFleet : IDisposable
 
     /// <summary>
     /// Clients kept open and idle until the fleet is disposed, wherever the kernel puts them: each has started on its
-    /// reactor once this returns, and none is left for <see cref="Connect"/> or <see cref="TakeAccepted"/> to take.
+    /// reactor once this returns, taken from what <see cref="Connect"/> and <see cref="TakeAccepted"/> take from, which
+    /// holds nothing else when it is called.
     /// </summary>
     public void ConnectIdle(int count)
     {
@@ -88,11 +89,9 @@ public sealed class MoveFleet : IDisposable
         {
             _clients.Add(Moves.Connect(Port));
         }
-        Assert.True(SpinWait.SpinUntil(() => Reactors.Sum(Moves.LiveOn) >= count, 5_000),
-            $"{Reactors.Sum(Moves.LiveOn)} connections live of {count} idle ones");
-        while (_accepted.TryTake(out _))
+        for (int i = 0; i < count; i++)
         {
-            // theirs, and the start-up probe's
+            TakeAccepted();
         }
     }
 

@@ -173,9 +173,9 @@
     whichever is more, for two clock reads around each wait; with <code>Reading = LoadReading.CpuTime</code>, only the
     share its thread spent on a CPU, which adds nothing to the loop. From all the readings it works out their mean. It hands sockets on while it reads at least
     <code>BusyFromPercent</code> (50) and the mean, once it has run <code>StartAfterMs</code> (10 s: a load generator's
-    first burst stays where the kernel put it), and while the server has connections, which tell what one costs (with
-    none the readings are other work's), that live <code>MinLifetimeMs</code> (4 s) or longer on average: shorter ones
-    come and go faster than the readings follow them, and the hash spreads them better. Each
+    first burst stays where the kernel put it), and while the server has connections open (with none there is nothing
+    to price one by) that live <code>MinLifetimeMs</code> (4 s) or longer on average: shorter ones come and go faster
+    than the readings follow them, and the hash spreads them better. Each
     socket goes to a reactor that read <code>UnderMeanPercent</code> (5) or more under the mean, drawn in proportion to
     how far under, if it reads <code>LighterByPercent</code> (10) less than the giver and has room: what it took since its
     last reading (sockets on their way to it included), at the average cost of a connection, short of
@@ -185,7 +185,10 @@
     would wait for one. The kernel tells how full the ring is from Linux 6.8; before, the buffers aren't counted. A reactor
     that can't take a socket now (stopping, stuck with its reading overdue, out of group ids, or with no more than
     <code>MinFreeBuffersPercent</code> of its buffers free) counts for none of this. Every busy reactor reads the same
-    loads, and that share keeps them from all filling the same one. Only the
+    loads, and that share keeps them from all filling the same one. The average cost is the readings over all open
+    connections, idle ones too: many idle ones beside a few busy ones, or load from other work (QUIC, UDP, work posted
+    to a reactor), price a connection low, and a light reactor can then take a whole burst of busy ones before its next
+    reading. Only the
     descriptor travels, through the other reactor's post queue, before the connection has a buffer, a recv or a handler,
     so its handler, a TLS handshake included, runs there from the start. A connection that turns busy once placed stays
     where it is.</p>

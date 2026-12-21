@@ -121,6 +121,7 @@ internal static class AcceptBalanceTests
         runner.Test("accept balance: a busy reactor hands nothing on before it has run StartAfterMs, and serves what it accepts", () =>
         {
             using var fleet = new MoveFleet(2, MoveFleet.Tell, On(options: new AcceptBalanceOptions { StartAfterMs = 60_000, MinLifetimeMs = 0 }));
+            KeepIdle(fleet);   // else it keeps what it accepts for having no connection open
             using var busy = new BusyReactor(fleet.A);
             busy.AwaitReading();
 
@@ -412,8 +413,8 @@ internal static class AcceptBalanceTests
     }
 
     // So many idle connections, wherever the kernel puts them, that one costs next to nothing by the readings, and the
-    // others have room for all a busy reactor hands them; with none live it would keep what it accepts, as nothing would
-    // tell what one costs. Read by every reactor at a tick once this returns.
+    // others have room for all a busy reactor hands them; with none open it would keep what it accepts, having nothing to
+    // price one by. Read by every reactor at a tick once this returns.
     private static void KeepIdle(MoveFleet fleet)
     {
         fleet.ConnectIdle(IdleConnections);
