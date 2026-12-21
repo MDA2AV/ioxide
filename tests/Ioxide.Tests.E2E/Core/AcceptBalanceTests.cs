@@ -27,7 +27,8 @@ internal static class AcceptBalanceTests
 
             runner.Test($"accept balance: a socket handed on stops counting on its way once it has started on the reactor it went to ({mode})", () =>
             {
-                using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()));
+                using var fleet = new MoveFleet(3, MoveFleet.Tell, On(RoomForIdle(config())));
+                KeepIdle(fleet);
                 using var busy = new BusyReactor(fleet.A);
                 busy.AwaitReading();
 
@@ -386,11 +387,13 @@ internal static class AcceptBalanceTests
         }
     }
 
-    // Three reactors reading how busy they are as told, the first kept busy, on a CPU or asleep out of its loop's wait, a
-    // hold at a time: of the 60 connections, it hands on at least four for each one it serves itself.
+    // Three reactors reading how busy they are as told, with idle connections live (KeepIdle), the first kept busy, on a CPU
+    // or asleep out of its loop's wait, a hold at a time: of the 60 connections, it hands on at least four for each one it
+    // serves itself.
     private static void HandsOnWhatItAccepts(ServerConfig config, LoadReading reading, bool asleep, int holdMs = 5)
     {
-        using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config, OpenWith(reading)));
+        using var fleet = new MoveFleet(3, MoveFleet.Tell, On(RoomForIdle(config), OpenWith(reading)));
+        KeepIdle(fleet);
         using var busy = new BusyReactor(fleet.A, asleep, holdMs);
         busy.AwaitReading();
 
@@ -407,6 +410,24 @@ internal static class AcceptBalanceTests
         Assert.True(forwarded > 0 && servedBy[0] * 4 <= forwarded,
             $"the busy reactor handed {forwarded} connections on and served {servedBy[0]} itself; the others served {servedBy[1]} and {servedBy[2]}");
     }
+
+    // So many idle connections, wherever the kernel puts them, that one costs next to nothing by the readings, and the
+    // others have room for all a busy reactor hands them; with none live it would keep what it accepts, as nothing would
+    // tell what one costs. Read by every reactor at a tick once this returns.
+    private static void KeepIdle(MoveFleet fleet)
+    {
+        fleet.ConnectIdle(IdleConnections);
+        foreach (Reactor reactor in fleet.Reactors)
+        {
+            AwaitTick(reactor);
+        }
+    }
+
+    private const int IdleConnections = 300;
+
+    // In incremental mode, group ids for the idle connections and the test's own, wherever the kernel puts them.
+    private static ServerConfig RoomForIdle(ServerConfig config)
+        => config.Incremental is { } incremental ? config with { Incremental = incremental with { MaxConnections = 512 } } : config;
 
     private static void AwaitTick(Reactor reactor)
     {

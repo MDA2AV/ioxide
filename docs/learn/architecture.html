@@ -173,8 +173,9 @@
     whichever is more, for two clock reads around each wait; with <code>Reading = LoadReading.CpuTime</code>, only the
     share its thread spent on a CPU, which adds nothing to the loop. From all the readings it works out their mean. It hands sockets on while it reads at least
     <code>BusyFromPercent</code> (50) and the mean, once it has run <code>StartAfterMs</code> (10 s: a load generator's
-    first burst stays where the kernel put it), and while the server's connections live <code>MinLifetimeMs</code> (4 s)
-    or longer on average: shorter ones come and go faster than the readings follow them, and the hash spreads them better. Each
+    first burst stays where the kernel put it), and while the server has connections, which tell what one costs (with
+    none the readings are other work's), that live <code>MinLifetimeMs</code> (4 s) or longer on average: shorter ones
+    come and go faster than the readings follow them, and the hash spreads them better. Each
     socket goes to a reactor that read <code>UnderMeanPercent</code> (5) or more under the mean, drawn in proportion to
     how far under, if it reads <code>LighterByPercent</code> (10) less than the giver and has room: what it took since its
     last reading (sockets on their way to it included), at the average cost of a connection, short of

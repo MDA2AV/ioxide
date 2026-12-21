@@ -145,6 +145,20 @@ internal static class AcceptBalanceTests
             }
         });
 
+        runner.Test("accept balance: with no connection live on any reactor a busy one keeps what it accepts, as nothing tells what one costs", () =>
+        {
+            // Busy with other work: priced at nothing, a connection would fit the other's room any number of times.
+            Fleet fleet = Planned(Open, [100, 0], live: [0, 0]);
+            Assert.True(!fleet.Balancer[0].Giving, "with no connection live it hands sockets on");
+            foreach (int on in new[] { 0, 1 })
+            {
+                fleet = Planned(Open, [100, 0], live: [0, 0]);
+                fleet.Card[on].ConnectionsAtLastTick = 1;
+                fleet.Balancer[0].Plan(Now, Now);
+                Assert.True(HandsOn(fleet.Balancer[0]), $"with a connection live on reactor {on} it keeps what it accepts");
+            }
+        });
+
         runner.Test("accept balance: a reactor that is stopping, stuck, or out of group ids is neither drawn nor in the mean", () =>
         {
             // At 0%, and in the mean, it would make it 46 and the one at 50 no taker; drawn, it would take every draw.
@@ -172,7 +186,7 @@ internal static class AcceptBalanceTests
 
         runner.Test("accept balance: in incremental mode a reactor takes no more sockets than it had group ids left at its reading", () =>
         {
-            Fleet fleet = Planned(Open, [100, 0], live: [0, 0], incremental: true);   // no cost known: only the group ids limit it
+            Fleet fleet = Planned(Open, [100, 0], live: [100_000, 100_000], incremental: true);   // connections that cost next to nothing: only the group ids limit it
             fleet.Card[1].FreeGroupIdsAtLastTick = 2;
             for (int took = 0; took <= 2; took++)
             {
@@ -201,7 +215,7 @@ internal static class AcceptBalanceTests
 
         runner.Test("accept balance: on the shared ring a reactor takes no more sockets than it had free buffers past MinFreeBuffersPercent at its reading", () =>
         {
-            Fleet fleet = Planned(Open, [100, 0], live: [0, 0]);   // no cost known: only the buffers limit it
+            Fleet fleet = Planned(Open, [100, 0], live: [100_000, 100_000]);   // connections that cost next to nothing: only the buffers limit it
             Assert.True(fleet.Card[1].SpareBuffersAtLastTick == int.MaxValue,
                 $"a reactor with no ring to count joined with a limit of {fleet.Card[1].SpareBuffersAtLastTick} sockets");
             fleet.Card[1].SpareBuffersAtLastTick = 2;

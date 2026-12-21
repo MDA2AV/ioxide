@@ -8,8 +8,8 @@ namespace ioxide;
 /// Once a tick (~250 ms) every reactor reads how busy it was over the tick (<see cref="Reading"/>), and from the readings
 /// of all of them works out their mean, the reactors that may take a socket from it, and whether it hands sockets on at
 /// all until its next tick. It does when it has run <see cref="StartAfterMs"/>, reads <see cref="BusyFromPercent"/> or more and at
-/// least the mean, the server's connections live <see cref="MinLifetimeMs"/> or longer, and some reactor reads
-/// <see cref="UnderMeanPercent"/> or more under the mean. Then, for each socket it accepts, it draws one of those, each in
+/// least the mean, the server has connections (with none, nothing tells what one costs) and they live
+/// <see cref="MinLifetimeMs"/> or longer, and some reactor reads <see cref="UnderMeanPercent"/> or more under the mean. Then, for each socket it accepts, it draws one of those, each in
 /// proportion to how far under the mean it read, and hands the socket over if that one reads
 /// <see cref="LighterByPercent"/> or more less than it and has room left (<see cref="FillPercent"/>, and on the shared
 /// ring <see cref="MinFreeBuffersPercent"/>). Up to four draws; failing those it keeps the socket.

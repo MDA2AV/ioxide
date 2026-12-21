@@ -34,8 +34,8 @@ internal sealed class AcceptBalancer
     private long _balanceFromMs;
 
     // Its plan until the next tick: whether it hands sockets on, the mean of the readings, what a connection costs on
-    // average (percentage points), the busiest a reactor may read to take one (LighterByPercent under this one), and the
-    // reactors that may, with their running weights.
+    // average (percentage points; 0 with none live, when it hands nothing on), the busiest a reactor may read to take one
+    // (LighterByPercent under this one), and the reactors that may, with their running weights.
     private bool _giving;
     private int _fleetMean;
     private double _costPerConnection;
@@ -199,6 +199,9 @@ internal sealed class AcceptBalancer
         _takerBusyAtMost = ownBusy - options.LighterByPercent;
         _takerCount = count;
         _giving = count > 0 && atMs >= _balanceFromMs && ownBusy >= options.BusyFromPercent && ownBusy >= mean
+            // some connection live, which tells what one costs: with none, the readings are other work's, and any number of
+            // sockets would fit a reactor's room
+            && live > 0
             // the server's connections' average lifetime, live / ended per ms over all its reactors (a socket handed on ends
             // on the one it went to), at least MinLifetimeMs
             && ended * options.MinLifetimeMs <= live * 256 * _tickMs;

@@ -78,6 +78,24 @@ public sealed class MoveFleet : IDisposable
         throw new Exception("500 connections, and none came to the reactor asked for");
     }
 
+    /// <summary>
+    /// Clients kept open and idle until the fleet is disposed, wherever the kernel puts them: each has started on its
+    /// reactor once this returns, and none is left for <see cref="Connect"/> or <see cref="TakeAccepted"/> to take.
+    /// </summary>
+    public void ConnectIdle(int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            _clients.Add(Moves.Connect(Port));
+        }
+        Assert.True(SpinWait.SpinUntil(() => Reactors.Sum(Moves.LiveOn) >= count, 5_000),
+            $"{Reactors.Sum(Moves.LiveOn)} connections live of {count} idle ones");
+        while (_accepted.TryTake(out _))
+        {
+            // theirs, and the start-up probe's
+        }
+    }
+
     /// <summary>The next connection accepted, of a client that isn't <see cref="Connect"/>'s.</summary>
     public TcpConnection TakeAccepted()
     {
