@@ -11,7 +11,9 @@ namespace Ioxide.Tests;
 /// not a shared ring an incremental reactor doesn't have. The slot's next tenant, another object, has another tag. (One
 /// 65,536 connections on has the same low 16 bits, and a buffer handed back then counts for it: an accepted risk, #668,
 /// as a handler hands every buffer back before it ends.) Made on a reactor that never runs, with the connection's ring
-/// and slab in plain memory.
+/// and slab in plain memory. In the object's second life what it receives carries that life's generation: a slice that
+/// continues the last one grows it, and a buffer goes back under the generation it came with, or by its id alone to the
+/// shared ring.
 /// </summary>
 internal static unsafe class LateReturnTests
 {
@@ -19,32 +21,128 @@ internal static unsafe class LateReturnTests
 
     public static void Register(Runner runner)
     {
-        foreach (bool movable in new[] { false, true })
+        foreach (bool memories in new[] { false, true })
         {
-            foreach (bool memories in new[] { false, true })
+            foreach (bool queued in new[] { false, true })
             {
-                foreach (bool queued in new[] { false, true })
+                string how = $"{(memories ? "ReturnBuffers" : "ReturnBuffer")}, {(queued ? "from another thread" : "on the reactor's thread")}";
+                runner.Test($"incremental: a buffer handed back while its object waits in the pool reaches the tag check, which drops it: nothing thrown, nothing on the shared ring's queue ({how})",
+                    () => BetweenLives(memories, queued));
+            }
+        }
+
+        runner.Test("incremental: in a connection's second life, a slice that continues the last one received grows it, and the two go back as one",
+            SecondLifeGrows);
+
+        runner.Test("tags: in a connection's second life, ReturnBuffer and ReturnBuffers hand a buffer back under the generation it came with: by slot, generation and id to a ring per connection, by id to the shared ring",
+            SecondLifeReturns);
+    }
+
+    // A pooled connection's next life has a generation of its own, which both what it receives and how the reactor finds
+    // it carry: the slice that continues the last item grows it, and the item, handed back, finds the connection.
+    private static void SecondLifeGrows()
+    {
+        Reactor reactor = NewReactor();
+        TcpConnection conn = SecondLife(reactor, incremental: true);
+
+        Slice(conn, 4);
+        Slice(conn, 3);
+        ValueTask<RecvSnapshot> read = conn.ReadAsync();
+        Assert.True(read.IsCompleted, "the read waits");
+        RecvSnapshot snapshot = read.Result;
+        Assert.True(conn.TryGetItem(snapshot, out SpscRecvRing.Item item), "nothing was received");
+        Assert.True(item.Len == 7 && item.Ptr == conn.BufSlab && !conn.TryGetItem(snapshot, out _),
+            $"the slice continuing the last one did not grow it: the first item is {item.Len} bytes");
+
+        // Buffer 0 is full, and the grown item holds it once: handed back, it goes back to the ring.
+        conn.KernelDone![0] = true;
+        ushort tail = TailOf(conn);
+        HandBack(reactor, conn, item, memories: false, queued: true);
+        Assert.True(conn.RefCount![0] == 0 && TailOf(conn) == (ushort)(tail + 1),
+            $"the grown item, handed back, did not give its buffer back: it is held {conn.RefCount[0]} times");
+        conn.Dispose();
+    }
+
+    // Two buffers, the first handed back one way and the second the other, from a thread that is not the reactor's: what
+    // the reactor finds in its queue for each.
+    private static void SecondLifeReturns()
+    {
+        foreach (bool incremental in new[] { false, true })
+        {
+            string mode = incremental ? "ring per connection" : "shared ring";
+            Reactor reactor = incremental ? NewReactor() : new Reactor(0, new ServerConfig { Udp = null, Tcp = new TcpOptions() });
+            TcpConnection conn = SecondLife(reactor, incremental);
+            foreach (ushort bid in new ushort[] { 1, 2 })
+            {
+                byte* ptr = incremental ? conn.BufSlab + (bid * 64) : null;   // a never-running reactor has no shared slab
+                Assert.True(conn.Complete(1, bid, hasBuffer: true, ptr), "the queue is full");
+            }
+            ValueTask<RecvSnapshot> read = conn.ReadAsync();
+            Assert.True(read.IsCompleted, "the read waits");
+            Assert.True(conn.TryGetItem(read.Result, out SpscRecvRing.Item first), $"nothing was received ({mode})");
+            Assert.True(conn.TryGetItem(read.Result, out SpscRecvRing.Item second), $"one was received ({mode})");
+
+            ThreadOf(reactor) = -1;   // queued, as from any thread but the reactor's
+            conn.ReturnBuffer(in first);
+            conn.ReturnBuffers([second.AsMemoryManager()]);
+
+            foreach ((ushort bid, string how) in new[] { ((ushort)1, "ReturnBuffer"), ((ushort)2, "ReturnBuffers") })
+            {
+                if (incremental)
                 {
-                    string how = $"{(movable ? "Rebalance" : "no Rebalance")}, {(memories ? "ReturnBuffers" : "ReturnBuffer")}, "
-                                 + $"{(queued ? "from another thread" : "on the reactor's thread")}";
-                    runner.Test($"incremental: a buffer handed back while its object waits in the pool reaches the tag check, which drops it: nothing thrown, nothing on the shared ring's queue ({how})",
-                        () => BetweenLives(movable, memories, queued));
+                    Assert.True(ReturnQIncOf(reactor)!.TryDequeue(out ulong packed), $"buffer {bid} was not handed back ({how}, {mode})");
+                    UnpackReturn(null, packed, out int slot, out ushort gen, out ushort got);
+                    Assert.True(slot == conn.Slot && gen == (ushort)conn.Generation && got == bid,
+                        $"buffer {bid} came back as {got}, of slot {slot} under generation {gen}, not {conn.Slot} and {(ushort)conn.Generation} ({how}, {mode})");
+                }
+                else
+                {
+                    Assert.True(ReturnQOf(reactor).TryDequeue(out ushort got) && got == bid, $"buffer {bid} was not handed back ({how}, {mode})");
                 }
             }
+            Assert.True(!ReturnQOf(reactor).TryDequeue(out _) && (!incremental || !ReturnQIncOf(reactor)!.TryDequeue(out _)),
+                $"more was handed back than two buffers ({mode})");
+            conn.Dispose();
+        }
+    }
+
+    // The object's first life ended, and its second begun in the same slot, with a generation of its own.
+    private static TcpConnection SecondLife(Reactor reactor, bool incremental)
+    {
+        var conn = new TcpConnection(reactor, -1, 64, 8);
+        StartLife(reactor, conn, incremental);
+        (int slot, int generation) = (conn.Slot, conn.Generation);
+        EndLife(reactor, conn);
+        StartLife(reactor, conn, incremental);
+        Assert.True(conn.Slot == slot && conn.Generation != generation,
+            $"control: its second life is in slot {conn.Slot}, not {slot}, or has its first life's generation {generation}");
+        return conn;
+    }
+
+    // As the reactor takes a slice of buffer 0 from the kernel: where the buffer's last one ended, grown into the last item
+    // if that continues in it, else queued, counted, as an item of its own.
+    private static void Slice(TcpConnection conn, int length)
+    {
+        byte* ptr = conn.BufSlab + conn.CumOffset![0];
+        conn.CumOffset[0] += length;
+        if (!conn.TryExtendRecv(length, 0, ptr))
+        {
+            conn.RefCount![0]++;
+            Assert.True(conn.Complete(length, 0, hasBuffer: true, ptr), "the queue is full");
         }
     }
 
     // #714: the late slice comes back while its object waits in the pool, between lives, where Clear has set the object's
-    // IncrementalMode false. Another object holds the slot by then, 65,536 connections on, with buffer 0 of its own ring
-    // full and a slice of it held. Routed by that flag, the slice went the shared ring's way: on the reactor's thread a write
+    // IncrementalMode false. Another object holds the slot by then, under another tag, with buffer 0 of its own ring full
+    // and a slice of it held. Routed by that flag, the slice went the shared ring's way: on the reactor's thread a write
     // through a ring an incremental reactor doesn't have threw NullReferenceException, and from another thread it waited in
     // a queue such a reactor never drains. Routed by the reactor's mode it reaches the tag check, which drops it.
-    private static void BetweenLives(bool movable, bool memories, bool queued)
+    private static void BetweenLives(bool memories, bool queued)
     {
-        Reactor reactor = NewReactor(movable);
+        Reactor reactor = NewReactor();
         var conn = new TcpConnection(reactor, -1, 64, 8);
         StartLife(reactor, conn);
-        int slot = conn.Slot, tag = conn.TagGen;
+        int slot = conn.Slot, tag = conn.Generation;
         SpscRecvRing.Item late = Receive(conn);
         EndLife(reactor, conn);
         Assert.True(!conn.IncrementalMode, "control: an object between lives is in incremental mode");
@@ -52,8 +150,8 @@ internal static unsafe class LateReturnTests
         // The slot's next tenant, another object, with another tag.
         var tenant = new TcpConnection(reactor, -1, 64, 8);
         StartLife(reactor, tenant);
-        Assert.True(tenant.Slot == slot && (ushort)tenant.TagGen != (ushort)tag,
-            $"control: the tenant is in slot {tenant.Slot}, not {slot}, or its tag {tenant.TagGen} has {tag}'s low 16 bits");
+        Assert.True(tenant.Slot == slot && (ushort)tenant.Generation != (ushort)tag,
+            $"control: the tenant is in slot {tenant.Slot}, not {slot}, or its tag {tenant.Generation} has {tag}'s low 16 bits");
         SpscRecvRing.Item own = Receive(tenant);
         tenant.KernelDone![0] = true;
         ushort tail = TailOf(tenant);
@@ -84,16 +182,15 @@ internal static unsafe class LateReturnTests
         tenant.Dispose();
     }
 
-    private static Reactor NewReactor(bool movable)
+    private static Reactor NewReactor()
     {
         var reactor = new Reactor(0, new ServerConfig
         {
-            ReactorCount = 2, Udp = null,
-            Tcp = new TcpOptions { Rebalance = movable },
+            Udp = null,
+            Tcp = new TcpOptions(),
             Incremental = new IncrementalOptions { MaxConnections = 4, RecvSlots = Entries, RecvBufferSize = 64 },
         });
         InitIncremental(reactor);
-        JoinFleet(reactor);   // only with Rebalance: a fleet's connections can move, and stamp their life
         return reactor;
     }
 
@@ -105,11 +202,16 @@ internal static unsafe class LateReturnTests
         conn.Clear();
     }
 
-    // As an accept leaves a connection: tracked, and with its ring as SetupConnectionBufRing sets it up, but for the kernel.
-    private static void StartLife(Reactor reactor, TcpConnection conn)
+    // As an accept leaves a connection: tracked, and in incremental mode with its ring as SetupConnectionBufRing sets it up,
+    // but for the kernel.
+    private static void StartLife(Reactor reactor, TcpConnection conn, bool incremental = true)
     {
         conn.InitRefs();
         Track(reactor, conn);
+        if (!incremental)
+        {
+            return;
+        }
         if (conn.BufRing == null)
         {
             conn.BufRing = (byte*)NativeMemory.AlignedAlloc(Entries * 16, 64);   // Dispose frees it
@@ -163,9 +265,6 @@ internal static unsafe class LateReturnTests
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "InitIncremental")]
     private static extern void InitIncremental(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "JoinFleet")]
-    private static extern void JoinFleet(Reactor reactor);
-
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Track")]
     private static extern void Track(Reactor reactor, TcpConnection conn);
 
@@ -183,4 +282,10 @@ internal static unsafe class LateReturnTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "DrainReturnQIncremental")]
     private static extern void DrainReturnQIncremental(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_returnQInc")]
+    private static extern ref Mpsc<ulong>? ReturnQIncOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticMethod, Name = "UnpackReturn")]
+    private static extern void UnpackReturn(Reactor? type, ulong packed, out int slot, out ushort gen, out ushort bid);
 }

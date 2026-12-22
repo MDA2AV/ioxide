@@ -92,7 +92,7 @@ public sealed class TlsDecryptingPipeReader : PipeReader, IRecvListener
     [MethodImpl(MethodImplOptions.NoInlining)]
     private async ValueTask<ReadResult> FillOnReactor(ValueTask<ReadResult> read)
     {
-        await new ReactorSwitch(_conn.RingHost);   // where the connection is by then
+        await new ReactorSwitch(_conn.Reactor);
 
         if (!read.IsCompleted)
         {

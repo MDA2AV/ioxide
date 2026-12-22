@@ -141,7 +141,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
     // the connection is allowed to have outstanding. False when nothing was staged - the flush is
     // over before it started, and the listener slot was never touched. <paramref name="listener"/>
     // is the adapter parking on the flush, or this connection for FlushAsync's awaiter;
-    // <paramref name="gen"/> is the life the flush belongs to, which its awaiter's token carries.
+    // <paramref name="gen"/> is the generation the flush was queued under.
     private bool ArmFlush(IFlushListener listener, out int gen)
     {
         int target = WriteTail;
@@ -165,8 +165,8 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         _flushListener = listener;
         Volatile.Write(ref FlushArmedMs, _reactor.NowMs);   // the send clock; before the arm, so the sweep sees both
 
-        // Refused where main refused it, before what the kernel may still be sending of the last one is touched: its length
-        // and its iovec, which the writes below are for. The guard keeps this from happening; the arm below checks again.
+        // Refused before what the kernel may still be sending of the last one is touched: its length and its iovec, which
+        // the writes below are for. The guard keeps this from happening; the arm below checks again.
         if (Volatile.Read(ref _flushArmed) != 0)
         {
             throw new InvalidOperationException("FlushAsync already armed.");
@@ -184,20 +184,16 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
 
         gen = Volatile.Read(ref _generation);
 
-        // Armed last, once the flush is whole: whoever finds it armed may take it - the reactor its entry reaches, one its
-        // connection has just come to (Reactor.Adopt), or one that an entry read half-way through an arrival reaches,
-        // which can name another connection of the reactor left, in the same slot under the same tag number - or end it,
-        // as a close does. Where to queue it is read only after the arm, never hoisted above it: a reactor the connection
-        // arrives on then either is where the entry goes, or finds the flush armed (MovePickupTests' litmus, and "move
-        // flush: whoever takes an armed flush finds it whole").
+        // Armed last, once the flush is whole: a close that finds it armed may end it, so none ends one still being built,
+        // and a BuildIovec that throws leaves nothing armed.
         if (Interlocked.CompareExchange(ref _flushArmed, 1, 0) != 0)
         {
             throw new InvalidOperationException("FlushAsync already armed.");
         }
 
-        // The tag's generation lets the reactor drop a flush whose connection closed (or
+        // The generation lets the reactor drop a flush whose connection closed (or
         // whose slot was reused) before the queue drained.
-        _reactor.EnqueueFlush(Slot, TagGen);
+        _reactor.EnqueueFlush(Slot, gen);
 
         // Race recovery: if close raced in after the entry guard, self-complete so we
         // don't hang on a send the reactor will never make.
@@ -252,8 +248,8 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
         listener?.OnFlushDone();
     }
 
-    // Reactor thread, or one no reactor holds (AbandonArrival, its flush completed first): a flush the kernel has goes on,
-    // its guard held until the send is over so the FIN waits for it, and only its caller is let go now.
+    // Reactor thread: a flush the kernel has goes on, its guard held until the send is over so the FIN waits for it, and
+    // only its caller is let go now.
     internal void ReleaseFlush()
     {
         LetGoUnsentFlush();

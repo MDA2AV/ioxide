@@ -12,7 +12,7 @@ namespace Ioxide.Tests;
 /// <summary>
 /// A TLS handler working from a thread other than its reactor: writing while the reactor decrypts
 /// what the client sends on the same session (#249), reading, tearing the connection down, and
-/// outliving the reactor.
+/// outliving the reactor; and one that reads and writes its pipe only from the thread pool.
 /// </summary>
 internal static class OffReactorFlushTests
 {
@@ -20,6 +20,8 @@ internal static class OffReactorFlushTests
 
     public static void Register(Runner runner, bool ktls)
     {
+        RegisterPoolOnly(runner, ktls);
+
         runner.Test("tls pipe: a flush from another thread while the reactor decrypts keeps the session intact", () =>
         {
             (string certPath, string keyPath) = TestCert.Ensure();
@@ -349,6 +351,133 @@ internal static class OffReactorFlushTests
             Assert.Equal("completed", outcome.Task.Result);
         });
     }
+
+    // Every read and every flush from the thread pool: under BoringSSL each read that has to decrypt goes to the connection's
+    // reactor (TlsDecryptingPipeReader.FillOnReactor), and so does each flush; under kTLS transmit the connection's own writer
+    // arms each flush from the pool, and under kTLS receive its own reader parks each read from there. Each client checks
+    // every byte it gets back.
+    private static void RegisterPoolOnly(Runner runner, bool ktls)
+    {
+        (string Name, bool KernelTx, bool KernelRx, bool Skip)[] modes =
+        [
+            ("BoringSSL", false, false, false),
+            ("kTLS send", true, false, !ktls),
+            ("kTLS both ways", true, true, !ktls),
+        ];
+        foreach ((string mode, bool kernelTx, bool kernelRx, bool skip) in modes)
+        {
+            runner.Test($"tls pipe ({mode}): a pipe read and written only from the thread pool echoes every byte", () =>
+                PoolOnlyEcho(kernelTx, kernelRx), skip);
+        }
+    }
+
+    private static void PoolOnlyEcho(bool kernelTx, bool kernelRx)
+    {
+        (string certPath, string keyPath) = TestCert.Ensure();
+        var options = new TlsOptions { CertificatePath = certPath, KeyPath = keyPath, KernelTx = kernelTx, KernelRx = kernelRx };
+        var ends = new ConcurrentQueue<string>();
+        int otherMode = 0;
+        var services = new TlsService[3];
+        using var fleet = new MoveFleet(3, async conn =>
+        {
+            TlsSession session;
+            try
+            {
+                session = await services[conn.Reactor.ShardIndex].AcceptAsync(conn);
+            }
+            catch (IOException)
+            {
+                return;
+            }
+            if (session.KernelTx != kernelTx || session.KernelRx != kernelRx)
+            {
+                Interlocked.Increment(ref otherMode);   // the handshake achieved another mode than the one asked for
+            }
+            await using var pipe = new TlsConnectionDualPipe(conn, session);
+            await LeaveReactor();
+            long echoed = 0;
+            try
+            {
+                while (true)
+                {
+                    ReadResult read = await pipe.Input.ReadAsync().ConfigureAwait(false);
+                    await LeaveReactor();   // off the reactor it completed on
+                    foreach (ReadOnlyMemory<byte> segment in read.Buffer)
+                    {
+                        pipe.Output.Write(segment.Span);
+                    }
+                    echoed += read.Buffer.Length;
+                    pipe.Input.AdvanceTo(read.Buffer.End);
+                    FlushResult flushed = await pipe.Output.FlushAsync().ConfigureAwait(false);
+                    await LeaveReactor();
+                    if (read.IsCompleted || flushed.IsCompleted)
+                    {
+                        if (echoed < 200_000)
+                        {
+                            ends.Enqueue($"after {echoed} bytes: read completed {read.IsCompleted}, flush completed {flushed.IsCompleted}, closed {conn.IsClosed}, overflowed {conn.RecvOverflowed}, session closed {session.Closed}");
+                        }
+                        break;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                ends.Enqueue($"after {echoed} bytes: {e.GetType().Name}: {e.Message} at {e.StackTrace?.Split('\n').FirstOrDefault()?.Trim()}");
+                throw;
+            }
+            await new ReactorSwitch(conn.Reactor);   // the pipe is disposed on the connection's reactor, as from anywhere
+        }, null, (i, reactor) => services[i] = TlsService.Start(reactor, options));
+
+        Task[] clients = Enumerable.Range(0, 4).Select(id => Task.Run(() =>
+        {
+            for (int n = 0; n < 3; n++)
+            {
+                EchoInTurn(fleet.Port, (id * 10) + n, 200_000);
+            }
+        })).ToArray();
+        try
+        {
+            Assert.True(Task.WaitAll(clients, 90_000), "a client never got all it sent back");
+        }
+        catch (Exception e)
+        {
+            Thread.Sleep(500);
+            throw new Exception($"{e.Message}; the server's ends: {string.Join(" | ", ends)}");
+        }
+        Assert.True(otherMode == 0, $"{otherMode} of 12 connections were served in another mode than the one asked for, so they tested that one");
+    }
+
+    // One message at a time, each read back before the next is sent: a handler that crosses to the thread pool for every
+    // read and flush is slower than a client can send.
+    private static void EchoInTurn(int port, int id, int total)
+    {
+        using var client = new SslStream(new NetworkStream(Moves.Connect(port, 30_000), ownsSocket: true), leaveInnerStreamOpen: false,
+            (_, _, _, _) => true) { ReadTimeout = 30_000 };
+        client.AuthenticateAsClient(new SslClientAuthenticationOptions { TargetHost = "localhost" });
+        var random = new Random(id);
+        var message = new byte[6_000];
+        var back = new byte[6_000];
+        for (int sent = 0; sent < total;)
+        {
+            int length = Math.Min(random.Next(1, message.Length), total - sent);
+            for (int i = 0; i < length; i++)
+            {
+                message[i] = (byte)((sent + i + id) % 251);
+            }
+            client.Write(message.AsSpan(0, length));
+            for (int got = 0; got < length;)
+            {
+                int n = client.Read(back.AsSpan(got, length - got));
+                Assert.True(n > 0, $"client {id}: closed after {sent + got} of {total} bytes");
+                got += n;
+            }
+            Assert.True(back.AsSpan(0, length).SequenceEqual(message.AsSpan(0, length)), $"client {id}: bytes {sent} to {sent + length} are wrong");
+            sent += length;
+        }
+        client.ShutdownAsync().Wait(5_000);
+    }
+
+    private static ConfiguredTaskAwaitable LeaveReactor() => Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
     // Completed, at once or through the thread pool, nothing left staged that nothing would ever send, and a cancel,
     // which aborts a connection the stop has ended already, changes none of it.
