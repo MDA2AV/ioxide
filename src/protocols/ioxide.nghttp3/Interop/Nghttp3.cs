@@ -50,7 +50,7 @@ internal static unsafe class Nghttp3
     /// drain carries the bytes out. 0 or a negative nghttp3 error.</summary>
     [DllImport(Lib)] internal static extern int  ih3_bind_streams(nint connection, long ctrl, long qenc, long qdec);
 
-    /// <summary>PushToEngine one recv item's bytes into nghttp3 - any stream, it demuxes uni stream types
+    /// <summary>Push one recv item's bytes into nghttp3 - any stream, it demuxes uni stream types
     /// itself; fin marks the peer's half-close. Callbacks fire inline during the call. Returns
     /// bytes consumed; negative = fatal connection error.</summary>
     [DllImport(Lib)] internal static extern long ih3_read_stream(nint connection, long streamId, byte* data, nuint dataLen, int fin);
