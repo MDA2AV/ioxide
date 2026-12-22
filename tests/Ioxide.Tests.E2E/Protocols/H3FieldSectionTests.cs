@@ -259,7 +259,7 @@ internal static class H3FieldSectionTests
     }
 
     // RFC 9000 16, in four bytes.
-    private static byte[] Varint(int value) => [(byte)(0x80 | value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
+    internal static byte[] Varint(int value) => [(byte)(0x80 | value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
 
     internal static string Ascii(ReadOnlyMemory<byte> bytes) => Encoding.Latin1.GetString(bytes.Span);
 }

@@ -40,6 +40,10 @@ public sealed partial class Nghttp3Connection
             if (item.Kind is not (QuicStreamEvent.Reset or QuicStreamEvent.StopSending))
             {
                 ReleaseWriter(item.StreamId);
+                if (_held.Remove(item.StreamId, out long held))
+                {
+                    _quicConnection.ConsumeStreamData(item.StreamId, held);   // unread, it still takes up the connection's window
+                }
             }
 
             int eventResult = item.Kind switch
@@ -58,6 +62,7 @@ public sealed partial class Nghttp3Connection
         }
 
         long readResult;
+        _bodyBytes = 0;
         ReadOnlySpan<byte> payload = item.AsSpan();   // covers arena-backed and pooled items alike
         fixed (byte* payloadPointer = payload)
         {
@@ -79,6 +84,19 @@ public sealed partial class Nghttp3Connection
         if (readResult > 0 && _sinks.ContainsKey(item.StreamId))
         {
             _quicConnection.ConsumeStreamData(item.StreamId, readResult);
+        }
+        else
+        {
+            CreditHeldBack(item.StreamId, readResult);
+        }
+
+        // Neither read nor handed over: it came behind a field section that waits for the peer's QPACK encoder stream, and
+        // nghttp3 holds all of it. Paced from here on, that is a window of it at most.
+        long heldBack = payload.Length - readResult - _bodyBytes;
+        if (heldBack > 0)
+        {
+            _held[item.StreamId] = _held.GetValueOrDefault(item.StreamId) + heldBack;
+            _quicConnection.SetStreamPaced(item.StreamId, true);
         }
     }
 }

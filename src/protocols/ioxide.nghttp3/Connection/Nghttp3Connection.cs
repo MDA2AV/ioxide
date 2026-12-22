@@ -138,6 +138,10 @@ public sealed partial class Nghttp3Connection : IDisposable
     private readonly Dictionary<long, Nghttp3BodyReader> _sinks = new();
     private readonly List<Nghttp3BodyReader> _bodyWakes = [];
 
+    // The streams nghttp3 held bytes back of, each with how many it still holds. They are paced, and credited as it reads.
+    private readonly Dictionary<long, long> _held = new();
+    private long _bodyBytes;   // what the read in hand gave CallbackData
+
     // Retired Nghttp3Request instances, reused verbatim (arena array, list capacities). A bound, not
     // an obligation: overflow falls to the GC.
     private readonly Stack<Nghttp3Request> _requestPool = new();

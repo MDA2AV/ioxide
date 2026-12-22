@@ -486,6 +486,23 @@ internal static class H3ErrorCodeTests
 
         public override bool CanQueueSend => !Full;
 
+        /// <summary>The streams the h3 layer paces now, and what it credited of each.</summary>
+        public readonly HashSet<long> Paced = [];
+        public readonly Dictionary<long, long> Credited = [];
+
+        public override void SetStreamPaced(long streamId, bool paced)
+        {
+            if (!paced)
+            {
+                Paced.Remove(streamId);
+                return;
+            }
+            Paced.Add(streamId);
+        }
+
+        public override void ConsumeStreamData(long streamId, long bytes)
+            => Credited[streamId] = Credited.GetValueOrDefault(streamId) + bytes;
+
         public RecordingQuic(string? alpn = "h3")
         {
             NegotiatedProtocol = alpn;
