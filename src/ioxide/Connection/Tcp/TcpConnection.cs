@@ -64,9 +64,12 @@ public sealed unsafe partial class TcpConnection
     // buffer counted up to any earlier count has been published and taken.
     internal long StarvedRestartMark;
 
-    // The last sweep that found a flush in flight. Nothing stamps a flush's completion - that is
-    // the send path's hottest point - so this is when the server was last seen sending.
-    internal long FlushSeenMs;
+    // When its last flush was done: the read clock runs from then. The send path stores it, so that no tick has to look at
+    // every connection to see which are sending.
+    internal long FlushDoneMs;
+
+    // Whether its reactor counts it among its quiet ones (Reactor.CountQuiet).
+    internal bool CountedQuiet;
 
     private long _writeShutdownMs;
     private int _writeShutdown;   // 0, 1 made (or suppressed), 2 deferred behind a flush - the tick makes it
@@ -154,6 +157,7 @@ public sealed unsafe partial class TcpConnection
         }
 
         Volatile.Write(ref _closed, 1);
+        _reactor.NoLongerCounted(this);
 
         // Nobody reads the queue now: a recv the pause left down is armed again, to read up to the peer's FIN.
         if (Volatile.Read(ref _recvPause) == PauseDown)
@@ -261,6 +265,10 @@ public sealed unsafe partial class TcpConnection
     }
 
     internal bool WriteShutdownDone => Volatile.Read(ref _writeShutdown) == 1;   // or suppressed
+
+    // When the write side's end began, with the close_notify's send or the FIN; 0 before. Once the connection has ended for
+    // its handler the read clock runs from here.
+    internal long WriteShutdownMs => Volatile.Read(ref _writeShutdownMs);
 
     // The FIN is made, deferred or suppressed: no close_notify can go ahead of it any more.
     internal bool WriteSideEnded => Volatile.Read(ref _writeShutdown) != 0;
@@ -397,8 +405,8 @@ public sealed unsafe partial class TcpConnection
 
             if (record is not null && result > 0 && (_sent += result) < record.Length)
             {
-                conn.FlushSeenMs = conn._reactor.NowMs;   // progress restarts the read clock, as a flush's does
-                Volatile.Write(ref conn._writeShutdownMs, conn.FlushSeenMs);
+                conn.FlushDoneMs = conn._reactor.NowMs;   // progress restarts the read clock, as a flush's does
+                Volatile.Write(ref conn._writeShutdownMs, conn.FlushDoneMs);
                 try
                 {
                     Submit();   // the rest of the record: a short send
@@ -442,7 +450,7 @@ public sealed unsafe partial class TcpConnection
     {
         if (IsClosed)
         {
-            sinceMs = Volatile.Read(ref _writeShutdownMs);   // 0 until the end starts: the close_notify's send, or the FIN
+            sinceMs = WriteShutdownMs;
             return sinceMs != 0;
         }
 
@@ -456,8 +464,8 @@ public sealed unsafe partial class TcpConnection
         return true;
     }
 
-    // When it was last seen in use: as a read parked, or with a flush on its way.
-    internal long LastUsedMs => Math.Max(Volatile.Read(ref ReadParkedMs), Math.Max(Volatile.Read(ref FlushArmedMs), FlushSeenMs));
+    // When it was last in use: as a read parked, or a flush was done.
+    internal long LastUsedMs => Math.Max(Volatile.Read(ref ReadParkedMs), FlushDoneMs);
 
     internal void Clear()
     {
@@ -477,7 +485,7 @@ public sealed unsafe partial class TcpConnection
         _flushListener = null;
         Volatile.Write(ref FlushArmedMs, 0);
         Volatile.Write(ref ReadParkedMs, 0);
-        FlushSeenMs = 0;
+        FlushDoneMs = 0;
         Volatile.Write(ref _writeShutdownMs, 0);
         Volatile.Write(ref _writeShutdown, 0);
         _closeNotify = null;

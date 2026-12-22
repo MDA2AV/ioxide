@@ -75,6 +75,7 @@ public sealed unsafe partial class Reactor
     // The kernel is done with the slab: complete the flush, then any teardown that waited for it.
     private void FinishSend(TcpConnection conn)
     {
+        conn.FlushDoneMs = NowMs;
         conn.CompleteFlush();
 
         if (conn.CloseAfterSend && !conn.CloseNotifyInFlight)   // or the close_notify's completion lets go (CloseNotifyOver)

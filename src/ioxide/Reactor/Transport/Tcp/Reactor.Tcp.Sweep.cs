@@ -57,9 +57,10 @@ public sealed unsafe partial class Reactor
     /// <remarks>
     /// The pass is over this reactor's own connections, as many slots as it has held at once, and made
     /// only when something on one needs it: one of the two clocks, accept balancing's count of the quiet
-    /// ones (IsQuiet), or a parked recv waiting for the buffers of the shared ring that connections
+    /// ones (CountQuiet), or a parked recv waiting for the buffers of the shared ring that connections
     /// their handler let go still hold. With a ring per connection only those parked are looked at, as
-    /// no other connection's buffers can serve them.
+    /// no other connection's buffers can serve them. For the first two it reads a list of when each
+    /// connection next needs a check, and touches only those that are due.
     /// A write shutdown deferred behind a flush is not a reason either: those are in a queue of their
     /// own, looked at on every tick.
     /// </remarks>
@@ -94,58 +95,62 @@ public sealed unsafe partial class Reactor
             return;
         }
 
-        long now = Native.MonotonicMs;
-        int quiet = 0, quietHandedOver = 0;
+        CheckConnections(Native.MonotonicMs, starved);
+        CloseCondemnedStarved();
+    }
 
-        foreach (TcpConnection? conn in _slots.AsSpan(0, _slotsUsed))
+    // Those due for a check. All of them while a recv waits for a buffer: any may hold some for nobody.
+    private void CheckConnections(long now, bool starved)
+    {
+        Span<long> nextCheckMs = _nextCheckMs.AsSpan(0, _slotsUsed);
+        for (int slot = 0; slot < nextCheckMs.Length; slot++)
         {
-            if (conn is null)
+            if (now < nextCheckMs[slot] && !starved)
             {
                 continue;
             }
 
-            // A recv is waiting for a buffer, maybe its own, and this connection holds some for nobody.
-            if (starved && conn.HandlerReleased)
+            TcpConnection? conn = _slots[slot];
+            if (starved && conn is { HandlerReleased: true })
             {
                 ReturnReleasedBuffers(conn);
             }
-
-            if (conn.SweepClosed)
-            {
-                continue;
-            }
-
-            if (_acceptFleet is not null && IsQuiet(conn, now))
-            {
-                quiet++;
-                quietHandedOver += conn.HandedOverMs != 0 ? 1 : 0;
-            }
-
-            // Sending, so not waiting on the peer: only the send clock applies, and the read clock
-            // restarts once the flush is done. A flush call off the reactor can be caught here before it
-            // has armed, with the last flush's time still on the clock: it is not judged by that.
-            if (conn.FlushOutstanding)
-            {
-                conn.FlushSeenMs = now;
-                if (_sendTimeoutMs > 0 && conn.FlushArmed && now - Volatile.Read(ref conn.FlushArmedMs) > _sendTimeoutMs)
-                {
-                    TcpSweepClose(conn);
-                }
-                continue;
-            }
-
-            if (_readTimeoutMs > 0 && conn.WaitingOnPeer(out long sinceMs) && now - sinceMs > _readTimeoutMs)
-            {
-                TcpSweepClose(conn);
-            }
+            nextCheckMs[slot] = conn is null || conn.SweepClosed ? long.MaxValue : CheckConnection(conn, now);
         }
 
         if (_acceptFleet is not null)
         {
-            PublishQuiet(quiet, quietHandedOver);
+            PublishQuiet();
         }
-        CloseCondemnedStarved();
     }
+
+    // Closes the connection if one of its clocks has run out. Returns when it next needs a check: no sooner can one run out,
+    // as whatever happens until then restarts them, and one that is not running starts at NowMs at the soonest.
+    private long CheckConnection(TcpConnection conn, long now)
+    {
+        // Sending, so not waiting on the peer: only the send clock applies, and the read clock
+        // restarts once the flush is done. A flush call off the reactor can be caught here before it
+        // has armed, with the last flush's time still on the clock: it is not judged by that. Nor may
+        // it have anything to send, and then the read clock goes on as if it had not been.
+        bool sending = conn.FlushOutstanding;
+        bool armed = conn.FlushArmed;
+        bool waiting = conn.WaitingOnPeer(out long waitingSinceMs);
+
+        long sendEndsMs = EndsMs(armed ? Volatile.Read(ref conn.FlushArmedMs) : NowMs, _sendTimeoutMs);
+        long readEndsMs = EndsMs(waiting ? waitingSinceMs : NowMs, _readTimeoutMs);
+        if (sending ? armed && now > sendEndsMs : waiting && now > readEndsMs)
+        {
+            TcpSweepClose(conn);
+            return long.MaxValue;
+        }
+
+        // A handler can have ended the writing and read on: when it ends, the read clock counts from back then (WaitingOnPeer).
+        long nextMs = Math.Min(Math.Min(sendEndsMs, readEndsMs), EndsMs(conn.WriteShutdownMs, _readTimeoutMs));
+        return _acceptFleet is null ? nextMs : Math.Min(nextMs, CountQuiet(conn, now));
+    }
+
+    // Never, with the timeout off or before the clock has a start (0).
+    private static long EndsMs(long fromMs, int timeoutMs) => timeoutMs > 0 && fromMs > 0 ? fromMs + timeoutMs : long.MaxValue;
 
     // Incremental mode: a recv parked on a ring its handler filled and then let go of, which nobody will empty.
     private void ReturnStarvedBuffers()

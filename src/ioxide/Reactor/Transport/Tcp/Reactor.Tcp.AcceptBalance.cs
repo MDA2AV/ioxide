@@ -45,8 +45,12 @@ public sealed unsafe partial class Reactor
     // Its new ones, and the sockets on their way to it.
     private int _handedLately;
 
-    // How many of its connections were quiet at its last tick, and whether it has its fill of them (PublishQuiet).
+    // Its quiet ones, and those of them it was handed.
     private int _quiet;
+    private int _quietHandedOver;
+
+    // For the others: how many were quiet at its last tick, and whether that was its fill of them (PublishQuiet).
+    private int _quietAtTick;
     private bool _quietFull;
 
     // The other it looked at last, by ShardIndex.
@@ -99,10 +103,11 @@ public sealed unsafe partial class Reactor
 
     // Whether it may be handed one. Not while recvs wait for buffers of the shared ring: the new connection's would too. Not
     // while those that came that way lately are a sixteenth of its connections that are not quiet, and eight more: what is
-    // opened together is often busy together. Nor with its fill of quiet ones.
+    // opened together is often busy together. Quiet ones that are used again count from the next tick on: at once, they
+    // would raise that limit just as they bring it work. Nor with its fill of quiet ones.
     private bool MayTake
         => (_incremental || _recvStarved.Count == 0)
-           && Volatile.Read(ref _handedLately) < (TcpLive - _quiet) / 16 + 8
+           && Volatile.Read(ref _handedLately) < (TcpLive - _quietAtTick) / 16 + 8
            && !_quietFull;
 
     // How far behind it is: the further the longer its pass has run.
@@ -155,15 +160,54 @@ public sealed unsafe partial class Reactor
         }
     };
 
-    // On every tick, for each of its connections (TcpSweep). One that has ended for its handler is neither new nor quiet: it
-    // brings nothing more, and only waits for its client to close.
-    private bool IsQuiet(TcpConnection conn, long now)
+    // As the sweep checks a connection. One handed over is new for three seconds. Then, as any other, it is in use while it
+    // sends and until it has not been used for three, and quiet until it is again (NoLongerQuiet). One that has ended is
+    // neither (NoLongerCounted). Returns when that can next change by itself.
+    private long CountQuiet(TcpConnection conn, long now)
     {
-        if (conn.IsClosed || now - conn.HandedOverMs >= QuietMs)
+        if (conn.HandedOverMs > 0)
         {
+            long newUntilMs = conn.HandedOverMs + QuietMs;
+            if (now < newUntilMs)
+            {
+                return newUntilMs;
+            }
             NoLongerNew(conn);
         }
-        return !conn.IsClosed && now - conn.LastUsedMs >= QuietMs;
+
+        if (conn.CountedQuiet || conn.IsClosed)
+        {
+            return long.MaxValue;
+        }
+        long inUseUntilMs = (conn.FlushArmed ? now : conn.LastUsedMs) + QuietMs;
+        if (now < inUseUntilMs)
+        {
+            return inUseUntilMs;
+        }
+        conn.CountedQuiet = true;
+        _quiet++;
+        _quietHandedOver += conn.HandedOverMs != 0 ? 1 : 0;
+        return long.MaxValue;
+    }
+
+    // Of a quiet one: something came in on it, it sends, or it has ended.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void NoLongerQuiet(TcpConnection conn)
+    {
+        conn.CountedQuiet = false;
+        _quiet--;
+        _quietHandedOver -= conn.HandedOverMs != 0 ? 1 : 0;
+        _nextCheckMs[conn.Slot] = Math.Min(_nextCheckMs[conn.Slot], NowMs + QuietMs);
+    }
+
+    // Of one that has ended for its handler: it will ask for nothing more, however long its client takes to close.
+    internal void NoLongerCounted(TcpConnection conn)
+    {
+        NoLongerNew(conn);
+        if (conn.CountedQuiet)
+        {
+            NoLongerQuiet(conn);
+        }
     }
 
     private void NoLongerNew(TcpConnection conn)
@@ -175,23 +219,23 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    // On every tick, for the others to read: how many of its connections are quiet, and whether that is its fill of them, an
-    // eighth more than the reactors have on average and eight more. Only if as many of them were handed to it: where one has
-    // few, as after a restart, the average is low, and the others are not full for what they accepted themselves.
-    private void PublishQuiet(int quiet, int handedOver)
+    // On every tick. Its fill of quiet ones is an eighth more than the reactors have on average and eight more. Only if as
+    // many of them were handed to it: where one has few, as after a restart, the average is low, and the others are not full
+    // for what they accepted themselves.
+    private void PublishQuiet()
     {
-        _quiet = quiet;
+        _quietAtTick = _quiet;
         long all = 0;
         int running = 0;
         foreach (Reactor? reactor in _acceptFleet!)
         {
             if (reactor is not null)
             {
-                all += reactor._quiet;
+                all += reactor._quietAtTick;
                 running++;
             }
         }
         int average = (int)(all / Math.Max(1, running));
-        _quietFull = Math.Min(handedOver, quiet - average) >= average / 8 + 8;
+        _quietFull = Math.Min(_quietHandedOver, _quiet - average) >= average / 8 + 8;
     }
 }

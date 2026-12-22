@@ -76,6 +76,7 @@ internal static class TcpSweepTests
         RegisterSendClockAlone(runner);
         RegisterAcceptPaused(runner);
         RegisterWalkForBuffers(runner);
+        RegisterOnlyThoseDue(runner);
         RegisterStopWhileWaiting(runner);
     }
 
@@ -938,8 +939,8 @@ internal static class TcpSweepTests
     }
 
     // From the shared ring, what any connection its handler let go holds can end a recv's wait for a buffer, so the table
-    // is walked for them. With a ring per connection only its own can, so it is not: the mark the walk leaves on a
-    // connection with a flush in progress, held here by hand, never appears.
+    // is walked for them. With a ring per connection only its own can, so it is not: what the walk leaves, when to check
+    // each connection next, stays as it was at the start.
     private static void RegisterWalkForBuffers(Runner runner)
     {
         (string Ring, ServerConfig Config, bool Walks, bool Skip)[] modes =
@@ -953,27 +954,17 @@ internal static class TcpSweepTests
         {
             runner.Test($"tcp: with no clock set, a recv waiting for a buffer {ring} {(walks ? "brings" : "does not bring")} the walk", () =>
             {
-                var marked = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
                 (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async conn =>
                 {
                     byte first = await FirstByte(conn);
-                    if (first == (byte)'M')
-                    {
-                        Volatile.Write(ref FlushInProgressOf(conn), 1);
-                        marked.TrySetResult(conn);
-                        await release.Task;
-                        Volatile.Write(ref FlushInProgressOf(conn), 0);
-                    }
-                    else if (first != 0)
+                    if (first != 0)
                     {
                         await release.Task;   // an upload this handler is too busy to read
                     }
                 }, config);
 
-                using TcpClient mark = Connect(port, "M");
-                Assert.True(marked.Task.Wait(5_000), "the marked connection was never accepted");
                 using TcpClient upload = Connect(port, "U");
                 try
                 {
@@ -981,7 +972,7 @@ internal static class TcpSweepTests
                     WaitFor(() => StarvedOf(reactor).Count > 0, 5_000, "the upload never ran out of buffers");
                     Thread.Sleep(600);   // two ticks
                     Assert.Equal(1, StarvedOf(reactor).Count);
-                    Assert.Equal(walks, Volatile.Read(ref FlushSeenOf(marked.Task.Result)) != 0);
+                    Assert.Equal(walks, NextCheckMsOf(reactor)[0] != 0);
                 }
                 finally
                 {
@@ -989,6 +980,34 @@ internal static class TcpSweepTests
                 }
             }, skip: skip);
         }
+    }
+
+    // With a clock set the tick reads when each connection is due, and leaves the others alone.
+    private static void RegisterOnlyThoseDue(Runner runner)
+    {
+        runner.Test("tcp: with a clock set, a tick checks a connection that is due and leaves alone one that isn't", () =>
+        {
+            var served = new TaskCompletionSource<TcpConnection>();
+            (int port, Reactor reactor, Thread _) = TestServer.StartConfigured(async conn =>
+            {
+                if (await FirstByte(conn) != 0)
+                {
+                    served.TrySetResult(conn);
+                    await conn.ReadAsync();
+                }
+            }, Config(NoClocks with { ReadTimeoutMs = 60_000 }));
+
+            using TcpClient client = Connect(port);
+            Assert.True(served.Task.Wait(5_000), "the connection was never served");
+            int slot = SlotOf(served.Task.Result);
+            WaitFor(() => NextCheckMsOf(reactor)[slot] != 0, 5_000, "the connection was never checked");
+            foreach ((long next, bool left) in new[] { (long.MaxValue - 1, true), (1L, false) })
+            {
+                NextCheckMsOf(reactor)[slot] = next;
+                Thread.Sleep(600);   // two ticks
+                Assert.Equal((next, left), (next, NextCheckMsOf(reactor)[slot] == next));
+            }
+        });
     }
 
     // A stop ends every connection, but a recv that waits for a buffer has no completion coming to say so. Here nothing
@@ -1040,11 +1059,8 @@ internal static class TcpSweepTests
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "MarkClosed")]
     private static extern void MarkClosed(TcpConnection conn);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_flushInProgress")]
-    private static extern ref int FlushInProgressOf(TcpConnection connection);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "FlushSeenMs")]
-    private static extern ref long FlushSeenOf(TcpConnection connection);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_nextCheckMs")]
+    private static extern ref long[] NextCheckMsOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_acceptPaused")]
     private static extern ref List<int> PausedOf(Reactor reactor);

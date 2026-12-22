@@ -46,12 +46,32 @@ internal static class AcceptBalanceTests
             foreach ((int connections, int quiet, int most) in new[] { (0, 0, 8), (15, 0, 8), (16, 0, 9), (1_600, 1_570, 9), (1_600, 800, 58), (1_600, 0, 108), (0, 0, 108) })
             {
                 SlotsUsedOf(fleet[1]) = 60 + connections;
-                QuietOf(fleet[1]) = quiet;
+                QuietAtTickOf(fleet[1]) = quiet;
                 for (int i = 0; i < 200; i++)
                 {
                     ForwardAccept(fleet[0], -1, 8080);
                 }
                 Assert.Equal(most, HandedLatelyOf(fleet[1]));   // the last: the new ones stay so, whatever else has gone
+            }
+        });
+
+        runner.Test("accept balance: quiet connections that are used again let a reactor be handed more only from its next tick on", () =>
+        {
+            Reactor[] fleet = Fleet(9_000, 0);
+            SlotsUsedOf(fleet[1]) = 160;
+            PublishQuiet(fleet[1], quiet: 160, handedOver: 0);
+            foreach ((string when, bool tick, int most) in new[] { ("quiet", false, 8), ("used again", false, 8), ("at the next tick", true, 18) })
+            {
+                QuietOf(fleet[1]) = when == "quiet" ? 160 : 0;
+                if (tick)
+                {
+                    PublishQuiet(fleet[1]);
+                }
+                for (int i = 0; i < 50; i++)
+                {
+                    ForwardAccept(fleet[0], -1, 8080);
+                }
+                Assert.Equal((when, most), (when, HandedLatelyOf(fleet[1])));
             }
         });
 
@@ -67,23 +87,23 @@ internal static class AcceptBalanceTests
             {
                 Reactor[] fleet = Fleet(9_000, 0, 0, 0);
                 SlotsUsedOf(fleet[1]) = 2_000;
-                (QuietOf(fleet[0]), QuietOf(fleet[1]), QuietOf(fleet[2])) = (others / 2, 5_000, others - others / 2);
+                (QuietAtTickOf(fleet[0]), QuietAtTickOf(fleet[1]), QuietAtTickOf(fleet[2])) = (others / 2, 5_000, others - others / 2);
                 PublishQuiet(fleet[1], quiet, handedOver);
-                Assert.Equal((quiet, handedOver, others, quiet, !full), (quiet, handedOver, others, QuietOf(fleet[1]), ForwardAccept(fleet[0], -1, 8080)));
+                Assert.Equal((quiet, handedOver, others, quiet, !full), (quiet, handedOver, others, QuietAtTickOf(fleet[1]), ForwardAccept(fleet[0], -1, 8080)));
             }
         });
 
         runner.Test("accept balance: the average is of the reactors that run", () =>
         {
             Reactor[] fleet = Fleet(9_000, 0, 0, 0);
-            (QuietOf(fleet[2]), QuietOf(fleet[3])) = (30, 150);
+            (QuietAtTickOf(fleet[2]), QuietAtTickOf(fleet[3])) = (30, 150);
             PublishQuiet(fleet[1], 60, 60);
             Assert.True(ForwardAccept(fleet[0], -1, 8080), "with as many as the average it was handed none");
             LeaveAcceptFleet(fleet[3]);
             PublishQuiet(fleet[1], 60, 60);
             LookedAtOf(fleet[0]) = 0;   // at the first other again
             Assert.True(!ForwardAccept(fleet[0], -1, 8080), "with twice the average it was handed one");
-            QuietOf(fleet[2]) = 90;
+            QuietAtTickOf(fleet[2]) = 90;
             PublishQuiet(fleet[1], 60, 60);
             LookedAtOf(fleet[0]) = 0;
             Assert.True(ForwardAccept(fleet[0], -1, 8080), "with a fifth more than the average it was handed none");   // of three, not of four
@@ -204,69 +224,101 @@ internal static class AcceptBalanceTests
             Assert.Equal((true, 0), (Closed(fd), HandedLatelyOf(reactor)));
         });
 
-        runner.Test("accept balance: a connection handed over is new for three seconds, and any one not used for three is quiet, until it ends, with the timeouts on or off", () =>
+        runner.Test("accept balance: a connection handed over is new for three seconds, one not used for three is quiet until something comes in on it or it sends, and one that sends for longer, has ended or is gone is neither, with the timeouts on or off", () =>
         {
             foreach (int timeoutMs in new[] { 60_000, 0 })
             {
                 var reactor = new Reactor(0, Config(2) with { Tcp = new TcpOptions { AcceptBalance = true, ReadTimeoutMs = timeoutMs, SendTimeoutMs = timeoutMs } });
                 JoinAcceptFleet(reactor);
-                using Ring ring = Ring.Create(8);
+                using Ring ring = Ring.Create(512);   // room for all of it: nothing here is submitted
                 RingOf(reactor) = ring;
                 TcpConnection conn = null!;
                 foreach ((bool handedOver, string handler, (int, int)[] counts) in new[]
                 {
-                    // new and quiet ones: as it starts, three seconds on, with its last read three seconds ago, and just now
+                    // new and quiet ones: as it starts, three seconds on, with its last read three seconds ago, and used again
                     (true, "reads", new[] { (1, 0), (0, 0), (0, 1), (0, 0) }), (false, "reads", new[] { (0, 0), (0, 0), (0, 1), (0, 0) }),
-                    (true, "sends", new[] { (1, 0), (0, 0), (0, 0), (0, 0) }), (true, "waits for something else", new[] { (1, 1), (0, 1), (0, 1), (0, 0) }),
+                    (true, "sends", new[] { (1, 0), (0, 0), (0, 0), (0, 0) }), (true, "waits for something else", new[] { (1, 0), (0, 1), (0, 1), (0, 0) }),
                     (true, "has ended", new[] { (0, 0), (0, 0), (0, 0), (0, 0) }), (true, "reads", new[] { (1, 0), (0, 0), (0, 1), (0, 0) }),
                 })
                 {
-                    reactor.TcpHandle = started =>
+                    foreach (string then in new[] { "something comes in", "it sends", "gone while new", "gone while quiet", "ended while new", "ended while quiet" })
                     {
-                        conn = started;
-                        return handler switch
+                        reactor.TcpHandle = started =>
                         {
-                            "reads" => started.ReadAsync().AsTask(),
-                            "sends" => Sends(started),
-                            "has ended" => Task.CompletedTask,
-                            _ => new TaskCompletionSource().Task,
+                            conn = started;
+                            return handler switch { "reads" => Reads(started), "sends" => Sends(started), "has ended" => Task.CompletedTask, _ => new TaskCompletionSource().Task };
                         };
-                    };
-                    HandedLatelyOf(reactor) = handedOver ? 1 : 0;
-                    StartConnection(reactor, int.MaxValue, 8080, handedOver);
-                    DrainPostQ(reactor);
-                    void Sweeps((int, int) expected)
-                    {
-                        TcpSweep(reactor);
-                        TcpSweep(reactor);   // and counts it once
-                        Assert.Equal((handedOver, handler, expected), (handedOver, handler, (HandedLatelyOf(reactor), QuietOf(reactor))));
-                    }
+                        HandedLatelyOf(reactor) = handedOver ? 1 : 0;
+                        StartConnection(reactor, int.MaxValue, 8080, handedOver);
+                        DrainPostQ(reactor);
+                        DrainFlushQ(reactor);
+                        void Counted((int, int) expected, bool atOnce = false)
+                        {
+                            if (!atOnce)
+                            {
+                                CheckAll(reactor);
+                                CheckAll(reactor);   // and counts it once
+                            }
+                            Assert.Equal((handedOver, handler, then, atOnce, expected), (handedOver, handler, then, atOnce, (HandedLatelyOf(reactor), QuietOf(reactor))));
+                            Assert.Equal(expected.Item2 == 1 && handedOver ? 1 : 0, QuietHandedOverOf(reactor));
+                        }
+                        void Over()
+                        {
+                            if (then.StartsWith("ended"))
+                            {
+                                conn.MarkClosed();   // for its handler: its client stays
+                            }
+                            else
+                            {
+                                OnTcpRecvCompletionShared(reactor, conn.Slot, (ushort)conn.Generation, res: 0, flags: 0);   // its client has gone
+                            }
+                            Counted((0, 0), atOnce: true);
+                            DrainPostQ(reactor);
+                            Counted((0, 0));
+                        }
 
-                    long now = Native.MonotonicMs;
-                    Sweeps(counts[0]);
-                    conn.HandedOverMs -= conn.HandedOverMs == 0 ? 0 : 3_000;
-                    Sweeps(counts[1]);
-                    conn.ReadParkedMs = now - 3_000;
-                    Sweeps(counts[2]);
-                    conn.ReadParkedMs = now;
-                    Sweeps(counts[3]);
-                    if (handler == "sends")
-                    {
-                        continue;   // for good
+                        Counted(counts[0]);
+                        if (then.EndsWith("new"))
+                        {
+                            Over();
+                            continue;
+                        }
+                        conn.HandedOverMs -= conn.HandedOverMs > 0 ? 3_000 : 0;
+                        Counted(counts[1]);
+                        conn.ReadParkedMs = Native.MonotonicMs - 3_000;
+                        Counted(counts[2]);
+                        if (then.EndsWith("quiet"))
+                        {
+                            Over();
+                            continue;
+                        }
+
+                        reactor.NowMs = Native.MonotonicMs;
+                        if (then == "something comes in")
+                        {
+                            conn.ReadParkedMs = reactor.NowMs;
+                            OnTcpRecvCompletionShared(reactor, conn.Slot, (ushort)conn.Generation, res: 1, Native.IORING_CQE_F_MORE);
+                        }
+                        else if (conn.FlushSubmitted)
+                        {
+                            FinishSend(reactor, conn);   // and it sends again
+                            DrainFlushQ(reactor);
+                        }
+                        else
+                        {
+                            conn.Write("x"u8);
+                            _ = conn.FlushAsync();
+                            DrainFlushQ(reactor);   // and there is no end to it
+                        }
+                        Counted(counts[3], atOnce: true);
+                        Counted(counts[3]);
+                        Over();
                     }
-                    if (timeoutMs > 0 && handedOver && handler != "has ended")
-                    {
-                        (HandedLatelyOf(reactor), conn.HandedOverMs) = (1, now);   // new as it ends
-                    }
-                    (int slot, ushort gen) = (conn.Slot, (ushort)conn.Generation);
-                    OnTcpRecvCompletionShared(reactor, slot, gen, res: 0, flags: 0);   // its client has gone
-                    DrainPostQ(reactor);
-                    Assert.Equal((handler, 0, conn.Generation != gen), (handler, HandedLatelyOf(reactor), handler != "waits for something else"));   // that one goes on, and counts no more
                 }
             }
         });
 
-        runner.Test("accept balance: quiet connections a reactor was handed fill it, new ones and older; those in use, or accepted by itself, don't", () =>
+        runner.Test("accept balance: quiet connections a reactor was handed fill it once they are new no more; those in use, or accepted by itself, don't", () =>
         {
             Reactor reactor = Fleet(0, 0)[0];
             using Ring ring = Ring.Create(64);
@@ -292,16 +344,18 @@ internal static class AcceptBalanceTests
                 {
                     conn.ReadParkedMs -= 3_000;
                 }
-                TcpSweep(reactor);
-                Assert.Equal((accepted, handedOver, 20, handedOver, full), (accepted, handedOver, QuietOf(reactor), HandedLatelyOf(reactor), QuietFullOf(reactor)));
+                CheckAll(reactor);
+                Assert.Equal((accepted, handedOver, accepted, handedOver, false), (accepted, handedOver, QuietOf(reactor), HandedLatelyOf(reactor), QuietFullOf(reactor)));
 
                 foreach (TcpConnection conn in conns.Skip(accepted))
                 {
                     conn.HandedOverMs -= 3_000;
                 }
-                TcpSweep(reactor);
-                TcpSweep(reactor);
-                Assert.Equal((accepted, handedOver, 20, 0, full), (accepted, handedOver, QuietOf(reactor), HandedLatelyOf(reactor), QuietFullOf(reactor)));
+                for (int tick = 1; tick <= 2; tick++)
+                {
+                    CheckAll(reactor);
+                    Assert.Equal((tick, accepted, handedOver, 20, 0, full), (tick, accepted, handedOver, QuietOf(reactor), HandedLatelyOf(reactor), QuietFullOf(reactor)));
+                }
 
                 foreach (TcpConnection conn in conns)
                 {
@@ -313,19 +367,38 @@ internal static class AcceptBalanceTests
             }
         });
 
-        runner.Test("accept balance: a connection handed over is new for less than three seconds, and quiet from three on", () =>
+        runner.Test("accept balance: a connection handed over is new for less than three seconds, and quiet from three on; it is next checked when the one or the other begins, every three seconds while it sends, and three seconds after a quiet one is used again at the latest", () =>
         {
             Reactor reactor = Fleet(0, 0)[0];
+            using Ring ring = Ring.Create(8);
+            RingOf(reactor) = ring;
             var conn = new TcpConnection(reactor, -1, 64, 8) { HandedOverMs = 1_000, ReadParkedMs = 2_000 };
+            Track(reactor, conn);
             HandedLatelyOf(reactor) = 1;
-            foreach ((long now, int lately, bool quiet) in new[] { (3_999L, 1, false), (4_000L, 0, false), (4_999L, 0, false), (5_000L, 0, true) })
+            foreach ((long now, long next, int lately, int quiet) in new[]
             {
-                Assert.Equal((now, quiet, lately), (now, IsQuiet(reactor, conn, now), HandedLatelyOf(reactor)));
+                (3_999L, 4_000L, 1, 0), (4_000L, 5_000L, 0, 0), (4_999L, 5_000L, 0, 0), (5_000L, long.MaxValue, 0, 1), (5_250L, long.MaxValue, 0, 1),
+            })
+            {
+                Assert.Equal((now, next, lately, quiet), (now, CountQuiet(reactor, conn, now), HandedLatelyOf(reactor), QuietOf(reactor)));
             }
-            conn.FlushArmedMs = 2_001;
-            Assert.True(!IsQuiet(reactor, conn, 5_000), "one that has sent since its last read is quiet");
-            conn.FlushSeenMs = 2_002;   // by a tick: the flush is still on its way
-            Assert.True(!IsQuiet(reactor, conn, 5_001), "one still sending after that is quiet");
+
+            foreach ((long before, long after) in new[] { (long.MaxValue, 9_000L), (7_000L, 7_000L) })   // the end of a clock, which stays
+            {
+                reactor.NowMs = 6_000;
+                NextCheckMsOf(reactor)[conn.Slot] = before;
+                (conn.CountedQuiet, QuietOf(reactor), QuietHandedOverOf(reactor)) = (true, 1, 1);
+                conn.Write("x"u8);
+                _ = conn.FlushAsync();
+                DrainFlushQ(reactor);
+                Assert.Equal((after, false, 0, 0), (NextCheckMsOf(reactor)[conn.Slot], conn.CountedQuiet, QuietOf(reactor), QuietHandedOverOf(reactor)));
+                Assert.Equal((53_000L, 0), (CountQuiet(reactor, conn, 50_000), QuietOf(reactor)));   // it still sends
+                reactor.NowMs = 60_000;
+                FinishSend(reactor, conn);
+            }
+            Assert.Equal((63_000L, 0), (CountQuiet(reactor, conn, 62_999), QuietOf(reactor)));   // as of the end of that
+            Assert.Equal((long.MaxValue, 1), (CountQuiet(reactor, conn, 63_000), QuietOf(reactor)));
+            conn.Dispose();
         });
 
         runner.Test("accept balance: a socket that went back is served by the reactor that accepted it, with the port it came in on", () =>
@@ -542,11 +615,42 @@ internal static class AcceptBalanceTests
         public void Complete(int result) => then();
     }
 
-    // A flush that never ends: there is no loop to send it.
-    private static Task Sends(TcpConnection conn)
+    private static async Task Reads(TcpConnection conn)
     {
-        conn.Write("x"u8);
-        return conn.FlushAsync().AsTask();
+        while (true)
+        {
+            RecvSnapshot snapshot = await conn.ReadAsync();
+            while (conn.TryGetItem(snapshot, out _))
+            {
+            }
+            if (snapshot.IsClosed)
+            {
+                return;
+            }
+        }
+    }
+
+    // One send after another, each for as long as nothing ends it.
+    private static async Task Sends(TcpConnection conn)
+    {
+        while (!conn.IsClosed)
+        {
+            conn.Write("x"u8);
+            await conn.FlushAsync();
+        }
+    }
+
+    // A tick that checks each connection: with times set by hand, whether it is due says nothing.
+    private static void CheckAll(Reactor reactor)
+    {
+        Array.Clear(NextCheckMsOf(reactor));
+        TcpSweep(reactor);
+    }
+
+    private static void PublishQuiet(Reactor reactor, int quiet, int handedOver)
+    {
+        (QuietOf(reactor), QuietHandedOverOf(reactor)) = (quiet, handedOver);
+        PublishQuiet(reactor);
     }
 
     private static bool Closed(int fd) => new FileInfo($"/proc/self/fd/{fd}").LinkTarget is null;
@@ -566,17 +670,35 @@ internal static class AcceptBalanceTests
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OnTcpRecvCompletionShared")]
     private static extern void OnTcpRecvCompletionShared(Reactor reactor, int slot, ushort gen, int res, uint flags);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "Track")]
+    private static extern void Track(Reactor reactor, TcpConnection conn);
+
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TcpSweep")]
     private static extern void TcpSweep(Reactor reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "IsQuiet")]
-    private static extern bool IsQuiet(Reactor reactor, TcpConnection conn, long now);
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "FinishSend")]
+    private static extern void FinishSend(Reactor reactor, TcpConnection conn);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "DrainFlushQ")]
+    private static extern void DrainFlushQ(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CountQuiet")]
+    private static extern long CountQuiet(Reactor reactor, TcpConnection conn, long now);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "PublishQuiet")]
-    private static extern void PublishQuiet(Reactor reactor, int quiet, int handedOver);
+    private static extern void PublishQuiet(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_nextCheckMs")]
+    private static extern ref long[] NextCheckMsOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_quietHandedOver")]
+    private static extern ref int QuietHandedOverOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_quiet")]
     private static extern ref int QuietOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_quietAtTick")]
+    private static extern ref int QuietAtTickOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_quietFull")]
     private static extern ref bool QuietFullOf(Reactor reactor);

@@ -197,6 +197,11 @@ public sealed unsafe partial class Reactor
             return;
         }
 
+        if (conn.CountedQuiet)
+        {
+            NoLongerQuiet(conn);
+        }
+
         if (conn.IsClosed || conn.InputEnded)
         {
             // Nobody reads a connection that has ended for its handler, or whose peer ended its input: what its peer sends
@@ -349,6 +354,11 @@ public sealed unsafe partial class Reactor
         if (!bufMore)
         {
             conn.KernelDone![bid] = true;
+        }
+
+        if (conn.CountedQuiet)
+        {
+            NoLongerQuiet(conn);
         }
 
         if (conn.IsClosed || conn.InputEnded)

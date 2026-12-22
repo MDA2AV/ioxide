@@ -35,8 +35,10 @@ internal static class AcceptBalanceTests
 
             runner.Test($"accept balance: a reactor that fell behind once hands on few to each of the others, and serves the rest ({mode})", () =>
             {
-                using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()));
-                int[] servedBy = ServedAfterHold(fleet, 150);
+                const int Count = 150;
+                ServerConfig given = config();   // with room for all of them on any one reactor: a full one hands on whatever the limits
+                using var fleet = new MoveFleet(3, MoveFleet.Tell, On(given.Incremental is { } rings ? given with { Incremental = rings with { MaxConnections = Count } } : given));
+                int[] servedBy = ServedAfterHold(fleet, Count);
                 int most = (servedBy[1] / 16 + 8) + (servedBy[2] / 16 + 8);   // a sixteenth of what each has in the end, and eight more
                 Assert.True(fleet.A.AcceptsForwarded > 0 && fleet.A.AcceptsForwarded <= most && servedBy[0] > 0,
                     $"it handed {fleet.A.AcceptsForwarded} on, not {most} at most, and served {servedBy[0]}; the others served {servedBy[1]} and {servedBy[2]}");
@@ -66,7 +68,7 @@ internal static class AcceptBalanceTests
                 Counted(handed, 0, "new");
                 Pass(fleet, static conn => HandedOverMsOf(conn) -= HandedOverMsOf(conn) == 0 ? 0 : 3_000);
                 Counted(0, 0, "in use for three seconds");
-                Pass(fleet, static conn => (ReadParkedMsOf(conn), FlushArmedMsOf(conn), FlushSeenMsOf(conn)) = (ReadParkedMsOf(conn) - 3_000, 0, 0));
+                Pass(fleet, static conn => (ReadParkedMsOf(conn), FlushDoneMsOf(conn)) = (ReadParkedMsOf(conn) - 3_000, 0));
                 Counted(0, clients.Length, "quiet for three seconds");
                 Use();
                 Counted(0, 0, "in use again");
@@ -74,6 +76,67 @@ internal static class AcceptBalanceTests
                 {
                     client.Dispose();
                 }
+            }, skip);
+
+            runner.Test($"accept balance: a quiet connection is in use again once something comes in on it, or goes out ({mode})", () =>
+            {
+                using var fleet = new MoveFleet(2, static async conn =>
+                {
+                    while ((await MoveFleet.ReadText(conn)).Length > 0)
+                    {
+                    }
+                }, On(config()));
+                (Socket client, TcpConnection conn) = fleet.Connect();
+                void Counted(int quiet, string when)
+                {
+                    SpinWait.SpinUntil(() => QuietOf(fleet.A) == quiet, 5_000);
+                    Assert.Equal((when, quiet), (when, QuietOf(fleet.A)));
+                }
+                foreach ((string used, Action use) in new (string, Action)[]
+                {
+                    ("something came in", () => client.Send("x"u8)),
+                    ("something went out", () => Moves.On(fleet.A, () =>
+                    {
+                        conn.Write("x"u8);
+                        _ = conn.FlushAsync();
+                    })),
+                })
+                {
+                    Pass(fleet, static conn => (ReadParkedMsOf(conn), FlushDoneMsOf(conn)) = (ReadParkedMsOf(conn) - 3_000, 0));
+                    Counted(1, "not used for three seconds");
+                    use();
+                    Counted(0, used);
+                }
+            }, skip);
+
+            runner.Test($"accept balance: a connection that sends is in use however long that takes, and one that has ended is not quiet, though its client stays ({mode})", () =>
+            {
+                var more = new byte[32 << 20];   // than the kernel takes ahead of its client
+                using var fleet = new MoveFleet(2, async conn =>
+                {
+                    while (await MoveFleet.ReadText(conn) == "more")
+                    {
+                        conn.Write(more);
+                        await conn.FlushAsync();
+                    }
+                }, On(config()));
+                (Socket client, _) = fleet.Connect();
+                int QuietAtNextTick()   // with nothing asked for, and no send done, for three seconds
+                {
+                    Pass(fleet, static conn => (ReadParkedMsOf(conn), FlushDoneMsOf(conn)) = (ReadParkedMsOf(conn) - 3_000, FlushDoneMsOf(conn) - 3_000));
+                    Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref NextCheckMsOf(fleet.A)[0]) != 0, 5_000), "no tick came");
+                    return QuietOf(fleet.A);
+                }
+
+                client.Send("more"u8);
+                Assert.True(SpinWait.SpinUntil(() => client.Available > 0, 5_000), "it sent nothing");
+                Assert.Equal(("while it sends", 0), ("while it sends", QuietAtNextTick()));
+                MoveFleet.Receive(client, more.Length);
+                Assert.True(SpinWait.SpinUntil(() => QuietAtNextTick() == 1, 5_000), "it is not quiet once that is over");
+
+                client.Send("bye"u8);
+                Assert.Equal(0, client.Receive(new byte[1]));   // its handler has ended
+                Assert.Equal(("once it has ended", 0), ("once it has ended", QuietAtNextTick()));
             }, skip);
 
             runner.Test($"accept balance: off, a reactor that fell behind serves all it accepts ({mode})", () =>
@@ -158,13 +221,14 @@ internal static class AcceptBalanceTests
         return clients;
     }
 
-    // As if time had passed for the connections.
+    // As if time had passed for the connections, each of which the next tick checks.
     private static void Pass(MoveFleet fleet, Action<TcpConnection> shift)
     {
         foreach (Reactor reactor in fleet.Reactors)
         {
             Moves.On(reactor, () =>
             {
+                Array.Clear(NextCheckMsOf(reactor));
                 foreach (TcpConnection? conn in SlotsOf(reactor))
                 {
                     if (conn is not null)
@@ -240,11 +304,11 @@ internal static class AcceptBalanceTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ReadParkedMs")]
     private static extern ref long ReadParkedMsOf(TcpConnection conn);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "FlushArmedMs")]
-    private static extern ref long FlushArmedMsOf(TcpConnection conn);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "FlushDoneMs")]
+    private static extern ref long FlushDoneMsOf(TcpConnection conn);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "FlushSeenMs")]
-    private static extern ref long FlushSeenMsOf(TcpConnection conn);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_nextCheckMs")]
+    private static extern ref long[] NextCheckMsOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_passStartMs")]
     private static extern ref long PassStartMsOf(Reactor reactor);
