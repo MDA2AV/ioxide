@@ -724,7 +724,7 @@ public sealed unsafe partial class Reactor
                 return _listenPorts[i];
             }
         }
-        return _port;
+        return _tcp.Port;
     }
 
     private int[] _listenFds = [];
@@ -735,7 +735,7 @@ public sealed unsafe partial class Reactor
     // QUIC-only server binds no TCP port rather than accepting onto an unset TcpHandle (#191).
     private void OpenTcpListeners()
     {
-        if (!_tcpEnabled)
+        if (_config.Tcp is null)
         {
             return;
         }
@@ -747,7 +747,7 @@ public sealed unsafe partial class Reactor
         // socket opened, for a later teardown to shut.
         Array.Fill(_listenFds, -1);
         _listenPorts = new ushort[_listenFds.Length];
-        _listenPorts[0] = _port;
+        _listenPorts[0] = _tcp.Port;
         for (int i = 0; i < _tcp.ExtraPorts.Length; i++)
         {
             _listenPorts[i + 1] = _tcp.ExtraPorts[i];
