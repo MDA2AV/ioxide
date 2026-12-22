@@ -49,8 +49,8 @@ public sealed partial class Nghttp3Connection
         });
     }
 
-    // An assembled body past MaxRequestBytes, from CallbackData: the request is reset and never
-    // dispatched, and the rest of its body is dropped as it arrives. Only the QUIC stream is reset -
+    // Fields past MaxHeaderListSize or an assembled body past MaxRequestBytes, from the callbacks: the request is
+    // reset and never dispatched, and the rest of it is dropped as it arrives. Only the QUIC stream is reset -
     // this runs inside nghttp3, which must not be re-entered - and nghttp3 lets the stream go when
     // the transport reports it closed.
     private void RefuseOverflowed(Nghttp3Request request)

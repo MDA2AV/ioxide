@@ -87,6 +87,9 @@ public sealed class Nghttp3Request
     internal (int Off, int Len) MethodR = (0, -1), PathR = (0, -1), SchemeR = (0, -1), AuthorityR = (0, -1);
     internal readonly List<(int NOff, int NLen, int VOff, int VLen)> HeaderRanges = [];
 
+    // What the fields may still come to, of MaxHeaderListSize: below 0 the request is refused.
+    internal long FieldsLeft;
+
     // Body accumulation (an assembled body): a pooled growable array, returned on recycle.
     internal byte[]? BodyArr;
     internal int BodyLen;
@@ -96,7 +99,7 @@ public sealed class Nghttp3Request
     internal bool Dispatched;     // handler invoked (streaming: request may outlive the dict entry)
     internal bool HandlerDone;    // streaming: the handler's ValueTask completed
     internal bool Detached;       // streaming: the stream closed while the handler was still running
-    internal bool Overflowed;     // the assembled body passed MaxRequestBytes: reset, never dispatched
+    internal bool Overflowed;     // the fields passed MaxHeaderListSize or the assembled body MaxRequestBytes: reset, never dispatched
     internal bool AnsweredEarly;  // streaming: the handler finished with its body still arriving
     internal bool Pooled;         // recycled - guards double-release
 

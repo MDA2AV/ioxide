@@ -65,9 +65,16 @@ public sealed partial class Nghttp3Connection
         try
         {
             Nghttp3Connection connection = From(user);
-            if (!connection._requests.TryGetValue(streamId, out Nghttp3Request? request) || request.HeadersDone)
+            if (!connection._requests.TryGetValue(streamId, out Nghttp3Request? request) || request.HeadersDone || request.Overflowed)
             {
                 return;   // trailer fields: not surfaced (and never appended into a live request)
+            }
+
+            request.FieldsLeft -= (long)(nameLen + valueLen) + 32;
+            if (request.FieldsLeft < 0)
+            {
+                connection.RefuseOverflowed(request);
+                return;
             }
 
             // Copy now - nghttp3 reclaims both rcbufs when this callback returns. Pseudo-headers
@@ -109,7 +116,7 @@ public sealed partial class Nghttp3Connection
             // came with the HEADERS and one sent on its own after them can no longer be told apart.
             request.HasBody = fin == 0;
 
-            if (!connection._streamBodies)
+            if (!connection._streamBodies || request.Overflowed)
             {
                 return;   // buffered: body (if any) follows via CallbackData; dispatch at CallbackEndStream
             }
