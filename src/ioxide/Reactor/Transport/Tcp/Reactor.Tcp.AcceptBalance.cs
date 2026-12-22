@@ -147,10 +147,11 @@ public sealed unsafe partial class Reactor
         }
     };
 
-    // On every tick, for each of its connections that was handed over (TcpSweep).
+    // On every tick, for each of its connections that was handed over (TcpSweep). One that has ended for its handler brings
+    // nothing more: it only waits for its client to close.
     private void CountUnseen(TcpConnection conn, long now)
     {
-        bool unseen = now - conn.HandedOverMs < UnseenMs || (conn.WaitingOnPeer(out long sinceMs) && now - sinceMs >= UnseenMs);
+        bool unseen = !conn.IsClosed && (now - conn.HandedOverMs < UnseenMs || now - conn.LastUsedMs >= UnseenMs);
         if (unseen != conn.Unseen)
         {
             conn.Unseen = unseen;

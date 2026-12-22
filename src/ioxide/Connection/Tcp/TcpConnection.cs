@@ -455,9 +455,12 @@ public sealed unsafe partial class TcpConnection
             return false;
         }
 
-        sinceMs = Math.Max(Volatile.Read(ref ReadParkedMs), Math.Max(Volatile.Read(ref FlushArmedMs), FlushSeenMs));
+        sinceMs = LastUsedMs;
         return true;
     }
+
+    // When it was last seen in use: as a read parked, or with a flush on its way.
+    internal long LastUsedMs => Math.Max(Volatile.Read(ref ReadParkedMs), Math.Max(Volatile.Read(ref FlushArmedMs), FlushSeenMs));
 
     internal void Clear()
     {

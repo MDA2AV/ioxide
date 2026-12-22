@@ -215,7 +215,14 @@ public sealed unsafe partial class Reactor
     }
 
     // Out of the table, so no completion finds it. It keeps its slot until Recycle frees it.
-    private void Untrack(TcpConnection conn) => _slots[conn.Slot] = null;
+    private void Untrack(TcpConnection conn)
+    {
+        _slots[conn.Slot] = null;
+        if (conn.Unseen)
+        {
+            Interlocked.Decrement(ref _unseen);   // its client has gone: it brings nothing more
+        }
+    }
 
     // Writes addr, len and bid only: bytes 14-15 of entry 0 are the ring's tail.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
