@@ -29,12 +29,11 @@ public static class TestServer
     /// </summary>
     private static int _nextPort = PortBaseForThisProcess();
 
-    // 20000 to 32700, which stops short of ip_local_port_range (32768 on Linux by default): a
+    // 20000 to 32499, which stops short of ip_local_port_range (32768 on Linux by default): a
     // listener bound above that line races the machine's own ephemeral allocations, including the
-    // client sockets these very tests open.
-    // A window has to hold a whole suite's servers. The TLS suite already takes 102 - measured, not
-    // estimated - so 100 was being overrun into the neighbouring process's window every run, which
-    // is a collision that looks like a random test failure somewhere else entirely.
+    // client sockets these very tests open. A suite that reaches the end goes on from the start,
+    // and the largest take several windows: there ReserveFreePort's probe keeps processes apart.
+    private const int FirstPort = 20_000;
     private const int WindowSize = 250;
     private const int WindowCount = 50;
 
@@ -52,8 +51,8 @@ public static class TestServer
 
         int window = Math.Abs(hash ^ Environment.ProcessId) % WindowCount;
 
-        // 20000 upward, clear of bench/run.sh (18080-18464) and the playground defaults.
-        return 20000 + (window * WindowSize);
+        // Clear of bench/run.sh (18080-18464) and the playground defaults.
+        return FirstPort + (window * WindowSize);
     }
 
     /// <summary>Reserve a unique port (e.g. for TcpOptions.ExtraPorts).</summary>
@@ -83,7 +82,7 @@ public static class TestServer
     {
         for (int attempt = 0; attempt < 500; attempt++)
         {
-            int port = Interlocked.Increment(ref _nextPort);
+            int port = FirstPort + (Interlocked.Increment(ref _nextPort) - FirstPort) % (WindowCount * WindowSize);
             if (IsFree(port, SocketType.Stream, ProtocolType.Tcp)
                 && IsFree(port, SocketType.Dgram, ProtocolType.Udp))
             {
