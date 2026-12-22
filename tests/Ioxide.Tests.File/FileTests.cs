@@ -139,6 +139,43 @@ internal static class FileTests
             Assert.True(held.Contains(control), "control: the child did not inherit a plain file descriptor, so a leak would go unseen");
             Assert.True(!held.Contains(target), "the child inherited the RingFile's descriptor");
         });
+
+        // An application builds its validators (ETag, Last-Modified) from the snapshot, so they must match what the file
+        // system says, to the tick, and change only when a reload takes the file's new state.
+        runner.Test("file: an asset carries its file's last write time, and a reload takes the new one", () =>
+        {
+            string dir = Directory.CreateTempSubdirectory("ioxide-mtime-").FullName;
+            string path = Path.Combine(dir, "a.txt");
+            File.WriteAllText(path, "asset a");
+
+            var written = new DateTime(2024, 5, 6, 7, 8, 9, DateTimeKind.Utc).AddTicks(1_234_567);
+            File.SetLastWriteTimeUtc(path, written);
+
+            using var assets = new StaticAssets(dir);
+
+            Assert.Equal(written, LastWriteOf(assets));
+            Assert.Equal(new FileInfo(path).LastWriteTimeUtc, LastWriteOf(assets));
+
+            File.SetLastWriteTimeUtc(path, written.AddHours(1));
+            Assert.Equal(written, LastWriteOf(assets));
+
+            assets.Reload();
+            Assert.Equal(written.AddHours(1), LastWriteOf(assets));
+        });
+    }
+
+    private static DateTime LastWriteOf(StaticAssets assets)
+    {
+        StaticAssets.Lease lease = assets.Acquire();
+        try
+        {
+            Assert.True(lease.TryGet("/a.txt", out AssetCache.Asset asset), "the snapshot should hold /a.txt");
+            return asset.LastWriteTimeUtc;
+        }
+        finally
+        {
+            lease.Dispose();
+        }
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_disposed")]
