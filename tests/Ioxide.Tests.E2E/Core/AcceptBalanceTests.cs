@@ -87,7 +87,6 @@ internal static class AcceptBalanceTests
             {
                 fleet.Connect(fleet.B);   // kept open: each holds one of its group ids
             }
-            Moves.On(fleet.B, () => { });   // a pass, which publishes that it has no room
             long before = fleet.A.AcceptsForwarded;
 
             Assert.Equal(20, ServedAfterHold(fleet, 20)[0]);   // the kernel gave the full one some: those it handed on

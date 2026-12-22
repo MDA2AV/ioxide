@@ -85,16 +85,16 @@ internal static class AcceptBalanceTests
             Reactor[] fleet = IncrementalFleet();
             FreeGidsOf(fleet[0])!.Push(1);
             BehindUsOf(fleet[0]) = 9_000;
-            PublishBehind(fleet[1], 0);
             Assert.True(!ForwardAccept(fleet[0], -1, 8080), "it handed a socket to one with no room");
-            BehindUsOf(fleet[1]) = 0;   // it filled up in this pass: what it published at the start says it has room
             for (int i = 0; i < 10; i++)
             {
                 Assert.True(ForwardAccept(fleet[1], -1, 8080), "one with no room kept a socket the other had room for");
             }
 
+            FreeGidsOf(fleet[1])!.Push(1);
+            Assert.True(!ForwardAccept(fleet[1], -1, 8080), "with room again, it handed a socket to one further behind");
+            FreeGidsOf(fleet[1])!.Pop();
             FreeGidsOf(fleet[0])!.Pop();
-            PublishBehind(fleet[0], 0);
             Assert.True(!ForwardAccept(fleet[1], -1, 8080), "with no room anywhere, it did not keep its socket");
         });
 
@@ -131,8 +131,10 @@ internal static class AcceptBalanceTests
             {
                 BehindUsOf(fleet[0]) = 9_000;
                 FreeGidsOf(fleet[0])?.Push(1);
+                FreeGidsOf(fleet[1])?.Push(1);
                 StarvedOf(fleet[1]).Add(0);
                 Assert.True(ForwardAccept(fleet[0], -1, 8080) == (FreeGidsOf(fleet[1]) is not null), "while they wait");
+                Assert.True(!ForwardAccept(fleet[1], -1, 8080), "it handed its own to one further behind");
                 StarvedOf(fleet[1]).Clear();
                 Assert.True(ForwardAccept(fleet[0], -1, 8080), "once none waits");
             }
@@ -142,7 +144,7 @@ internal static class AcceptBalanceTests
         {
             Reactor[] fleet = IncrementalFleet();
             int fd = Native.eventfd(0, 0);   // as good as a socket here
-            Assert.True(ForwardAccept(fleet[0], fd, 8080), "it was not handed on");
+            ForwardToTheLastPlace(fleet, fd, 8080);
             DrainPostQ(fleet[1]);
             Assert.True(!Closed(fd), "the full reactor closed it");
             Assert.Equal(0, HandedOverOf(fleet[1]));
@@ -175,7 +177,7 @@ internal static class AcceptBalanceTests
                 served = (conn.Reactor, conn.ListenerPort);
                 return Task.CompletedTask;
             };
-            Assert.True(ForwardAccept(fleet[0], int.MaxValue, 4321), "it was not handed on");
+            ForwardToTheLastPlace(fleet, int.MaxValue, 4321);
             DrainPostQ(fleet[1]);
             FreeGidsOf(fleet[0])!.Push(1);   // one of its connections has ended
             DrainPostQ(fleet[0]);
@@ -259,8 +261,8 @@ internal static class AcceptBalanceTests
         runner.Test("accept balance: a socket that fails to start on the reactor it was handed to ends that reactor, as one it accepted would", () =>
         {
             Reactor[] fleet = IncrementalFleet();
-            FreeGidsOf(fleet[1]) = null;   // as it never ran, which the start trips over
-            Assert.True(ForwardAccept(fleet[0], -1, 8080), "it was not handed on");
+            ForwardToTheLastPlace(fleet, -1, 8080);
+            FreeGidsOf(fleet[1]) = null;   // as if it never ran, which the start trips over
             Assert.Throws<NullReferenceException>(() => DrainPostQ(fleet[1]));   // out of the loop
         });
 
@@ -299,19 +301,18 @@ internal static class AcceptBalanceTests
             Assert.Equal((100L, true, true), (ready, began, waits));   // ready: the timeout alone
         });
 
-        runner.Test("accept balance: how long a pass ran counts in the next one", () =>
+        runner.Test("accept balance: a pass counts as long as it ran, without the ones before it and the wait after it", () =>
         {
-            long counted = 0;
-            RunOne(reactor => reactor.SubmitTimeout(1, new Completion(() =>
-            {
-                Thread.Sleep(60);
-                reactor.SubmitTimeout(1, new Completion(() =>
-                {
-                    counted = BehindUsOf(reactor);
-                    reactor.Stop();
-                }));
-            })));
-            Assert.True(counted >= 50_000, $"a pass of 60 ms counted {counted} us in the next one");
+            Reactor reactor = Fleet(0, 0)[0];
+            using Ring ring = Ring.Create(8);
+            RingOf(reactor) = ring;
+            PassMsOf(reactor) = 10_000;   // the one before
+            NextTickMsOf(reactor) = Native.MonotonicMs + 10_000;
+            reactor.SubmitTimeout(60_000_000, new Completion(static () => { }));   // ends the wait, 60 ms after it began
+            reactor.NowMs = Native.MonotonicMs - 60;   // when this one began
+            WaitForCompletions(reactor);
+            long since = Native.MonotonicMs - reactor.NowMs;
+            Assert.True(PassMsOf(reactor) >= 60 && PassMsOf(reactor) <= since - 50, $"a pass of 60 ms, {since} with the wait, counted {PassMsOf(reactor)}");
         });
     }
 
@@ -342,6 +343,14 @@ internal static class AcceptBalanceTests
             JoinAcceptFleet(reactor);
         }
         return fleet;
+    }
+
+    // The first hands a socket to the second, which has one group id left; by the time it gets there that one is gone.
+    private static void ForwardToTheLastPlace(Reactor[] fleet, int fd, ushort port)
+    {
+        FreeGidsOf(fleet[1])!.Push(1);
+        Assert.True(ForwardAccept(fleet[0], fd, port), "it was not handed on");
+        FreeGidsOf(fleet[1])!.Pop();
     }
 
     // The first reactor of a fleet of two, run alone until it stops or faults.
@@ -388,6 +397,9 @@ internal static class AcceptBalanceTests
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "PublishBehind")]
     private static extern void PublishBehind(Reactor reactor, uint ready);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "WaitForCompletions")]
+    private static extern int WaitForCompletions(Reactor reactor);
+
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "DrainPostQ")]
     private static extern void DrainPostQ(Reactor reactor);
 
@@ -423,6 +435,9 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_passMs")]
     private static extern ref long PassMsOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_nextTickMs")]
+    private static extern ref long NextTickMsOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_recvStarved")]
     private static extern ref List<ulong> StarvedOf(Reactor reactor);

@@ -41,8 +41,8 @@
     <h1>Architecture</h1>
     <p class="lead">One reactor per thread, typically one per core. Each owns an io_uring, a
     SO_REUSEPORT listener, a connection table, buffer rings, and a connection pool - and is the
-    sole writer of all of them. Reactors share nothing, but for a few numbers and the new sockets they hand each other
-    with <a href="#balance-accepts"><code>Tcp.AcceptBalance</code></a> on. This page is the system view;
+    sole writer of all of them. With <a href="#balance-accepts"><code>Tcp.AcceptBalance</code></a> on, reactors
+    read a few numbers of each other and hand each other new sockets. This page is the system view;
     the <a href="dev-core.html">core internals</a> page goes inside the classes, type by type.</p>
 
     <h2>The loop</h2>
@@ -175,14 +175,16 @@
     as well as a long queue, the one that holds the reactor up right now included. A server with little to do hands few
     on.</p>
     <p>All that says what a reactor has to do now, and nothing of what its connections will ask for later. So it is handed
-    one only while fewer than an eighth of those it has open, and four more, are ones it was handed, which count for as
-    long as they stay open. Without that limit, where clients connect ahead of use, a reactor that looks idle would end up
-    with far more than its share, and be swamped once they all start.</p>
+    one only while fewer than an eighth of those it has open, and four more, are ones it was handed. Those count for
+    as long as they stay open: once long-lived ones fill it up, the reactor is handed no more until some close. Without
+    that limit, where clients connect ahead of use, a reactor that looks idle would end up with far more than its share,
+    and be swamped once they all start.</p>
     <p>In incremental mode a reactor with its <code>MaxConnections</code> open would have to close what it accepts. It is
     handed nothing, and hands all it accepts to the one it looks at if that has room, whatever the limit. One that is
-    stopping is handed nothing either, nor is one that has run out of buffers in the shared ring. Only the descriptor travels, through the other reactor's post queue, before the
-    connection has a buffer, a recv or a handler, so its handler, a TLS handshake included, runs there from the start. A
-    connection stays where it is placed, however busy it turns.</p>
+    stopping is handed nothing either, nor is one that has run out of buffers in the shared ring. Only the descriptor
+    travels, through the other reactor's post queue, before the connection has a buffer, a recv or a handler, so its
+    handler, a TLS handshake included, runs there from the start. A connection stays where it is placed, however busy it
+    turns.</p>
 
     <h2>Wiring and services</h2>
     <p>Three seams connect an application: <code>TcpHandle</code> (the per-connection loop, given the

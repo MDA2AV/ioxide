@@ -24,9 +24,6 @@ public sealed unsafe partial class Reactor
     // A hand-over wakes another thread, and the numbers compared are rough: it has to gain this much.
     private const int MinGainUs = 2000;
 
-    // How far behind a reactor is that can take no connection: far more than any other.
-    private const long NoRoom = long.MaxValue / 2;
-
     // Null with the option off, and for a reactor alone or numbered out of its fleet.
     private Reactor?[]? _acceptFleet;
 
@@ -82,22 +79,23 @@ public sealed unsafe partial class Reactor
     // As each pass begins, with what it found ready.
     private void PublishBehind(uint ready)
     {
-        Volatile.Write(ref _behindUs, HasRoom ? _passMs * 1000 + ready * CompletionUs : NoRoom);
+        Volatile.Write(ref _behindUs, _passMs * 1000 + ready * CompletionUs);
         Volatile.Write(ref _passStartMs, NowMs);
     }
+
+    // The others ask these three of it while it goes on, so what they see may be a moment old.
 
     // In incremental mode, not with every group id taken: it closes what it accepts then.
     private bool HasRoom => !_incremental || _freeGids!.Count > 0;
 
     // Whether it may be handed one. Not while recvs wait for buffers of the shared ring: the new connection's would too. And
-    // only while fewer than an eighth of its connections, and four more, are ones it was handed. The others ask while it goes
-    // on, so they may see it a few off.
+    // only while fewer than an eighth of its connections, and four more, are ones it was handed.
     private bool MayTake
         => (_incremental || _recvStarved.Count == 0) && Volatile.Read(ref _handedOver) < TcpLive / 8 + 4;
 
-    // How far behind it is to another reactor: the further the longer its pass has run, and once it stops, out of reach.
+    // How far behind it is: the further the longer its pass has run.
     private long BehindUsAt(long nowMs)
-        => _stopRequested ? NoRoom : Volatile.Read(ref _behindUs) + 1000 * Math.Max(0, nowMs - Volatile.Read(ref _passStartMs));
+        => Volatile.Read(ref _behindUs) + 1000 * Math.Max(0, nowMs - Volatile.Read(ref _passStartMs));
 
     // False, and the socket stays. A stop there closes it, from the queue if need be (DrainStoppedPosts).
     private bool ForwardAccept(int fd, ushort port)
@@ -108,14 +106,13 @@ public sealed unsafe partial class Reactor
             _lookedAt = _lookedAt + 1 < _acceptFleet!.Length ? _lookedAt + 1 : 0;
         }
         while (_lookedAt == _id);
-        if (Volatile.Read(ref _acceptFleet[_lookedAt]) is not { } other)
+        if (Volatile.Read(ref _acceptFleet[_lookedAt]) is not { _stopRequested: false, HasRoom: true } other)
         {
-            return false;   // not running
+            return false;   // not running, or it would close it
         }
 
-        // Without room here it goes to the other if that has some, whatever the limit.
-        long otherBehindUs = other.BehindUsAt(Native.MonotonicMs);
-        if (HasRoom ? otherBehindUs + MinGainUs > _behindUs || !other.MayTake : otherBehindUs >= NoRoom)
+        // Without room here it goes there whatever the limit, and however far behind that one is.
+        if (HasRoom && (!other.MayTake || other.BehindUsAt(Native.MonotonicMs) + MinGainUs > _behindUs))
         {
             return false;
         }
