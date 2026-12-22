@@ -166,6 +166,10 @@ public sealed unsafe partial class Reactor
     {
         RunStoppers();
         CloseTcpListeners();
+        if (_loopOver)
+        {
+            CloseQueuedAccepts();   // until then the loop dispatches them
+        }
         CloseTcpConnections();
         TeardownQuic();
         CloseUdpFds();

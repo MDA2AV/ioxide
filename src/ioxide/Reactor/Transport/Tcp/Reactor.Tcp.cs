@@ -378,8 +378,9 @@ public sealed unsafe partial class Reactor
     }
 
     // Accept, both modes. The mode branch picks the buffer-ring wiring; _incremental is readonly
-    // for the reactor's lifetime, so it predicts perfectly.
-    private void OnTcpAcceptCompletion(int listenFd, int res, bool more)
+    // for the reactor's lifetime, so it predicts perfectly. res is the completion's own: the socket stays in it until it
+    // is closed or in the table, as the teardown closes what is left there (CloseQueuedAccepts).
+    private void OnTcpAcceptCompletion(int listenFd, ref int res, bool more)
     {
         // From the stop on nothing is accepted, nor a listener armed again: the stop closed them.
         if (_stopRequested)
@@ -387,6 +388,7 @@ public sealed unsafe partial class Reactor
             if (res >= 0)
             {
                 close(res);
+                res = -1;
             }
             return;
         }
@@ -411,6 +413,7 @@ public sealed unsafe partial class Reactor
                 {
                     _pool.Push(conn);   // never tracked nor handed out
                     close(clientFd);
+                    res = -1;
                     if (!more)
                     {
                         SubmitAcceptMultishot(listenFd);
@@ -426,6 +429,7 @@ public sealed unsafe partial class Reactor
 
             conn.UseZc = _zeroCopySend;   // config default; kTLS overrides to plain on handshake
             Track(conn);
+            res = -1;
             conn.InitRefs();
             conn.ListenerPort = PortOf(listenFd);
             conn.BindSendOpFlags(_sendOpFlags);   // TcpOptions.SendWaitAll; the kTLS handoff clears it
@@ -769,6 +773,31 @@ public sealed unsafe partial class Reactor
             }
         }
         _acceptPaused.Clear();   // the sweep would arm them again on numbers the stop closed
+    }
+
+    // Once the loop is over nothing else takes these sockets: the stop's own submit accepted them, or a dispatch threw
+    // before they were in the table. Left open, their clients would wait for good.
+    private void CloseQueuedAccepts()
+    {
+        if (_ring is null)
+        {
+            return;   // the kernel refused it
+        }
+
+        do
+        {
+            uint ready = _ring.CqReady();
+            for (uint i = 0; i < ready; i++)
+            {
+                ref readonly IoUringCqe cqe = ref _ring.CqeAt(i);
+                if ((byte)(cqe.user_data >> KindShift) == KindTcpAccept && cqe.res >= 0)
+                {
+                    close(cqe.res);
+                }
+            }
+            _ring.CqAdvance(ready);
+        }
+        while (_ring.CqOverflowed && _ring.FlushOverflow());
     }
 
     // As the sweep ends one it condemns, then aborted: connect to AF_UNSPEC is tcp_disconnect, which resets the peer and
