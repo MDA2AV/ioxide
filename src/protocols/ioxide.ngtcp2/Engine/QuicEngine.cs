@@ -222,9 +222,9 @@ public sealed unsafe class QuicEngine : IDisposable
     /// <remarks>
     /// For renewal, pass the same paths and their new contents are read.
     ///
-    /// A whole new set is built first and published with one store, so a handshake sees either
-    /// every old certificate or every new one, never a mixture. Nothing is published unless all of
-    /// it built: a bad path or an unreadable key throws and LEAVES THE ENGINE SERVING WHAT IT WAS.
+    /// A whole new set is built first and published with one store, so a reader sees either every
+    /// old certificate or every new one, never a mixture. Nothing is published unless all of it
+    /// built: a bad path or an unreadable key throws and LEAVES THE ENGINE SERVING WHAT IT WAS.
     ///
     /// Client trust anchors given as <c>clientCaPemPath</c> are read from that path again, so an
     /// edit to the CA bundle takes effect at the next renewal - revoking an issuer that way is
