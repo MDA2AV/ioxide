@@ -72,6 +72,7 @@ internal sealed class StrictClient : IDuplexPipe, IDisposable
     public PipeWriter Output => _writer;
 
     public int PendingFlushes => _writer.PendingFlushes;
+    public byte[] InFlight => _writer.InFlight;
     public Action? OnBuffer { get => _writer.OnBuffer; set => _writer.OnBuffer = value; }
     public byte[] ReleaseFlush() => _writer.ReleaseFlush();
     public void FaultFlush() => _writer.FaultFlush();
@@ -149,6 +150,9 @@ internal sealed class StrictWriter : PipeWriter
     private bool _flushing;
 
     public int PendingFlushes => _inFlight.Count;
+
+    /// <summary>What the oldest flush in flight carries: any part of it may have reached the client already.</summary>
+    public byte[] InFlight => _inFlight.Peek().Payload;
 
     /// <summary>Runs before each buffer is handed out; a test throws from it to refuse a write, as a transport whose slab cannot grow does.</summary>
     public Action? OnBuffer { get; set; }

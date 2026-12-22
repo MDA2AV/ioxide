@@ -101,6 +101,28 @@ public sealed partial class Http2Connection : IDisposable
     // The handler takes a body reader: a request is dispatched at END_HEADERS, its body to follow.
     private bool _streamBodies;
 
+    // Streams reset before their answer ended, by the client or for an error of its own, whose handlers still run.
+    private readonly HashSet<int> _abandoned = [];
+
+    // Streams opened since the flush in flight began: whatever they are answered waits in memory behind it.
+    private int _openedDuringFlush;
+
+    // The streams the client has open (RFC 9113 5.1.2). Without a body reader a request arriving is in _streams, and from
+    // then on in _responseWindows. With one a stream is in both, but for an upload answered early, in _streams alone, or
+    // where the handler returns its answer, one that waits for credit, in _responseWindows alone.
+    private int OpenStreams => _streamBodies
+        ? Math.Max(_streams.Count, _responseWindows.Count)
+        : _streams.Count + _responseWindows.Count;
+
+    // Whether a new stream is refused: at the limit we advertise, with that many handlers still running for streams already
+    // reset, or with twice that many opened during one flush. None of those have had their answer yet, so a client that
+    // keeps to the limit opens that many at most; the rest is room for the ones it opens in place of those it resets.
+    private bool IsOverLimit()
+    {
+        int limit = _options.MaxConcurrentStreams;
+        return OpenStreams >= limit || _abandoned.Count >= limit || _openedDuringFlush / 2 >= limit;
+    }
+
     private bool _prefaceSeen;
     private bool _disposed;
     private bool _failed;
@@ -597,6 +619,7 @@ public sealed partial class Http2Connection : IDisposable
 
         // A buffered rest parked on credit keeps its window: its END_STREAM is still to go.
         bool reset = live && !pending.RequestEnded && !_responseWindows.ContainsKey(pending.StreamId);
+        _abandoned.Remove(pending.StreamId);
 
         if (reset)
         {

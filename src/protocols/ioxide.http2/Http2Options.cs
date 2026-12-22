@@ -40,7 +40,9 @@ public sealed record Http2Options
     /// It also bounds a connection's request bodies in flight: this many streams times
     /// <see cref="InitialWindowSize"/>, since the connection's window is not the limit.
     ///
-    /// A stream no longer counts once both sides have ended it, even if its handler goes on.
+    /// A stream no longer counts once both sides have ended it, even if its handler goes on. A new one is also
+    /// refused while this many handlers still run for streams the client has reset, and after twice this many
+    /// have been opened while the client has yet to take what the server is sending.
     /// </summary>
     public int MaxConcurrentStreams { get; init; } = 100;
 

@@ -93,6 +93,7 @@ internal static class Program
         EarlyAnswerTests.Register(runner);
         Http3EarlyAnswerTests.Register(runner);
         Http2LateHandlerClientTests.Register(runner);
+        Http2StreamLimitWireTests.Register(runner);
         QuicStreamingCreditTests.Register(runner);
         Http3BodyTests.Register(runner);
         Http3RequestReuseTests.Register(runner);

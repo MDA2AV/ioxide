@@ -148,19 +148,22 @@ public sealed partial class Http2Connection
 
         _peerConnectionWindow -= body.Length;
 
-        if (_responseWindows.TryGetValue(streamId, out int window))
+        if (endStream)
+        {
+            _responseWindows.Remove(streamId);   // the answer is over, though its handler may go on
+            if (_streamBodies && _streams.TryGetValue(streamId, out PendingRequest? answered))
+            {
+                answered.AnswerEnded = true;
+                CloseIfEnded(answered);
+            }
+        }
+        else if (_responseWindows.TryGetValue(streamId, out int window))
         {
             _responseWindows[streamId] = window - body.Length;
         }
         else if (_streams.TryGetValue(streamId, out PendingRequest? pending))
         {
             pending.SendWindow -= body.Length;
-        }
-
-        if (endStream && _streamBodies && _streams.TryGetValue(streamId, out PendingRequest? answered))
-        {
-            answered.AnswerEnded = true;
-            CloseIfEnded(answered);
         }
     }
 

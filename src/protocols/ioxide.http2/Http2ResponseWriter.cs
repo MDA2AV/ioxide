@@ -37,6 +37,10 @@ public sealed class Http2ResponseWriter : IBufferWriter<byte>
     private bool _headersSent;
     private bool _completed;
 
+    // The rest of a buffered answer whose request is still arriving: a reset behind its END_STREAM stops the upload and
+    // leaves the client the answer (RFC 9113 8.1).
+    private bool _stopsUpload;
+
     // Headers written off the reactor, staged by the next flush or the completion, which run on it.
     private Http2Response? _unsent;
 
@@ -372,6 +376,10 @@ public sealed class Http2ResponseWriter : IBufferWriter<byte>
             // Nothing left to send, but the stream still needs its end.
             _connection.SendStreamedData(_streamId, ReadOnlySpan<byte>.Empty, endStream: true);
         }
+        if (_stopsUpload)
+        {
+            _connection.ResetStream(_streamId, Http2Error.NoError);
+        }
 
         // Inside a pass the pass flush carries these frames with every other response's, so the
         // writer stays out of the way - unless this one response has already staged past the
@@ -457,7 +465,11 @@ public sealed class Http2ResponseWriter : IBufferWriter<byte>
     }
 
     /// <summary>Carry on a buffered response whose headers are already out, for the body its windows could not take.</summary>
-    internal void ContinueBody() => _headersSent = true;
+    internal void ContinueBody(bool stopsUpload)
+    {
+        _headersSent = true;
+        _stopsUpload = stopsUpload;
+    }
 
     /// <summary>Take this writer for another stream, keeping its buffer.</summary>
     internal void Reset(int streamId)
@@ -467,6 +479,7 @@ public sealed class Http2ResponseWriter : IBufferWriter<byte>
         _sinceRealFlush = 0;
         _headersSent = false;
         _completed = false;
+        _stopsUpload = false;
         _unsent = null;
     }
 }

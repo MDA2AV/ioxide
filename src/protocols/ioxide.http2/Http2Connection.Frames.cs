@@ -166,7 +166,10 @@ public sealed partial class Http2Connection
     /// </summary>
     private void ResetOpenStream(int streamId, uint errorCode)
     {
-        _responseWindows.Remove(streamId);
+        if (_responseWindows.Remove(streamId))
+        {
+            _abandoned.Add(streamId);
+        }
         ResetStream(streamId, errorCode);
         ReleaseCreditWaiters(streamId);   // a writer parked on credit wakes to find the stream gone
     }
@@ -245,9 +248,9 @@ public sealed partial class Http2Connection
                 return;
             }
 
-            if (_streams.Count >= _options.MaxConcurrentStreams)
+            if (IsOverLimit())
             {
-                // Past the limit we advertised. The block still has to be DECODED - HPACK is one
+                // Refused. The block still has to be DECODED - HPACK is one
                 // stream across the whole connection, so skipping it would desynchronise every
                 // later request - but it decodes into a scratch that is thrown away, and the peer
                 // is told REFUSED_STREAM, which RFC 9113 8.7 makes safe for it to retry elsewhere.
@@ -259,6 +262,10 @@ public sealed partial class Http2Connection
             pending = RentPending(header.StreamId);
             _streams[header.StreamId] = pending;
             OpenStreamId(header.StreamId);
+            if (_flushing)
+            {
+                _openedDuringFlush++;
+            }
 
             // Only the block that opens a stream can say there is no body. An END_STREAM on a later
             // one ends trailers, which come after a body, empty or not.
@@ -619,9 +626,7 @@ public sealed partial class Http2Connection
         // Past its window is a stream error (6.9), and its response stops with it; an empty frame may still end it (6.9.1).
         if (payload.Length > 0 && payload.Length > pending.ReceiveWindow)
         {
-            _responseWindows.Remove(header.StreamId);
-            ResetStream(header.StreamId, Http2Error.FlowControlError);
-            ReleaseCreditWaiters(header.StreamId);
+            ResetOpenStream(header.StreamId, Http2Error.FlowControlError);
             return;
         }
         pending.ReceiveWindow -= payload.Length;
@@ -838,8 +843,7 @@ public sealed partial class Http2Connection
         {
             if ((long)window + increment > int.MaxValue)
             {
-                _responseWindows.Remove(header.StreamId);   // its writer, once woken, must find the stream gone
-                ResetStream(header.StreamId, Http2Error.FlowControlError);
+                ResetOpenStream(header.StreamId, Http2Error.FlowControlError);
             }
             else
             {
@@ -947,6 +951,7 @@ public sealed partial class Http2Connection
         // on its credit has to wake to learn that - the WINDOW_UPDATE it waits for will never come.
         if (_responseWindows.Remove(header.StreamId))
         {
+            _abandoned.Add(header.StreamId);
             ReleaseCreditWaiters(header.StreamId);
         }
     }

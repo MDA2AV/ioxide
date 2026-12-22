@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using ioxide.http2;
 using static Ioxide.Tests.Http2ControlFrameTests;
@@ -165,7 +166,25 @@ internal static class Http2LateHandlerTests
             });
         }
 
-        runner.Test("h2 late handler: DATA after its request's END_STREAM resets the stream with STREAM_CLOSED, and the connection serves on", () =>
+        runner.Test("h2 late handler: what a handler writes once its answer has ended is not sent, and its flush says so", () =>
+        {
+            bool? gone = null;
+            using var client = new StrictClient();
+            Task run = client.Connection.RunAsync(async (_, writer) =>
+            {
+                await Answer(writer, 200);
+                writer.Write("more"u8);
+                gone = (await writer.FlushAsync()).IsCompleted;
+            });
+
+            client.Feed([.. Open(), .. Get(1)]);
+            List<Frame> stream = client.Drain().Where(f => f.StreamId == 1).ToList();
+            Assert.True(stream.FindIndex(f => f.EndStream) == stream.Count - 1, $"after END_STREAM the client was sent {Frame.Body(stream, 1).Length} bytes more");
+            Assert.True(gone == true, "the flush did not report the stream gone");
+            client.Close(run);
+        });
+
+        runner.Test("h2 late handler: DATA after both sides ended the stream is a connection error of type STREAM_CLOSED, though the handler goes on", () =>
         {
             var late = new TaskCompletionSource();
             using var client = new StrictClient(OneStream);
@@ -181,12 +200,9 @@ internal static class Http2LateHandlerTests
             client.Feed([.. Open(), .. Get(1)]);
             client.Drain();
             client.Feed(Data(1, 1, endStream: false));
-            Assert.Equal("RST_STREAM 1 0x5", Errors(client.Drain()));
-            client.Feed(Get(3));
-            Assert.True(client.Drain().Any(f => f.StreamId == 3 && f.EndStream), "stream 3 was not served");
-
+            Assert.Equal("GOAWAY 1 0x5", Errors(client.Drain()));
+            Assert.True(run.Wait(5_000), "the connection served on");
             late.SetResult();
-            client.Close(run);
         });
     }
 

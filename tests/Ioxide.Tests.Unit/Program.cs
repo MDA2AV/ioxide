@@ -42,6 +42,7 @@ internal static class Program
         Http2EarlyAnswerTests.Register(runner);
         Http2EarlyAnswerGuardTests.Register(runner);
         Http2LateHandlerTests.Register(runner);
+        Http2StreamLimitTests.Register(runner);
         Http2PeerClosedFlushTests.Register(runner);
         Http2StreamResetTests.Register(runner);
         Http2ControlFrameTests.Register(runner);
