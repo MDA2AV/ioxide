@@ -39,6 +39,7 @@ internal static class Program
         IdentitySubjectTests.Register(runner);
         SessionResumptionTests.Register(runner);
         PrologueReaderTests.Register(runner);
+        DrainPlaintextTests.Register(runner, ktls);
         TruncationTests.Register(runner);
         PipeCompleteTests.Register(runner);
         KernelRxHandoffTests.Register(runner, ktls);

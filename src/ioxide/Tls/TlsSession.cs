@@ -346,14 +346,22 @@ public sealed unsafe class TlsSession : IDisposable
             return new ReadOnlySpan<byte>(ciphertext, length);
         }
 
-        _plainLen = 0;
         BoringSsl.BIO_write(_rbio, ciphertext, length);
         DrainPending();
-        return _plain.AsSpan(0, _plainLen);
+        return DrainPlaintext();   // after what the handshake decrypted, if nothing took it
     }
 
-    /// <summary>Plaintext decrypted during the handshake's final flight, if any.</summary>
-    public ReadOnlySpan<byte> DrainPlaintext() => _plain.AsSpan(0, _plainLen);
+    /// <summary>
+    /// Plaintext decrypted during the handshake's final flight, if any. Handed out once: a <see cref="TlsConnectionDualPipe"/>
+    /// made afterwards starts after it. To have the pipe read it too, put a <see cref="TlsProloguePipeReader"/> with it over
+    /// the pipe's input.
+    /// </summary>
+    public ReadOnlySpan<byte> DrainPlaintext()
+    {
+        ReadOnlySpan<byte> plaintext = _plain.AsSpan(0, _plainLen);
+        _plainLen = 0;
+        return plaintext;
+    }
 
     /// <summary>
     /// Feed one ciphertext slice and decrypt straight into <paramref name="writer"/>, returning the

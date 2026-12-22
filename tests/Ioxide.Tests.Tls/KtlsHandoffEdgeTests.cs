@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
@@ -759,6 +760,10 @@ internal static class KtlsHandoffEdgeTests
         return upload;
     }
 
+    // What DrainPlaintext holds, without taking it from the pipe.
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_plainLen")]
+    private static extern ref int Undrained(TlsSession session);
+
     // Reads a length-prefixed upload through the pipe, hashing it, reports it, then answers "done" to the line after it.
     private static Func<TcpConnection, Task> HashUpload(System.Collections.Concurrent.BlockingCollection<Upload> results,
         System.Collections.Concurrent.ConcurrentQueue<string>? failures = null)
@@ -778,7 +783,7 @@ internal static class KtlsHandoffEdgeTests
                     failures?.Enqueue(e.Message);   // the harness's liveness probe hangs up mid-handshake, too
                     return;
                 }
-                int prologue = session.DrainPlaintext().Length;
+                int prologue = Undrained(session);
                 pipe = new TlsConnectionDualPipe(connection, session);
 
                 long total = -1;
