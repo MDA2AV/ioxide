@@ -366,9 +366,7 @@ public sealed class TlsClientStream : IDisposable
         _disposed = true;
 
         // SSL_shutdown's close_notify reaches the write BIO but is not flushed: this is teardown,
-        // and nothing here awaits. Not on a handshake that never finished: SSL_shutdown fails there
-        // and leaves "shutdown while in init" on the error queue, which belongs to the reactor, not
-        // to this connection, so it would become the next pooled connection's fatal error.
+        // and nothing here awaits. Not on a handshake that never finished: there is no session to end.
         if (!_peerClosed && BoringSsl.SSL_in_init(_ssl) == 0)
         {
             if (BoringSsl.SSL_shutdown(_ssl) < 0)
