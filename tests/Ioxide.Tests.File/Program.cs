@@ -8,6 +8,7 @@ internal static class Program
         var runner = new Runner();
         FileTests.Register(runner);
         LeaseTests.Register(runner);
+        RingFileTests.Register(runner);
         return runner.Summary();
     }
 }

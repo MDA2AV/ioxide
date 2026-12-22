@@ -9,9 +9,7 @@ namespace ioxide.file;
 /// </summary>
 public sealed class RingFile : IDisposable
 {
-    private readonly IRingHost _host;
-    private readonly RingOpSource _read = new();
-    private int _disposed;
+    private readonly RingRead _reads;
 
     public int Fd { get; }
 
@@ -19,9 +17,9 @@ public sealed class RingFile : IDisposable
 
     private RingFile(IRingHost host, int fd, long length)
     {
-        _host = host;
         Fd = fd;
         Length = length;
+        _reads = new RingRead(this, host, () => close(fd));
     }
 
     /// <summary>Open <paramref name="path"/> read-only. Blocking open, one-time.</summary>
@@ -42,18 +40,9 @@ public sealed class RingFile : IDisposable
     /// <paramref name="destination"/>, starting at <paramref name="offset"/> in the file. The
     /// result is the number of bytes read (0 at end of file) or a negative errno.
     /// </summary>
-    public ValueTask<int> ReadAsync(nint destination, int length, long offset)
-    {
-        ValueTask<int> pending = _read.Prepare();
-        _host.SubmitRead(Fd, destination, length, offset, _read);
-        return pending;
-    }
+    /// <exception cref="ObjectDisposedException">The file was disposed, or the host stopped.</exception>
+    public ValueTask<int> ReadAsync(nint destination, int length, long offset) => _reads.ReadAsync(Fd, destination, length, offset);
 
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
-        {
-            close(Fd);
-        }
-    }
+    /// <summary>Closes the file, once the read in flight has ended if there is one. Safe from any thread.</summary>
+    public void Dispose() => _reads.Dispose();
 }

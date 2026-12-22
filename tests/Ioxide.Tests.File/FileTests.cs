@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using ioxide;
 using ioxide.file;
@@ -91,7 +90,7 @@ internal static class FileTests
             RingPool<AssetReader>.Return(held);   // from the test's thread, after the stop
 
             Assert.Equal("idle freed: True, waiting: ObjectDisposedException, given back after the stop freed: True",
-                $"idle freed: {DisposedOf(idle) != 0}, waiting: {waited}, given back after the stop freed: {DisposedOf(held) != 0}");
+                $"idle freed: {IsDisposed(idle)}, waiting: {waited}, given back after the stop freed: {IsDisposed(held)}");
         });
 
         runner.Test("file: once a reactor's reader pool is disposed, a rent there fails with ObjectDisposedException", () =>
@@ -141,8 +140,19 @@ internal static class FileTests
         });
     }
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_disposed")]
-    private static extern ref int DisposedOf(AssetReader reader);
+    // A disposed reader refuses a read itself; one that is not leaves that to its reactor, which has stopped.
+    private static bool IsDisposed(AssetReader reader)
+    {
+        try
+        {
+            _ = reader.ReadAsync(-1, 0);
+        }
+        catch (ObjectDisposedException e)
+        {
+            return e.ObjectName == typeof(AssetReader).FullName;
+        }
+        return false;
+    }
 
     // How a rent ended: the type of what it threw, or that it got a reader.
     private static async Task<string> EndOf(Func<ValueTask<AssetReader>> rent)
