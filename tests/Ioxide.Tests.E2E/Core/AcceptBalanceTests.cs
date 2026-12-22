@@ -37,7 +37,7 @@ internal static class AcceptBalanceTests
             {
                 using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()));
                 int[] servedBy = ServedAfterHold(fleet, 90);
-                int most = (servedBy[1] / 6 + 4) + (servedBy[2] / 6 + 4);   // a sixth of what each has in the end, and four more
+                int most = (servedBy[1] / 8 + 4) + (servedBy[2] / 8 + 4);   // an eighth of what each has in the end, and four more
                 Assert.True(fleet.A.AcceptsForwarded > 0 && fleet.A.AcceptsForwarded <= most && servedBy[0] > 0,
                     $"it handed {fleet.A.AcceptsForwarded} on, not {most} at most, and served {servedBy[0]}; the others served {servedBy[1]} and {servedBy[2]}");
             }, skip);

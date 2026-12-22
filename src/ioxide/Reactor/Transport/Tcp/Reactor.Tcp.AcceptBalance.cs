@@ -5,38 +5,40 @@ namespace ioxide;
 /// <summary>
 /// Which reactor serves a new connection (<see cref="TcpOptions.AcceptBalance"/>). The kernel gives each one to a reactor's
 /// listener by a hash of its addresses, however busy that reactor is. That one looks at one other, each in turn, and hands
-/// the socket over if the other, with it, is at most a third as far behind. Were it to look at all of them, every reactor
+/// the socket over if the other is at least 2 ms less behind (MinGainUs). Were it to look at all of them, every reactor
 /// would find the same best one. The socket goes before anything ties the connection to a reactor: no buffer, no recv, no
 /// handler.
 ///
-/// How far behind a reactor is tells what it has to do now, and nothing of what its connections will bring later. So few of
-/// them may be ones it was handed (MayTake): where all stay quiet for a while first, the one that looks idle would else be
-/// handed those of the others until they swamp it, and then the next.
+/// How far behind a reactor is tells what it has to do now, and nothing of what its connections will bring later. So it is
+/// handed one only while few of them are ones it was handed (MayTake): where all stay quiet for a while first, one that
+/// looks idle would else end up with far more than its share, and be swamped once they all start.
 /// </summary>
 public sealed unsafe partial class Reactor
 {
     // The reactors sharing one ServerConfig, by ShardIndex.
     private static readonly ConditionalWeakTable<ServerConfig, Reactor?[]> AcceptFleets = new();
 
-    // What a millisecond in handlers weighs, in completions waiting: anything from 4 to 40 balances as well.
-    private const int PointsPerMs = 10;
+    // What a completion waiting counts for: what it will take nobody knows, and anything from 25 to 250 balances as well.
+    private const int CompletionUs = 100;
 
-    // The backlog of a reactor that can take no connection: far more than any other's.
-    private const int NoRoom = int.MaxValue / 2;
+    // A hand-over wakes another thread, and the numbers compared are rough: it has to gain this much.
+    private const int MinGainUs = 2000;
+
+    // How far behind a reactor is that can take no connection: far more than any other.
+    private const long NoRoom = long.MaxValue / 2;
 
     // Null with the option off, and for a reactor alone or numbered out of its fleet.
     private Reactor?[]? _acceptFleet;
 
-    // How far behind it is, for the others to read: the completions its last pass found ready, and PointsPerMs for each
-    // millisecond of _passMs.
-    private int _backlog;
+    // How far behind it was as the pass it is in began, for the others to read: how long the one before ran, and CompletionUs
+    // for each completion this one found ready.
+    private long _behindUs;
 
     // When the pass it is in began, by which the others see that a handler holds it up; long.MaxValue while it waits.
     private long _passStartMs = long.MaxValue;
 
-    // How long its passes run, by the loop's clock (WaitForCompletions): the last one, or half of what this was before it if
-    // that is more. So two that were slow together, as in a pool's first requests, still look it when one is through first.
-    private int _passMs;
+    // How long its last pass ran, by the loop's clock (WaitForCompletions).
+    private long _passMs;
 
     // Its connections that others handed it, and the sockets on their way to it.
     private int _handedOver;
@@ -47,8 +49,8 @@ public sealed unsafe partial class Reactor
     private long _acceptsForwarded;
 
     /// <summary>
-    /// Sockets this reactor accepted and handed to one less far behind (<see cref="TcpOptions.AcceptBalance"/>). One that
-    /// finds the other stopping is closed there, and counts here all the same.
+    /// Sockets this reactor accepted and handed to one less far behind (<see cref="TcpOptions.AcceptBalance"/>). Those the
+    /// other could not take count too: closed there if it was stopping, or sent back here if it had filled up.
     /// </summary>
     public long AcceptsForwarded => Volatile.Read(ref _acceptsForwarded);
 
@@ -78,21 +80,24 @@ public sealed unsafe partial class Reactor
     }
 
     // As each pass begins, with what it found ready.
-    private void PublishBacklog(uint ready)
+    private void PublishBehind(uint ready)
     {
-        Volatile.Write(ref _backlog, HasRoom ? (int)ready + PointsPerMs * _passMs : NoRoom);
+        Volatile.Write(ref _behindUs, HasRoom ? _passMs * 1000 + ready * CompletionUs : NoRoom);
         Volatile.Write(ref _passStartMs, NowMs);
     }
 
     // In incremental mode, not with every group id taken: it closes what it accepts then.
     private bool HasRoom => !_incremental || _freeGids!.Count > 0;
 
-    // Of its connections a sixth at most, and four more, are ones others handed it. They ask while it goes on: a few off.
-    private bool MayTake => Volatile.Read(ref _handedOver) < TcpLive / 6 + 4;
+    // Whether it may be handed one. Not while recvs wait for buffers of the shared ring: the new connection's would too. And
+    // only while fewer than an eighth of its connections, and four more, are ones it was handed. The others ask while it goes
+    // on, so they may see it a few off.
+    private bool MayTake
+        => (_incremental || _recvStarved.Count == 0) && Volatile.Read(ref _handedOver) < TcpLive / 8 + 4;
 
     // How far behind it is to another reactor: the further the longer its pass has run, and once it stops, out of reach.
-    private long BacklogAt(long nowMs)
-        => _stopRequested ? NoRoom : Volatile.Read(ref _backlog) + PointsPerMs * Math.Max(0, nowMs - Volatile.Read(ref _passStartMs));
+    private long BehindUsAt(long nowMs)
+        => _stopRequested ? NoRoom : Volatile.Read(ref _behindUs) + 1000 * Math.Max(0, nowMs - Volatile.Read(ref _passStartMs));
 
     // False, and the socket stays. A stop there closes it, from the queue if need be (DrainStoppedPosts).
     private bool ForwardAccept(int fd, ushort port)
@@ -108,9 +113,9 @@ public sealed unsafe partial class Reactor
             return false;   // not running
         }
 
-        // Without room here it goes to any that has some.
-        long backlog = other.BacklogAt(Native.MonotonicMs);
-        if (HasRoom ? (backlog + 1) * 3 > _backlog || !other.MayTake : backlog >= NoRoom)
+        // Without room here it goes to the other if that has some, whatever the limit.
+        long otherBehindUs = other.BehindUsAt(Native.MonotonicMs);
+        if (HasRoom ? otherBehindUs + MinGainUs > _behindUs || !other.MayTake : otherBehindUs >= NoRoom)
         {
             return false;
         }

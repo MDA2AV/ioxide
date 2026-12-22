@@ -160,25 +160,26 @@ public sealed record TcpOptions
     public int SendTimeoutMs { get; init; } = 60_000;
 
     /// <summary>
-    /// Lets a reactor hand a socket it accepts to another made from the same <see cref="ServerConfig"/> object that is at most
-    /// a third as far behind, which sets the connection up and runs its handler, a TLS handshake included, from the start.
+    /// Lets a reactor hand a socket it accepts to another made from the same <see cref="ServerConfig"/> object that is at least
+    /// 2 ms less behind, which sets the connection up and runs its handler, a TLS handshake included, from the start.
     /// Off, the default, leaves every connection on the reactor the kernel gave it to. Reactors made from a copy of the
     /// config, even an equal one (<c>config with { ... }</c>), are another server, and balance only among themselves.
     ///
     /// The kernel spreads new connections over the reactors by a hash of their addresses, whatever each one's load. With this
-    /// on, the reactor that accepts one looks at one other, each in turn, and compares how far behind the two are: the
-    /// completions a reactor's last pass found waiting, plus ten for each millisecond its passes lately ran, and for each it
-    /// has been in its present one. A server with little to do hands few on.
+    /// on, the reactor that accepts one looks at one other, each in turn, and compares how far behind the two are: how long
+    /// its last pass over its completions took, and a tenth of a millisecond for each that the present one found waiting; for
+    /// the other, how long it has been in that one too. A server with little to do hands few on.
     /// </summary>
     /// <remarks>
     /// It places new connections only: one placed stays where it is, however busy it turns. What a connection will ask for
-    /// nobody knows as it opens, so a reactor never holds many that it was handed: at most a sixth of those it has open,
-    /// and four more. Without that limit, where clients connect ahead of use, the reactor that looks idle would be handed
-    /// theirs until they swamp it.
+    /// nobody knows as it opens. So a reactor is handed one only while fewer than an eighth of those it has open, and four
+    /// more, are ones it was handed, which count for as long as they stay open. Without that limit, where clients connect ahead
+    /// of use, one that looks idle would end up with far more than its share, and be swamped once they all start.
     ///
     /// It works among the reactors that <see cref="ServerConfig.ReactorCount"/> covers, so not at its default of 1. In
     /// incremental mode one with <see cref="IncrementalOptions.MaxConnections"/> open is handed nothing, and hands all it
-    /// accepts to the one it looks at if that has room, past that limit too. One that is stopping is handed nothing.
+    /// accepts to the one it looks at if that has room, whatever that limit. One that is stopping is handed nothing, nor is
+    /// one that has run out of buffers in <see cref="ServerConfig.RecvSlots"/>'s ring.
     /// </remarks>
     public bool AcceptBalance { get; init; }
 }

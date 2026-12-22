@@ -46,7 +46,7 @@ public sealed unsafe partial class Reactor
             uint ready = _ring.CqReady();
             if (_acceptFleet is not null)
             {
-                PublishBacklog(ready);
+                PublishBehind(ready);
             }
             if (_incremental)
             {
