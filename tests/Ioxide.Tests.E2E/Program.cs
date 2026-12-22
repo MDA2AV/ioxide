@@ -33,20 +33,12 @@ internal static class Program
         SlotTests.Register(runner);
         PooledReturnTests.Register(runner);
         HandlerRefTests.Register(runner);
-        MoveTests.Register(runner);
-        MoveHostTests.Register(runner);
-        MoveEndTests.Register(runner);
-        MoveStopTests.Register(runner);
-        MoveStreamTests.Register(runner);
-        MoveFlushTests.Register(runner);
-        MoveFlushStormTests.Register(runner);
-        MoveSendTests.Register(runner);
-        MovePickupTests.Register(runner);
-        RebalanceTests.Register(runner);
-        MoveClientTests.Register(runner);
+        RingPoolTests.Register(runner);
         PipeReaderContractTests.Register(runner);
         WriteContractTests.Register(runner);
         AdapterEndTests.Register(runner);
+        OffReactorPipeFlushTests.Register(runner);
+        OffReactorFlushTests.Register(runner);
         SegmentedIovLimitTests.Register(runner);
         PipeValidityTests.Register(runner);
         TcpTimeoutTests.Register(runner);
@@ -94,15 +86,9 @@ internal static class Program
         H3CriticalStreamTests.Register(runner);
         H3AlpnTests.Register(runner);
         Http2BodyTests.Register(runner);
-        MoveHttp2Tests.Register(runner);
-        MoveWrappedHttp2Tests.Register(runner);
-        MoveWrappedTlsHttp2Tests.Register(runner);
-        MoveHttp2OverPipesTests.Register(runner);
-        MoveHttp2GivenHostTests.Register(runner);
         Http2StreamedFaultTests.Register(runner);
         Http2BufferedFaultTests.Register(runner);
         Http2PeerGoAwayWireTests.Register(runner);
-        Http2KeepAliveLimitTests.Register(runner);
         StreamedPeerGoneTests.Register(runner);
         EarlyAnswerTests.Register(runner);
         Http3EarlyAnswerTests.Register(runner);
@@ -119,6 +105,8 @@ internal static class Program
         OffReactorStreamTests.Register(runner);
         OffReactorH2FixTests.Register(runner);
         OffReactorH2EarlyFlushTests.Register(runner);
+        Http2HostedPipeTests.Register(runner);
+        Http2BusyReactorTests.Register(runner);
         OffReactorH3FixTests.Register(runner);
 
         return runner.Summary();

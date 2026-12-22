@@ -235,9 +235,9 @@ public sealed partial class Http2Connection
 
         if (!open)
         {
-            if (_goingAway)
+            if (_peerGoingAway)
             {
-                // A stream opened once the connection is going away would hold it open while it closes. Its block
+                // A stream opened after the client's GOAWAY would hold open a connection that is closing. Its block
                 // is decoded aside, as HPACK must be, and it is reset with REFUSED_STREAM, which tells the client
                 // that nothing of it was processed, so it may send it again on another connection (RFC 9113 8.7).
                 _discardBlock.StreamId = header.StreamId;
@@ -263,11 +263,6 @@ public sealed partial class Http2Connection
             // Only the block that opens a stream can say there is no body. An END_STREAM on a later
             // one ends trailers, which come after a body, empty or not.
             pending.HasBody = (header.Flags & FrameFlags.EndStream) == 0;
-
-            if (!_limitReached && _connection?.CountRequest() == true)
-            {
-                GoAwayAtLimit();
-            }
         }
         else if (pending!.RequestEnded)
         {
@@ -879,14 +874,6 @@ public sealed partial class Http2Connection
         }
         if ((header.Flags & FrameFlags.Ack) != 0)
         {
-            // The keep-alive limit's PING, back behind its GOAWAY: the client has read that and opens no more streams. The
-            // last it opened is named, one it opens anyway is refused, and the connection closes once they are done.
-            if (_limitReached && !_goingAway && BinaryPrimitives.ReadUInt64BigEndian(payload) == LimitPing)
-            {
-                _lastStream = _highestStream;
-                StageGoAway(_lastStream, Http2Error.NoError);
-                _goingAway = true;
-            }
             return;
         }
 
@@ -926,7 +913,7 @@ public sealed partial class Http2Connection
             return;
         }
 
-        _goingAway = true;
+        _peerGoingAway = true;
     }
 
     private void HandleRstStream(in FrameHeader header, ReadOnlySpan<byte> payload)

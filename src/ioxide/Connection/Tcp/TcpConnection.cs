@@ -6,6 +6,14 @@ namespace ioxide;
 
 public sealed unsafe partial class TcpConnection
 {
+    private readonly Reactor _reactor;
+
+    /// <summary>
+    /// The reactor serving this connection, whose table it is in, for the object's every life:
+    /// <c>await new ReactorSwitch(connection.Reactor)</c> gets back to it from any thread.
+    /// </summary>
+    public Reactor Reactor => _reactor;
+
     public int ClientFd { get; private set; }
 
     // Where the reactor's table holds this connection, and what the tags of its operations name: taken at
@@ -14,33 +22,6 @@ public sealed unsafe partial class TcpConnection
 
     /// <summary>The listener port this connection was accepted on; set per accept.</summary>
     public ushort ListenerPort { get; internal set; }
-
-    // The reactor's NowMs at accept, and the requests counted since, up to the limit: the connection's keep-alive limit
-    // (CountRequest).
-    internal long AcceptedMs;
-    private int _requests;
-
-    /// <summary>
-    /// Counts a request on this connection, and says whether it is to be the last: true once the connection has counted
-    /// <see cref="TcpOptions.MaxRequestsPerConnection"/>, this one included, or is
-    /// <see cref="TcpOptions.MaxConnectionAgeMs"/> old, and from then on. With neither set, the default, it is false.
-    /// </summary>
-    /// <remarks>
-    /// For the protocol on the connection, from its handler, once per request: ioxide itself never ends a connection for
-    /// it. An HTTP/1 server answers a request that is the last with <c>Connection: close</c>, and ends the connection after
-    /// that answer as for a client's <c>Connection: close</c>: its handler returns, and the FIN follows what it flushed.
-    /// <c>ioxide.http2</c> counts each stream, and at the last sends GOAWAY.
-    /// </remarks>
-    public bool CountRequest()
-    {
-        TcpOptions tcp = _reactor.Tcp;
-        if (_requests < tcp.MaxRequestsPerConnection)
-        {
-            _requests++;   // up to the limit, where it stays: true from then on, however many follow
-        }
-        return (tcp.MaxRequestsPerConnection > 0 && _requests == tcp.MaxRequestsPerConnection)
-            || (tcp.MaxConnectionAgeMs > 0 && _reactor.NowMs - AcceptedMs >= tcp.MaxConnectionAgeMs);
-    }
 
     /// <summary>
     /// The reader currently holding recv buffers taken out of this connection's queue, if any.
@@ -75,9 +56,8 @@ public sealed unsafe partial class TcpConnection
     internal long ReadParkedMs;
 
     // Shared ring: the reactor's count of buffers handed back when it last restarted this connection's recv parked on
-    // -ENOBUFS. Left from an earlier life on the same reactor it does no harm: by the time a recv of this life finds the
-    // ring empty, every buffer counted up to any earlier count has been published and taken. One that arrives from another
-    // reactor starts at 0 (ArriveOn): its mark counted that reactor's buffers.
+    // -ENOBUFS. Left from an earlier life it does no harm: by the time a recv of this life finds the ring empty, every
+    // buffer counted up to any earlier count has been published and taken.
     internal long StarvedRestartMark;
 
     // The last sweep that found a flush in flight. Nothing stamps a flush's completion - that is
@@ -132,9 +112,9 @@ public sealed unsafe partial class TcpConnection
     // The accept-time binding, past the setter: a 0 here is SendWaitAll off, not kTLS, so ZeroCopySend stays.
     internal void BindSendOpFlags(uint opFlags) => _sendOpFlags = opFlags;
 
-    // Which life of this object: the next number on every Clear(), so no two lives share one whichever reactors they
-    // were on. The low 16 bits serve as the IVTS token so stale awaiters from a previous pool life are detectable.
-    private int _generation = 1;
+    // A new value per life from the reactor, at construction and on Clear(), so no two lives share one; the low
+    // 16 bits serve as the IVTS token so stale awaiters from a previous pool life are detectable.
+    private int _generation;
 
     // Two owners: the reactor (recv side) and the handler. Init 2 on accept; teardown
     // runs only at 0, so a connection is never recycled under a live handler.
@@ -146,6 +126,7 @@ public sealed unsafe partial class TcpConnection
     public TcpConnection(Reactor reactor, int fd, int writeSlabSize = 1024 * 16, int recvQueueEntries = 128, WriteOverflowStrategy overflow = WriteOverflowStrategy.Grow)
     {
         _reactor = reactor;
+        _generation = reactor.NextTcpGeneration();
         ClientFd = fd;
         _writeSlabSize = writeSlabSize;
         _baseSlabSize = writeSlabSize;
@@ -201,9 +182,9 @@ public sealed unsafe partial class TcpConnection
     /// </remarks>
     public void Abort() => Abort(Generation);
 
-    // Posted to the reactor serving the connection, wherever it has moved, which ends it if it is still in that life.
-    // A stopped reactor drops it, unless the connection had gone on to one that hasn't stopped: a stop ends its own.
-    internal void Abort(int generation) => RingHost.ScheduleOnReactor(s_abort, (this, generation));
+    // Posted to the connection's reactor, which ends it if it is still in that life. A stopped reactor drops it: a stop
+    // ends its own.
+    internal void Abort(int generation) => _reactor.ScheduleOnReactor(s_abort, (this, generation));
 
     private static readonly Action<object?> s_abort = static order =>
     {
@@ -280,6 +261,9 @@ public sealed unsafe partial class TcpConnection
     // The FIN is made, deferred or suppressed: no close_notify can go ahead of it any more.
     internal bool WriteSideEnded => Volatile.Read(ref _writeShutdown) != 0;
 
+    // A write shutdown waits for a flush (ShutdownWrite): the tick makes it once that flush is over.
+    internal bool WriteShutdownDeferred => Volatile.Read(ref _writeShutdown) == 2;
+
     /// <summary>
     /// Half-close, <c>shutdown(SHUT_WR)</c>: the peer gets a FIN once what has been flushed is out, and
     /// the connection stays - its read side open, its descriptor still released when the handler's task ends.
@@ -295,7 +279,7 @@ public sealed unsafe partial class TcpConnection
         }
         else if (Interlocked.CompareExchange(ref _writeShutdown, 2, 0) == 0)   // not over one made, suppressed or already deferred
         {
-            _reactor.DeferWriteShutdown(Slot, TagGen);
+            _reactor.DeferWriteShutdown(Slot, Generation);
         }
     }
 
@@ -317,8 +301,7 @@ public sealed unsafe partial class TcpConnection
         return true;
     }
 
-    // A pipe writer's Complete: what is staged is sent, or dropped for a faulted end. Any thread: off the reactor its flush
-    // is one asked for there.
+    // A pipe writer's end: what is staged is sent, or dropped for a faulted end. Reactor thread.
     internal void SendOrDropStaged(bool send)
     {
         if (FlushOutstanding)
@@ -472,8 +455,7 @@ public sealed unsafe partial class TcpConnection
     internal void Clear()
     {
         // Bump generation first so stale IVTS tokens resolve to Closed()/no-op.
-        Interlocked.Increment(ref _generation);
-        ClearMove();
+        Interlocked.Exchange(ref _generation, _reactor.NextTcpGeneration());
 
         // Normally empty already: the teardown's MarkClosed delivered to any read or flush parked here.
         Volatile.Write(ref _readWaiter, null);
@@ -527,7 +509,6 @@ public sealed unsafe partial class TcpConnection
         IncrementalMode = false;
         SendOpFlags = 0x100;   // MSG_WAITALL; a kTLS connection re-sets this per handshake
         ListenerPort = 0;
-        _requests = 0;
     }
 
     public void Dispose()

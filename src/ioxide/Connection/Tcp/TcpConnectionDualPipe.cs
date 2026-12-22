@@ -5,20 +5,18 @@ namespace ioxide;
 public sealed class TcpConnectionDualPipe : IRingHostedPipe
 {
     private readonly TcpConnectionPipeReader _input;
+    private readonly Reactor _reactor;
 
     public PipeReader Input => _input;
     public PipeWriter Output { get; }
 
-    /// <summary>The connection this is a pipe over.</summary>
-    public TcpConnection Connection { get; }
-
-    /// <summary>The host that serves the pipe: the connection's <see cref="TcpConnection.RingHost"/>.</summary>
-    public IRingHost RingHost => Connection.RingHost;
+    /// <summary>The host that serves the pipe: the connection's <see cref="TcpConnection.Reactor"/>.</summary>
+    public IRingHost RingHost => _reactor;
 
     public TcpConnectionDualPipe(TcpConnection connection)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        Connection = connection;
+        _reactor = connection.Reactor;
         _input = new TcpConnectionPipeReader(connection);
         Output = new TcpConnectionPipeWriter(connection);
     }

@@ -9,7 +9,8 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// What a pipe adapter does with what was written last: bytes a <see cref="TcpConnectionPipeWriter"/> was given and never
-/// flushed when its pipe is completed (#676).
+/// flushed when its pipe is completed (#676). Completed from another thread, its end is posted to the reactor, behind
+/// whatever was asked of the connection before it: an abort asked for first runs first, and the bytes go unsent.
 /// </summary>
 /// <remarks>
 /// Every handler ignores its first connection when that connection sends nothing and closes: TestServer proves a port
@@ -29,6 +30,93 @@ internal static class AdapterEndTests
         {
             Assert.Equal("hello", ServeAndComplete(flushFirst: true));
         });
+
+        // From another thread, while the reactor is busy: what the test asks of the connection is posted, and run in that
+        // order once the reactor is back.
+        runner.Test("pipe: bytes written and not flushed, then the writer completed from another thread while its reactor is busy: the peer gets them, then the FIN", () =>
+            Assert.Equal("push", EndedFromAnotherThread((_, pipe) => pipe.Output.Complete())));
+
+        runner.Test("pipe: bytes written and not flushed, then the writer completed and its flush cancelled from another thread while its reactor is busy: the peer gets them, then the FIN", () =>
+            Assert.Equal("push", EndedFromAnotherThread((_, pipe) =>
+            {
+                pipe.Output.Complete();
+                pipe.Output.CancelPendingFlush();
+            })));
+
+        runner.Test("pipe: bytes written and not flushed, then the connection aborted and the writer completed from another thread while its reactor is busy: the abort runs first, and the peer gets the FIN alone", () =>
+            Assert.Equal("", EndedFromAnotherThread((conn, pipe) =>
+            {
+                conn.Abort();
+                pipe.Output.Complete();
+            })));
+
+        runner.Test("pipe: bytes written and not flushed, then its flush cancelled and the writer completed from another thread while its reactor is busy: the cancel's abort runs first, and the peer gets the FIN alone", () =>
+            Assert.Equal("", EndedFromAnotherThread((_, pipe) =>
+            {
+                pipe.Output.CancelPendingFlush();
+                pipe.Output.Complete();
+            })));
+
+        runner.Test("pipe: bytes written and not flushed, then its read cancelled and the writer completed from another thread while its reactor is busy: the cancel's abort runs first, and the peer gets the FIN alone", () =>
+            Assert.Equal("", EndedFromAnotherThread((_, pipe) =>
+            {
+                pipe.Input.CancelPendingRead();
+                pipe.Output.Complete();
+            })));
+    }
+
+    /// <summary>
+    /// "push" written to a dual pipe from the test's thread and not flushed, and then <paramref name="end"/> from there, with
+    /// the reactor held, while the connection's handler waits in a read. Returns everything the client read until the
+    /// connection ended: "(reset)" after it if it was reset, "(still open)" if it had not ended 5 s on.
+    /// </summary>
+    private static string EndedFromAnotherThread(Action<TcpConnection, TcpConnectionDualPipe> end)
+    {
+        TcpConnectionDualPipe? pipe = null;
+        using var fleet = new MoveFleet(1, async conn =>
+        {
+            TcpConnectionDualPipe own = pipe = new TcpConnectionDualPipe(conn);
+            ReadResult read;
+            do
+            {
+                read = await own.Input.ReadAsync();
+                own.Input.AdvanceTo(read.Buffer.End);
+            }
+            while (!read.IsCompleted);
+        });
+        (Socket client, TcpConnection conn) = fleet.Connect();
+        Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn), 5_000), "the handler never got to wait");
+
+        using (Moves.Hold(fleet.A))
+        {
+            pipe!.Output.Write("push"u8);
+            end(conn, pipe);
+        }
+        return ReadToEnd(client);
+    }
+
+    private static string ReadToEnd(Socket client)
+    {
+        client.ReceiveTimeout = 5_000;
+        var got = new MemoryStream();
+        var buffer = new byte[64];
+        try
+        {
+            int n;
+            while ((n = client.Receive(buffer)) > 0)
+            {
+                got.Write(buffer, 0, n);
+            }
+        }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset)
+        {
+            return Encoding.ASCII.GetString(got.ToArray()) + " (reset)";
+        }
+        catch (SocketException e) when (e.SocketErrorCode is SocketError.TimedOut or SocketError.WouldBlock)
+        {
+            return Encoding.ASCII.GetString(got.ToArray()) + " (still open)";
+        }
+        return Encoding.ASCII.GetString(got.ToArray());
     }
 
     /// <summary>

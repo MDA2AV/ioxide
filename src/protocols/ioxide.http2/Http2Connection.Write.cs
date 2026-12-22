@@ -207,7 +207,7 @@ public sealed partial class Http2Connection
         }
         else if (_completeWhenSent && !_flushing && !_disposed)
         {
-            // The GOAWAY of the graceful close is sent, with nothing queued behind it (CloseIfDrained). Completing
+            // The GOAWAY of the close after the client's is sent, with nothing queued behind it (CloseIfDrained). Completing
             // the output ends the writing: over ioxide's pipes a FIN after what was sent, over TLS behind a close_notify.
             // Nothing more goes out. The read side stays open: the read loop ends at the client's next frame.
             _completeWhenSent = false;
@@ -352,37 +352,14 @@ public sealed partial class Http2Connection
 
     private void GoAway(uint errorCode)
     {
-        // RFC 9113 6.8: the highest stream that was or might be processed, so the client knows which of its requests it may
-        // retry elsewhere. Refused ones are among them, and REFUSED_STREAM already said so. Never past what an earlier
-        // GOAWAY named, which the client may have acted on.
-        StageGoAway(Math.Min(_highestStream, _lastStream), errorCode);
-        _failed = true;
-    }
-
-    // The opaque data of the keep-alive limit's PING, by which its ACK is known.
-    private const ulong LimitPing = 0x696F786964654B41;   // "ioxideKA"
-
-    // The keep-alive limit is reached (TcpConnection.CountRequest), and the connection shuts down as RFC 9113 6.8 asks: a
-    // GOAWAY naming no stream yet tells the client to open no more, and the PING behind it comes back once the client has
-    // read it, behind any stream it opened meanwhile. Those are served, and the ACK names the last of them (HandlePing).
-    private void GoAwayAtLimit()
-    {
-        _limitReached = true;
-        StageGoAway(int.MaxValue, Http2Error.NoError);
-
-        Span<byte> ping = stackalloc byte[FrameHeader.Size + 8];
-        new FrameHeader(8, FrameType.Ping, FrameFlags.None, 0).Write(ping);
-        BinaryPrimitives.WriteUInt64BigEndian(ping[FrameHeader.Size..], LimitPing);
-        Stage(ping);
-    }
-
-    private void StageGoAway(int lastStream, uint errorCode)
-    {
         Span<byte> frame = stackalloc byte[FrameHeader.Size + 8];
         new FrameHeader(8, FrameType.GoAway, FrameFlags.None, 0).Write(frame);
-        BinaryPrimitives.WriteUInt32BigEndian(frame[FrameHeader.Size..], (uint)lastStream);
+        // RFC 9113 6.8: the highest stream that was or might be processed, so the client knows which of its
+        // requests it may retry elsewhere. Refused ones are among them, and REFUSED_STREAM already said so.
+        BinaryPrimitives.WriteUInt32BigEndian(frame[FrameHeader.Size..], (uint)_highestStream);
         BinaryPrimitives.WriteUInt32BigEndian(frame[(FrameHeader.Size + 4)..], errorCode);
         Stage(frame);
+        _failed = true;
     }
 
     private static readonly byte[] StatusName = ":status"u8.ToArray();
@@ -536,7 +513,7 @@ public sealed partial class Http2Connection
             _responseWindows.Remove(writer.StreamId);
             _writerPool.Push(writer);
 
-            if (_goingAway)
+            if (_peerGoingAway)
             {
                 CloseIfDrained();   // the rest went out once credited, which may come long after its stream was retired
             }

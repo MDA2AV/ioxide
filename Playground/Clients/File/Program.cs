@@ -301,10 +301,7 @@ static async Task SendSlabAsync(TcpConnection conn, TlsSession? tls, AssetCache.
 // Buffer path: read into a reader buffer, then move those bytes on. The copy into the slab stands in
 // for the transform a TLS connection does here instead - tls.Write(conn, reader.Buffer[..n]), which
 // encrypts into the slab. Files bigger than the buffer take several reads at advancing offsets,
-// one flush each.
-//
-// The reader is rented from the reactor this request runs on: with TcpOptions.Rebalance a
-// connection can change reactors at a read, and its next rent takes the readers of the one it is on.
+// one flush each. The reader is rented from the pool of the reactor this request runs on.
 static async Task SendBufferedAsync(TcpConnection conn, TlsSession? tls, AssetCache.Asset asset)
 {
     AssetReader reader = await RingPool<AssetReader>.RentAsync();
