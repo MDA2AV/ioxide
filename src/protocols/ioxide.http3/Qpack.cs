@@ -256,9 +256,8 @@ internal static class Qpack
             }
         }
 
-        // Bucketed by name length. A per-header linear scan of every distinct name is far too
-        // expensive at this request rate - it cost about 6% of throughput - and length alone
-        // narrows 50-odd candidates down to one or two.
+        // Bucketed by name length: a per-header linear scan of every distinct name is far too
+        // expensive at this request rate, and length alone narrows 50-odd candidates down to one or two.
         int longest = 0;
 
         foreach ((byte[] name, int _, List<(byte[] Value, int Index)> _) in byName)

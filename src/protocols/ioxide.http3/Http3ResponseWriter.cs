@@ -8,11 +8,6 @@ namespace ioxide.http3;
 /// The write half of a STREAMED response: the handler pushes body bytes as it produces them, and
 /// each flush becomes a DATA frame on the wire.
 ///
-/// This is a push, not a pull. Owning the framing means a chunk can simply be sent - build
-/// <c>[0x00][varint length][payload]</c> and hand it to the QUIC stream - with no data-reader
-/// callback to answer, nothing to defer, and no buffer whose lifetime a library dictates. QUIC
-/// streams are independent, so nothing has to be interleaved with other responses either.
-///
 /// It is an <see cref="IBufferWriter{T}"/> on purpose: that is the shape a serializer, a file
 /// copy or a framework's response sink already writes into, so streaming through it needs no
 /// adapter.
@@ -295,11 +290,7 @@ public sealed class Http3ResponseWriter : IBufferWriter<byte>
         _staging = grown;
     }
 
-    /// <summary>
-    /// Take this writer for another stream, keeping its buffer. A writer and its staging block
-    /// carry nothing stream-specific once reset, and allocating both per response is what made the
-    /// nghttp3 streamed path heavier than its buffered one.
-    /// </summary>
+    /// <summary>Take this writer for another stream, keeping its buffer.</summary>
     internal void Reset(long streamId)
     {
         _streamId = streamId;
