@@ -714,11 +714,7 @@ public sealed partial class Http3Connection
             catch (Exception e)
             {
                 Console.Error.WriteLine($"[ioxide.http3] IOX-H3-001 request handler faulted: {e.GetBaseException().Message}");
-                RetireBody(rs);
-                Submit(sid, new Http3Response { Status = 500 });
-                StopReadingIfAnsweredEarly(rs);
-                Recycle(rs);
-                continue;
+                pending = new ValueTask<Http3Response>(new Http3Response { Status = 500 });
             }
 
             if (pending.IsCompletedSuccessfully)
