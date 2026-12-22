@@ -160,19 +160,20 @@ public sealed record TcpOptions
     public int SendTimeoutMs { get; init; } = 60_000;
 
     /// <summary>
-    /// Lets a busy reactor hand a socket it accepts to a less busy one made from the same <see cref="ServerConfig"/> object,
-    /// which sets the connection up and runs its handler, a TLS handshake included, from the start. Null, the default,
-    /// leaves every connection on the reactor the kernel gave it to. Reactors made from a copy of the config, even an equal
-    /// one (<c>config with { ... }</c>), are another server, and balance only among themselves.
+    /// Lets a reactor hand a socket it accepts to another made from the same <see cref="ServerConfig"/> object that is less
+    /// than half as far behind, which sets the connection up and runs its handler, a TLS handshake included, from the start.
+    /// Off, the default, leaves every connection on the reactor the kernel gave it to. Reactors made from a copy of the
+    /// config, even an equal one (<c>config with { ... }</c>), are another server, and balance only among themselves.
     ///
-    /// The kernel spreads new connections over the reactors by a hash of their addresses, whatever each one's load.
-    /// <see cref="AcceptBalanceOptions"/> says when a reactor hands a socket on, and to which one.
+    /// The kernel spreads new connections over the reactors by a hash of their addresses, whatever each one's load. With this
+    /// on, the reactor that accepts one looks at one other, each in turn, and compares how far behind the two are: the
+    /// completions a reactor found waiting at its last pass, plus one for each millisecond the pass before that ran, plus the
+    /// sockets handed to it since. A server with little to do hands almost nothing on.
     /// </summary>
     /// <remarks>
-    /// In incremental mode a socket goes only to a reactor that had a group id left at its last tick
-    /// (<see cref="IncrementalOptions.MaxConnections"/>). One whose last id went in the meantime closes the socket, as it
-    /// does one it accepts at the cap. On the shared ring, from Linux 6.8, it goes only to one that had more than
-    /// <see cref="AcceptBalanceOptions.MinFreeBuffersPercent"/> of its buffers free.
+    /// It places new connections only: one placed stays where it is, however busy it turns. A reactor that is stopping, that
+    /// has recvs waiting for a buffer, or in incremental mode less than an eighth of
+    /// <see cref="IncrementalOptions.MaxConnections"/> left, is handed nothing, and hands on what it accepts to one with room.
     /// </remarks>
-    public AcceptBalanceOptions? AcceptBalance { get; init; }
+    public bool AcceptBalance { get; init; }
 }

@@ -377,7 +377,7 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    // Accept, both modes. A reactor busy enough hands the socket to a less busy one (TcpOptions.AcceptBalance).
+    // Accept, both modes. The socket may go to a reactor less far behind (TcpOptions.AcceptBalance).
     private void OnTcpAcceptCompletion(int listenFd, int res, bool more)
     {
         // From the stop on nothing is accepted, nor a listener armed again: the stop closed them.
@@ -394,7 +394,7 @@ public sealed unsafe partial class Reactor
         {
             _acceptPauseReported = false;
             ushort port = PortOf(listenFd);
-            if (_balancer is not { Giving: true } || !ForwardAccept(res, port))
+            if (_loadCard is null || !ForwardAccept(res, port))
             {
                 StartConnection(res, port);
             }
@@ -424,7 +424,7 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    // A socket accepted here, or by a busier reactor that handed it here, becomes a connection of this reactor's, and its
+    // A socket accepted here, or by a reactor further behind that handed it here, becomes a connection of this reactor's, and its
     // handler starts. The mode branch picks the buffer-ring wiring; _incremental is readonly for the reactor's lifetime,
     // so it predicts perfectly.
     private void StartConnection(int clientFd, ushort port)
@@ -473,7 +473,6 @@ public sealed unsafe partial class Reactor
         conn.ListenerPort = port;
         conn.BindSendOpFlags(_sendOpFlags);   // TcpOptions.SendWaitAll; the kTLS handoff clears it
         SubmitRecvMultishot(conn, (ushort)conn.Generation, bgid);
-        _loadCard?.CountStarted();
 
         _ = RunHandlerAsync(conn);
     }

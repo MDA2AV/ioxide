@@ -319,7 +319,10 @@ public sealed unsafe partial class Reactor
     public void Stop()
     {
         _stopRequested = true;
-        _loadCard?.Stopping = true;   // the others hand it no more sockets (TcpOptions.AcceptBalance)
+        if (_loadCard is not null)
+        {
+            Volatile.Write(ref _loadCard.Backlog, LoadCard.NoRoom);   // the others hand it no more sockets
+        }
 
         // Wake a loop parked in io_uring_enter so it observes the flag promptly. Writing the eventfd is
         // the only ring-adjacent action safe off the reactor thread. WakeFdWrite skips a _wakeFd Run() has

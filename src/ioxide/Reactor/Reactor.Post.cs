@@ -73,7 +73,7 @@ public sealed unsafe partial class Reactor
     internal void ScheduleContinuation(Action continuation) => ScheduleOnReactor(ReactorSwitch.Resume, continuation);
 
     // A switch waiting on a stopped reactor resumes on the thread pool, where its GetResult throws, instead of
-    // waiting forever, as does a continuation posted like one (ScheduleContinuation). A socket a busier reactor accepted
+    // waiting forever, as does a continuation posted like one (ScheduleContinuation). A socket another reactor accepted
     // for it is closed. Every other post is dropped: it would never have run.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void DrainStoppedPosts()
@@ -90,7 +90,6 @@ public sealed unsafe partial class Reactor
             else if (item.Callback == StartAccepted)
             {
                 Native.close(((Accepted)item.State!).Fd);
-                Interlocked.Decrement(ref _loadCard!.PendingHandoffs);
             }
         }
     }

@@ -130,20 +130,6 @@ public sealed unsafe partial class Reactor
         // Here rather than at first use, which for most of these is the first accept, inside CQE
         // dispatch, where a bad value ends or hangs the reactor (#102).
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_tcp.WriteSlabSize, "config.Tcp.WriteSlabSize");
-        if (_tcp.AcceptBalance is { } balance)
-        {
-            ArgumentOutOfRangeException.ThrowIfNegative(balance.StartAfterMs, "config.Tcp.AcceptBalance.StartAfterMs");
-            ArgumentOutOfRangeException.ThrowIfNegative(balance.MinLifetimeMs, "config.Tcp.AcceptBalance.MinLifetimeMs");
-            ThrowUnlessPercent(balance.BusyFromPercent, "config.Tcp.AcceptBalance.BusyFromPercent");
-            ThrowUnlessPercent(balance.UnderMeanPercent, "config.Tcp.AcceptBalance.UnderMeanPercent");
-            ThrowUnlessPercent(balance.LighterByPercent, "config.Tcp.AcceptBalance.LighterByPercent");
-            ThrowUnlessPercent(balance.FillPercent, "config.Tcp.AcceptBalance.FillPercent");
-            ThrowUnlessPercent(balance.MinFreeBuffersPercent, "config.Tcp.AcceptBalance.MinFreeBuffersPercent");
-            if (!Enum.IsDefined(balance.Reading))
-            {
-                throw new ArgumentOutOfRangeException("config.Tcp.AcceptBalance.Reading", balance.Reading, "not a LoadReading");
-            }
-        }
         if (config.Incremental is { } incremental)
         {
             ThrowUnlessPow2(incremental.RecvSlots, "config.Incremental.RecvSlots");
@@ -201,12 +187,6 @@ public sealed unsafe partial class Reactor
         {
             throw new ArgumentOutOfRangeException(paramName, value, $"{paramName} ('{value}') must be a power of two.");
         }
-    }
-
-    private static void ThrowUnlessPercent(int value, string paramName)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(value, paramName);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(value, 100, paramName);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
