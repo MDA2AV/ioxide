@@ -56,8 +56,6 @@ internal static class Program
         ReactorStopTests.Register(runner);
         DualStackTlsTests.Register(runner, ktls);
         TlsLetGoBufferTests.Register(runner, ktls);
-        TlsMoveTests.Register(runner, ktls);
-        TlsMoveKtlsTests.Register(runner, ktls);
 
         // The kTLS handoff at its edges: a peer whose FIN came in with its Finished, and where the handshake deadline
         // ends and the receive handoff's own bound begins.

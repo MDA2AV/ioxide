@@ -90,11 +90,10 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
         // another thread encrypts and sends on the reactor, the way a plaintext flush sends from it.
         if (!_conn.Reactor.OnReactorThread)
         {
-            // As a continuation, through the host, which takes it wherever the connection is by then: a reactor that
-            // has stopped, or stops before running it, hands it to the thread pool instead of dropping it, so the caller
-            // hears of the stop rather than waiting forever.
+            // As a continuation: a reactor that has stopped, or stops before running it, hands it to the thread pool
+            // instead of dropping it, so the caller hears of the stop rather than waiting forever.
             _core.Reset();
-            _conn.RingHost.ScheduleOnReactor(ReactorSwitch.Resume, _flushOnReactor);
+            _conn.Reactor.ScheduleContinuation(_flushOnReactor);
             return new ValueTask<FlushResult>(this, _core.Version);
         }
 
@@ -130,17 +129,15 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
         return false;
     }
 
-    // The flush a caller on another thread asked for, posted through the connection's host, which brings it to the
-    // reactor serving the connection. A completion since, by the pipe's dispose, has already committed what was staged.
-    // Anywhere else no reactor will have the connection any more: one stopped before it got here.
+    // The flush a caller on another thread asked for. A completion since, by the pipe's dispose, has already committed
+    // what was staged. On the thread pool, the reactor stopped before it got here.
     private void FlushOnReactor()
     {
         try
         {
-            Reactor reactor = _conn.Reactor;
-            if (reactor.PostsClosed || !reactor.OnReactorThread)
+            if (_conn.Reactor.PostsClosed)
             {
-                _core.SetResult(Stopped());   // SSL_write is that reactor's alone
+                _core.SetResult(Stopped());
             }
             else if (Completed)
             {
@@ -202,10 +199,10 @@ public sealed class TlsEncryptingPipeWriter : PipeWriter, IValueTaskSource<Flush
             }
 
             // Encrypting is the reactor's, so from another thread the end runs there; if the pipe's dispose gets there
-            // first, across a move say, its Complete runs it.
+            // first, its Complete runs it.
             if (Interlocked.CompareExchange(ref _state, Completing, Open) == Open && !_conn.Reactor.OnReactorThread)
             {
-                _conn.RingHost.ScheduleOnReactor(s_complete, this);
+                _conn.Reactor.ScheduleOnReactor(s_complete, this);
                 return;
             }
         }

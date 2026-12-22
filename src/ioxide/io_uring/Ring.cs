@@ -271,6 +271,13 @@ public sealed unsafe class Ring : IDisposable
     /// <summary>Completions the CQ had no room for are held in the kernel until the next enter.</summary>
     internal bool CqOverflowed => (Volatile.Read(ref *_sqFlags) & IORING_SQ_CQ_OVERFLOW) != 0;
 
+    /// <summary>Has the kernel move them into the CQ, submitting nothing and waiting for nothing. False if none came.</summary>
+    internal bool FlushOverflow()
+    {
+        io_uring_enter(_enterFd, 0, 0, IORING_ENTER_GETEVENTS | _enterFlags);
+        return CqReady() > 0;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref readonly IoUringCqe CqeAt(uint i) => ref _cqes[(*_cqHead + i) & _cqMask];
 

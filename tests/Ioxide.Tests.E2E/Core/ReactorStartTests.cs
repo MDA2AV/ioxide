@@ -320,140 +320,117 @@ internal static class ReactorStartTests
             };
         });
 
-        foreach (bool rebalance in new[] { false, true })
+        // A host's reactors share one config, and each makes its own ring, which the kernel can refuse one of and not the
+        // others (RLIMIT_MEMLOCK or the descriptor limit used up by the rings before it). That one's teardown must leave the
+        // others serving, and the stop a host then makes of all it started has to reach it and end.
+        runner.Test("start: a fleet one of whose rings the kernel refused serves on the others, the refused one is a stopped one, and the whole fleet's stop ends", () =>
         {
-            string mode = rebalance ? "Rebalance" : "no Rebalance";
-
-            // A host's reactors share one config, and each makes its own ring, which the kernel can refuse one of and not the
-            // others (RLIMIT_MEMLOCK or the descriptor limit used up by the rings before it). That one never joins the fleet:
-            // its teardown must leave the fleet alone, the others' looks must go over its empty place while they serve, and
-            // the stop a host then makes of all it started has to reach it and end.
-            runner.Test($"start: a fleet one of whose rings the kernel refused serves on the others, the refused one is a stopped one, and the whole fleet's stop ends ({mode})", () =>
+            SkipUnlessRefused();
+            const int Size = 3, Refused = 1;
+            int port = TestServer.NextPort();
+            var config = new ServerConfig
             {
-                SkipUnlessRefused();
-                const int Size = 3, Refused = 1;
-                int port = TestServer.NextPort();
-                var config = new ServerConfig
+                ReactorCount = Size,
+                RecvBufferSize = 4096,
+                RecvSlots = 64,
+                Tcp = new TcpOptions
                 {
-                    ReactorCount = Size,
-                    RecvBufferSize = 4096,
-                    RecvSlots = 64,
-                    Tcp = new TcpOptions
-                    {
-                        Port = (ushort)port,
-                        WriteSlabSize = 4096,
-                        PoolMax = 8,
-                        RecvQueueEntries = 64,
-                        Rebalance = rebalance,
-                        RebalanceIntervalMs = 3 * Reactor.TickMs,   // a look every three ticks, the least there is
-                    },
+                    Port = (ushort)port,
+                    WriteSlabSize = 4096,
+                    PoolMax = 8,
+                    RecvQueueEntries = 64,
+                },
+            };
+
+            WarmUp();
+            int fdsBefore = FdCount.Stable();
+            HashSet<int> devNullsBefore = ExecInheritance.Referring("/dev/null");
+            int ringsBefore = IoUringMappings();
+
+            var faults = new ConcurrentQueue<string>();
+            var reactors = new Reactor[Size];
+            var threads = new Thread[Size];
+            using var started = new CountdownEvent(Size - 1);
+            for (int i = 0; i < Size; i++)
+            {
+                Reactor reactor = reactors[i] = new Reactor(i, config)
+                {
+                    TcpHandle = Handlers.Raw,
+                    OnStart = _ => started.Signal(),
+                    OnFault = (r, e) => faults.Enqueue($"r{r.ShardIndex}: {e.Message}"),
                 };
+                threads[i] = new Thread(() =>
+                {
+                    if (Catch(reactor.Run) is { } e)
+                    {
+                        faults.Enqueue($"r{reactor.ShardIndex}: Run threw past OnFault: {e.GetType().Name}: {e.Message}");
+                    }
+                }) { IsBackground = true, Name = $"refused-fleet-{i}" };
+            }
 
-                WarmUp();
-                int fdsBefore = FdCount.Stable();
-                HashSet<int> devNullsBefore = ExecInheritance.Referring("/dev/null");
-                int ringsBefore = IoUringMappings();
+            // Its config is the others'; more entries than any kernel takes refuse its ring alone.
+            RingEntriesOf(reactors[Refused]) = 65_536;
 
-                var faults = new ConcurrentQueue<string>();
-                var reactors = new Reactor[Size];
-                var threads = new Thread[Size];
-                using var started = new CountdownEvent(Size - 1);
+            try
+            {
+                // The others first, so the refused one is torn down while their fleet runs, a member short.
                 for (int i = 0; i < Size; i++)
                 {
-                    Reactor reactor = reactors[i] = new Reactor(i, config)
+                    if (i != Refused)
                     {
-                        TcpHandle = Handlers.Raw,
-                        OnStart = _ => started.Signal(),
-                        OnFault = (r, e) => faults.Enqueue($"r{r.ShardIndex}: {e.Message}"),
-                    };
-                    threads[i] = new Thread(() =>
-                    {
-                        if (Catch(reactor.Run) is { } e)
-                        {
-                            faults.Enqueue($"r{reactor.ShardIndex}: Run threw past OnFault: {e.GetType().Name}: {e.Message}");
-                        }
-                    }) { IsBackground = true, Name = $"refused-fleet-{i}" };
+                        threads[i].Start();
+                    }
                 }
+                Assert.True(started.Wait(10_000), $"the fleet's other reactors never started: {string.Join("; ", faults)}");
+                threads[Refused].Start();
+                Assert.True(threads[Refused].Join(10_000), "the reactor whose ring was refused never returned from Run");
+                Assert.True(faults.Count == 1 && faults.First().StartsWith($"r{Refused}: ", StringComparison.Ordinal) && faults.First().Contains("32768"),
+                    $"the faults were not the refused ring's alone: {string.Join("; ", faults)}");
 
-                // Its config is the others', so it is of their fleet; more entries than any kernel takes refuse its ring alone.
-                RingEntriesOf(reactors[Refused]) = 65_536;
+                List<string> problems = StoppedProblems(reactors[Refused], there: null);
+                Assert.True(problems.Count == 0, "the fleet's reactor whose ring was refused was left half started: " + string.Join("; ", problems));
 
-                try
+                // The other two serve.
+                for (int i = 0; i < 12; i++)
                 {
-                    // The others first, so the refused one is torn down while their fleet runs, a member short.
-                    for (int i = 0; i < Size; i++)
-                    {
-                        if (i != Refused)
-                        {
-                            threads[i].Start();
-                        }
-                    }
-                    Assert.True(started.Wait(10_000), $"the fleet's other reactors never started: {string.Join("; ", faults)}");
-                    threads[Refused].Start();
-                    Assert.True(threads[Refused].Join(10_000), "the reactor whose ring was refused never returned from Run");
-                    Assert.True(faults.Count == 1 && faults.First().StartsWith($"r{Refused}: ", StringComparison.Ordinal) && faults.First().Contains("32768"),
-                        $"the faults were not the refused ring's alone: {string.Join("; ", faults)}");
-
-                    List<string> problems = StoppedProblems(reactors[Refused], there: null);
-                    Assert.True(problems.Count == 0, "the fleet's reactor whose ring was refused was left half started: " + string.Join("; ", problems));
-
-                    // With Rebalance, on until the fleet has made a look among the requests, and one more after it: the look goes
-                    // over the members, the refused one's place empty, while the other two serve.
-                    long lookBefore = rebalance ? PairedLook(reactors[0]) : 0;
-                    int sinceLook = rebalance ? -1 : 0;   // requests served since the look was seen; -1 before
-                    var watch = Stopwatch.StartNew();
-                    for (int i = 0; i < 12 || sinceLook < 1; i++)
-                    {
-                        Assert.True(watch.ElapsedMilliseconds < 10_000,
-                            $"the fleet made no look in {watch.ElapsedMilliseconds} ms of requests, so none went over the refused one's place");
-                        if (sinceLook < 0 && PairedLook(reactors[0]) != lookBefore)
-                        {
-                            sinceLook = 0;
-                        }
-                        (int status, string body) = Client.Get(port, "/");
-                        Assert.Equal(200, status);
-                        Assert.Equal("ok", body);
-                        if (sinceLook >= 0)
-                        {
-                            sinceLook++;
-                        }
-                        Thread.Sleep(100);
-                    }
-
-                    // As a host stops what it started: every reactor, the one whose ring was refused included.
-                    foreach (Reactor reactor in reactors)
-                    {
-                        reactor.Stop();
-                    }
-                    Assert.True(threads.All(thread => thread.Join(10_000)), "a reactor of the fleet did not stop");
+                    (int status, string body) = Client.Get(port, "/");
+                    Assert.Equal(200, status);
+                    Assert.Equal("ok", body);
                 }
-                finally
+
+                // As a host stops what it started: every reactor, the one whose ring was refused included.
+                foreach (Reactor reactor in reactors)
                 {
-                    foreach (Reactor reactor in reactors)
+                    reactor.Stop();
+                }
+                Assert.True(threads.All(thread => thread.Join(10_000)), "a reactor of the fleet did not stop");
+            }
+            finally
+            {
+                foreach (Reactor reactor in reactors)
+                {
+                    reactor.Stop();
+                }
+                foreach (Thread thread in threads)
+                {
+                    if (thread.ThreadState != System.Threading.ThreadState.Unstarted)
                     {
-                        reactor.Stop();
-                    }
-                    foreach (Thread thread in threads)
-                    {
-                        if (thread.ThreadState != System.Threading.ThreadState.Unstarted)
-                        {
-                            thread.Join(10_000);
-                        }
+                        thread.Join(10_000);
                     }
                 }
+            }
 
-                Assert.True(!Accepts(port), "a listener of the stopped fleet still accepts");
-                Assert.True(faults.Count == 1, $"the stop faulted a reactor: {string.Join("; ", faults)}");
+            Assert.True(!Accepts(port), "a listener of the stopped fleet still accepts");
+            Assert.True(faults.Count == 1, $"the stop faulted a reactor: {string.Join("; ", faults)}");
 
-                HashSet<int> devNulls = ExecInheritance.Referring("/dev/null");
-                devNulls.ExceptWith(devNullsBefore);
-                Assert.True(devNulls.Count == 0, $"the fleet kept /dev/null at {string.Join(", ", devNulls)}, where no start failed with a ring made");
-                int rings = IoUringMappings();
-                Assert.True(rings <= ringsBefore, $"the stopped fleet left {rings - ringsBefore} io_uring mappings");
-                int leaked = FdCount.Stable() - fdsBefore;
-                Assert.True(leaked <= 2, $"the stopped fleet left {leaked} more descriptors open");
-            });
-        }
+            HashSet<int> devNulls = ExecInheritance.Referring("/dev/null");
+            devNulls.ExceptWith(devNullsBefore);
+            Assert.True(devNulls.Count == 0, $"the fleet kept /dev/null at {string.Join(", ", devNulls)}, where no start failed with a ring made");
+            int rings = IoUringMappings();
+            Assert.True(rings <= ringsBefore, $"the stopped fleet left {rings - ringsBefore} io_uring mappings");
+            int leaked = FdCount.Stable() - fdsBefore;
+            Assert.True(leaked <= 2, $"the stopped fleet left {leaked} more descriptors open");
+        });
     }
 
     private static void RegisterRunOnce(Runner runner)
@@ -732,13 +709,6 @@ internal static class ReactorStartTests
     }
 
     private static string Describe(Exception? e) => e is null ? "returned without an exception" : $"threw {e.GetType().Name}: {e.Message}";
-
-    // The last look its Rebalance fleet made (Reactor.Fleet.Paired), whether or not it paired anyone; before it joins, none.
-    private static long PairedLook(Reactor reactor)
-    {
-        object? fleet = typeof(Reactor).GetField("_fleetOf", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(reactor);
-        return fleet is null ? long.MinValue : (long)fleet.GetType().GetField("Paired")!.GetValue(fleet)!;
-    }
 
     // What the thread that ran a reactor finds of it once Run has returned: read before anything else is done there.
     private sealed record ThreadView(bool OnReactorThread, bool Current, string Submitted);
