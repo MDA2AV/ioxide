@@ -92,6 +92,7 @@ internal static class Program
         StreamedPeerGoneTests.Register(runner);
         EarlyAnswerTests.Register(runner);
         Http3EarlyAnswerTests.Register(runner);
+        Http2LateHandlerClientTests.Register(runner);
         QuicStreamingCreditTests.Register(runner);
         Http3BodyTests.Register(runner);
         Http3RequestReuseTests.Register(runner);

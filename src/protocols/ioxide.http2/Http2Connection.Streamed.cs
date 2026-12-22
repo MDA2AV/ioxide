@@ -156,6 +156,23 @@ public sealed partial class Http2Connection
         {
             pending.SendWindow -= body.Length;
         }
+
+        if (endStream && _streamBodies && _streams.TryGetValue(streamId, out PendingRequest? answered))
+        {
+            answered.AnswerEnded = true;
+            CloseIfEnded(answered);
+        }
+    }
+
+    // Once both sides have ended a stream, the client may open another in its place (RFC 9113 5.1.2), so it stops counting
+    // here. Its handler may still be running, and the request is its own until it returns (RetireStream).
+    private void CloseIfEnded(PendingRequest pending)
+    {
+        if (pending.RequestEnded && pending.AnswerEnded)
+        {
+            _streams.Remove(pending.StreamId);
+            RememberClosed(pending.StreamId, ClosedByPeer);
+        }
     }
 
     // True while the read loop still owes a flush. Inside a pass a writer skips its own write and

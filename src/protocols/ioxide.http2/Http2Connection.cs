@@ -586,7 +586,8 @@ public sealed partial class Http2Connection : IDisposable
     /// <summary>
     /// Done with a stream. The buffered path already took it out of <c>_streams</c> when it became
     /// ready; a streamed request is still in there, because DATA frames were arriving the whole
-    /// time the handler ran. Once per dispatched request: it goes back for the next stream.
+    /// time the handler ran, unless both sides have ended it since (<see cref="CloseIfEnded"/>).
+    /// Once per dispatched request: it goes back for the next stream.
     /// A request still arriving is then reset with NO_ERROR, which stops its upload and leaves the client the response (RFC 9113 8.1).
     /// </summary>
     private void RetireStream(PendingRequest pending)
