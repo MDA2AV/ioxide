@@ -1,5 +1,3 @@
-using ioxide;
-
 namespace ioxide.timer;
 
 /// <summary>
