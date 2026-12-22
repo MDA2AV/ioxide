@@ -50,7 +50,7 @@
     <p><code>AssetCache</code> opens every file under a root once (symlinks, hidden and system entries
     are skipped: on Linux any name starting with a dot, so a <code>.well-known/</code> directory is not
     served), keyed by URL path, and keeps
-    just its descriptor, its path and its length at snapshot time - no file bytes, and no HTTP:
+    just its descriptor, its path, and its length and last write time (UTC) at snapshot time - no file bytes, and no HTTP:
     the status line, Content-Type and Content-Length are the handler's to write. Finding a file
     is a dictionary lookup (span-based, straight from the request bytes, no allocation); its body
     is read off the ring on every request.</p>

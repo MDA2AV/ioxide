@@ -48,7 +48,7 @@
     <p>An immutable snapshot of a directory, keyed by URL path. At build time it walks the root and, for
     each file, opens a descriptor (held for the snapshot's lifetime so the raw fd stays valid - one fd
     per file, mind <code>RLIMIT_NOFILE</code>). An entry is an <code>Asset</code>: the descriptor, the
-    absolute path, and the length at build time. No file bytes are read and no response is formatted -
+    absolute path, and the length and last write time (UTC) at build time. No file bytes are read and no response is formatted -
     the caller reads the body off the ring and frames it for its own protocol. A deploy is picked up by
     a reload, not by a stat per request.</p>
     <ul>
@@ -68,8 +68,8 @@
       descriptors closed - only once a reload or <code>Dispose</code> has dropped the live reference and
       the last lease is gone. This is what makes reloads safe (below).</li>
     </ul>
-<p class="src"><b>AssetCache.cs</b> · building the snapshot - one descriptor, path and length per file, no bytes read</p>
-<pre><code class="language-csharp">public readonly record struct Asset(int Fd, string Path, long Length);
+<p class="src"><b>AssetCache.cs</b> · building the snapshot - one descriptor, path, length and last write time per file, no bytes read</p>
+<pre><code class="language-csharp">public readonly record struct Asset(int Fd, string Path, long Length, DateTime LastWriteTimeUtc);
 
 foreach (string path in Directory.EnumerateFiles(RootDir, "*", walk))
 {
@@ -79,7 +79,7 @@ foreach (string path in Directory.EnumerateFiles(RootDir, "*", walk))
     int fd = (int)handle.DangerousGetHandle();
     string key = "/" + Path.GetRelativePath(RootDir, path).Replace('\\', '/');
 
-    _assets[key] = new Asset(fd, path, RandomAccess.GetLength(handle));   // no body read, no header formatted
+    _assets[key] = new Asset(fd, path, RandomAccess.GetLength(handle), File.GetLastWriteTimeUtc(handle));   // no body read, no header formatted
 }</code></pre>
 <p class="src"><b>AssetCache.cs</b> · the hot path - resolve straight from the recv bytes, zero string allocation</p>
 <pre><code class="language-csharp">public bool TryGet(ReadOnlySpan&lt;byte&gt; urlPath, out Asset asset)
