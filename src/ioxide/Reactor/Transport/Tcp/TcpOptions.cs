@@ -172,10 +172,12 @@ public sealed record TcpOptions
     /// </summary>
     /// <remarks>
     /// It places new connections only: one placed stays where it is, however busy it turns. What one asks for shows only while
-    /// it is in use, so not while it is new, nor once it is quiet, not used for three seconds. So a reactor is handed only few
-    /// within three seconds, up to a sixteenth of its connections that are not quiet and eight more, and none while it has more
-    /// quiet ones than the others have on average, an eighth and eight more. Without those limits, where clients connect ahead
-    /// of use, one that looks idle would end up with far more than its share, and be swamped once they all start.
+    /// it is in use, so not while it is new, nor once it is quiet, not used for three seconds. So two limits hold. Of the
+    /// connections it was handed within three seconds, a reactor has at most a sixteenth of those it has that are not quiet,
+    /// and eight more. And it is handed none while it has a twelfth more quiet ones than the reactors have on average, and
+    /// eight more, as long as it was handed that many. Without them, where clients connect ahead of use, a reactor that looks
+    /// idle would end up with far more than its share, and be swamped once they all start. Connections in light use for long
+    /// that then all turn busy at once can still do that to it.
     ///
     /// It works among the reactors that <see cref="ServerConfig.ReactorCount"/> covers, so not at its default of 1. In
     /// incremental mode one with <see cref="IncrementalOptions.MaxConnections"/> open is handed nothing, and hands all it

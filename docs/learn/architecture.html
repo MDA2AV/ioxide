@@ -175,10 +175,16 @@
     as well as a long queue, the one that holds the reactor up right now included. A server with little to do hands few
     on.</p>
     <p>All that says what a reactor has to do now, and nothing of what a connection will ask for that is new, or that is
-    quiet: not used for three seconds. So a reactor is handed only few within three seconds, up to a sixteenth of its
-    connections that are not quiet and eight more, and none while it has more quiet ones than the others have on average, an
-    eighth and eight more. Without those limits, where clients connect ahead of use, a reactor that looks idle would end up
-    with far more than its share, and be swamped once they all start.</p>
+    quiet: not used for three seconds. So two limits hold:</p>
+    <ul>
+      <li>Of the connections it was handed within three seconds, a reactor has at most a sixteenth of those it has that are
+      not quiet, and eight more.</li>
+      <li>It is handed none while it has a twelfth more quiet ones than the reactors have on average, and eight more, as long
+      as it was handed that many.</li>
+    </ul>
+    <p>Without them, where clients connect ahead of use, a reactor that looks idle would end up with far more than its share,
+    and be swamped once they all start. Connections in light use for long that then all turn busy at once can still do that
+    to it.</p>
     <p>In incremental mode a reactor with its <code>MaxConnections</code> open would have to close what it accepts. It is
     handed nothing, and hands all it accepts to the one it looks at if that has room, whatever the limits. One that is
     stopping is handed nothing either, nor is one that has run out of buffers in the shared ring. Only the descriptor

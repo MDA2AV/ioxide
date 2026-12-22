@@ -95,7 +95,7 @@ public sealed unsafe partial class Reactor
         }
 
         long now = Native.MonotonicMs;
-        int quiet = 0;
+        int quiet = 0, quietHandedOver = 0;
 
         foreach (TcpConnection? conn in _slots.AsSpan(0, _slotsUsed))
         {
@@ -118,6 +118,7 @@ public sealed unsafe partial class Reactor
             if (_acceptFleet is not null && IsQuiet(conn, now))
             {
                 quiet++;
+                quietHandedOver += conn.HandedOverMs != 0 ? 1 : 0;
             }
 
             // Sending, so not waiting on the peer: only the send clock applies, and the read clock
@@ -141,7 +142,7 @@ public sealed unsafe partial class Reactor
 
         if (_acceptFleet is not null)
         {
-            PublishQuiet(quiet);
+            PublishQuiet(quiet, quietHandedOver);
         }
         CloseCondemnedStarved();
     }

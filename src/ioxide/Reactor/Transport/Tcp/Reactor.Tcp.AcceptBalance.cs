@@ -10,9 +10,9 @@ namespace ioxide;
 /// handler.
 ///
 /// How far behind a reactor is tells what it has to do now, and nothing of what a connection will bring that is new, or
-/// quiet for now. So a reactor is handed few within a few seconds, and none while it has more quiet ones than the others
-/// (MayTake). Where clients connect ahead of use, one that looks idle would else end up with far more than its share, and
-/// be swamped once they all start.
+/// quiet for now. So a reactor has only so many new ones from others at a time, and is handed none while those it was
+/// handed give it more quiet ones than the rest have (MayTake). Where clients connect ahead of use, one that looks idle
+/// would else end up with far more than its share, and be swamped once they all start.
 /// </summary>
 public sealed unsafe partial class Reactor
 {
@@ -45,9 +45,9 @@ public sealed unsafe partial class Reactor
     // Its new ones, and the sockets on their way to it.
     private int _handedLately;
 
-    // How many of its connections were quiet at its last tick, and of the fleet's reactors on average.
+    // How many of its connections were quiet at its last tick, and whether it has its fill of them (PublishQuiet).
     private int _quiet;
-    private int _quietAverage;
+    private bool _quietFull;
 
     // The other it looked at last, by ShardIndex.
     private int _lookedAt;
@@ -98,12 +98,12 @@ public sealed unsafe partial class Reactor
     private bool HasRoom => !_incremental || _freeGids!.Count > 0;
 
     // Whether it may be handed one. Not while recvs wait for buffers of the shared ring: the new connection's would too. Not
-    // when as many as a sixteenth of its connections that are not quiet, and eight more, came that way lately: those opened
-    // together are often busy together. Nor with an eighth more quiet ones than the average, and eight more.
+    // while those that came that way lately are a sixteenth of its connections that are not quiet, and eight more: what is
+    // opened together is often busy together. Nor with its fill of quiet ones.
     private bool MayTake
         => (_incremental || _recvStarved.Count == 0)
            && Volatile.Read(ref _handedLately) < (TcpLive - _quiet) / 16 + 8
-           && _quiet < _quietAverage + _quietAverage / 8 + 8;
+           && !_quietFull;
 
     // How far behind it is: the further the longer its pass has run.
     private long BehindUsAt(long nowMs)
@@ -123,7 +123,7 @@ public sealed unsafe partial class Reactor
             return false;   // not running, or it would close it
         }
 
-        // Without room here it goes there whatever the limit, and however far behind that one is.
+        // Without room here it goes there whatever the limits, and however far behind that one is.
         if (HasRoom && (!other.MayTake || other.BehindUsAt(Native.MonotonicMs) + MinGainUs > _behindUs))
         {
             return false;
@@ -168,15 +168,17 @@ public sealed unsafe partial class Reactor
 
     private void NoLongerNew(TcpConnection conn)
     {
-        if (conn.HandedOverMs != 0)
+        if (conn.HandedOverMs > 0)
         {
-            conn.HandedOverMs = 0;
+            conn.HandedOverMs = -1;
             Interlocked.Decrement(ref _handedLately);
         }
     }
 
-    // On every tick, for the others to read.
-    private void PublishQuiet(int quiet)
+    // On every tick, for the others to read: how many of its connections are quiet, and whether that is its fill of them, a
+    // twelfth more than the reactors have on average and eight more. Only if it was handed as many: where one has few of its
+    // own, as after a restart, the average is low, and the others have done nothing for theirs to be too many.
+    private void PublishQuiet(int quiet, int handedOver)
     {
         _quiet = quiet;
         long all = 0;
@@ -189,6 +191,7 @@ public sealed unsafe partial class Reactor
                 running++;
             }
         }
-        _quietAverage = (int)(all / Math.Max(1, running));
+        int average = (int)(all / Math.Max(1, running));
+        _quietFull = Math.Min(handedOver, quiet - average) >= average / 12 + 8;
     }
 }
