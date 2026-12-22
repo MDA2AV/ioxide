@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using ioxide;
@@ -234,12 +235,90 @@ internal static class StopParkedTests
             AfterTheStop((_, reactor) => new RingTimer(reactor).DelayAsync(1).AsTask(), "DelayAsync");
         });
 
+        // The stop asked for, and its reactor held short of it: the connection is still open, and the file read's submit is
+        // refused. Once the stop has closed the connection a file read is told so (-EPIPE) and submits nothing.
+        runner.Test("stop: a file read from another thread that a stopping reactor refuses throws ObjectDisposedException, and so does the next, the connection's one file read not left taken", () =>
+        {
+            using var pipe = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.Out, HandleInheritability.None);
+            int fd = (int)pipe.ClientSafePipeHandle.DangerousGetHandle();
+            var running = new TaskCompletionSource<TcpConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            (int port, Reactor reactor, Thread thread) = TestServer.StartConfigured(async conn =>
+            {
+                if (await IsThisTestsConnection(conn))
+                {
+                    running.TrySetResult(conn);
+                    await release.Task;   // waiting on something else, and not on the connection
+                }
+            }, new ServerConfig { Tcp = new TcpOptions() });
+
+            using Socket client = Connect(port);
+            client.Send("hi"u8);
+            Assert.True(running.Task.Wait(5_000), "the handler never ran");
+            TcpConnection conn = running.Task.Result;
+            try
+            {
+                using (Moves.Hold(reactor))
+                {
+                    reactor.Stop();
+                    Assert.Equal("ObjectDisposedException", ReadFileThrows(conn, fd));
+                    Assert.Equal("ObjectDisposedException", ReadFileThrows(conn, fd));
+                }
+                Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "the reactor did not stop");
+                ValueTask<int> closed = conn.ReadFileAsync(fd, 16, 0);
+                Assert.True(closed.IsCompleted && closed.Result == -32, "a file read on the connection the stop closed was not told it closed (-EPIPE)");
+            }
+            finally
+            {
+                release.TrySetResult();
+            }
+        });
+
         runner.Test("stop: control: a ReactorSwitch from another thread after the reactor stopped throws", () =>
         {
             Task? switched = null;
             AfterTheStop((_, reactor) => switched = SwitchTo(reactor), "the switch");
             Assert.True(switched!.Exception?.InnerException is ObjectDisposedException,
                 $"it ended {switched.Status}: {switched.Exception?.InnerException?.GetType().Name}");
+        });
+
+        // What a client yields or posts to its connection's reactor from another thread, as PgPool and HttpClientPool do.
+        runner.Test("stop: a yield to a connection's reactor from another thread after the reactor stopped throws", () =>
+        {
+            Task? yielded = null;
+            AfterTheStop((conn, _) => yielded = YieldThrough(conn.Reactor), "the yield");
+            Assert.True(yielded!.Exception?.InnerException is ObjectDisposedException,
+                $"it ended {yielded.Status}: {yielded.Exception?.InnerException?.GetType().Name}");
+        });
+
+        runner.Test("stop: a post to a connection's reactor after the reactor stopped is dropped, and let go of", () =>
+        {
+            using var ran = new ManualResetEventSlim();
+            WeakReference? posted = null;
+            AfterTheStop((conn, _) =>
+            {
+                posted = PostHolding(conn.Reactor, ran);
+                return Task.CompletedTask;
+            }, "the post");
+            Assert.True(!ran.Wait(300), "a post to a reactor that stopped ran");
+            Assert.True(Collected(posted!), "a post to a reactor that stopped is still held");
+        });
+
+        runner.Test("stop: control: a yield to a connection's reactor comes back after the turn, behind what was posted before it", () =>
+        {
+            using var fleet = new MoveFleet(1, MoveFleet.Tell);
+            (_, TcpConnection conn) = fleet.Connect();
+            Assert.True(ReferenceEquals(conn.Reactor, fleet.A), "the connection isn't on the reactor that accepted it");
+            var order = new ConcurrentQueue<string>();
+            Task? yielding = null;
+            Moves.On(fleet.A, () =>
+            {
+                conn.Reactor.ScheduleOnReactor(_ => order.Enqueue("posted"), null);
+                yielding = YieldThenSay(conn.Reactor, order);
+                order.Enqueue("returned");
+            });
+            Assert.True(yielding!.Wait(5_000), "the yield never came back");
+            Assert.Equal("returned, posted, yielded", string.Join(", ", order));
         });
     }
 
@@ -287,7 +366,49 @@ internal static class StopParkedTests
     [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "BufSlab")]
     private static extern unsafe ref byte* BufSlabOf(TcpConnection connection);
 
+    // What a file read from this thread throws, by name; a read that was taken instead fails the test.
+    private static string ReadFileThrows(TcpConnection conn, int fd)
+    {
+        try
+        {
+            ValueTask<int> read = conn.ReadFileAsync(fd, 16, 0);
+            throw new Exception($"the file read was taken: {(read.IsCompleted ? $"it ended with {read.Result}" : "it waits")}");
+        }
+        catch (InvalidOperationException e)   // ObjectDisposedException is one too
+        {
+            return e is ObjectDisposedException ? nameof(ObjectDisposedException) : $"{e.GetType().Name}: {e.Message}";
+        }
+    }
+
     private static async Task SwitchTo(Reactor reactor) => await new ReactorSwitch(reactor);
+
+    private static async Task YieldThrough(IRingHost host) => await ReactorSwitch.Yield(host);
+
+    private static async Task YieldThenSay(IRingHost host, ConcurrentQueue<string> order)
+    {
+        await ReactorSwitch.Yield(host);
+        order.Enqueue("yielded");
+    }
+
+    // In a frame of its own, so nothing here keeps what it posted alive.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference PostHolding(IRingHost host, ManualResetEventSlim ran)
+    {
+        var held = new object();
+        host.ScheduleOnReactor(_ => ran.Set(), held);
+        return new WeakReference(held);
+    }
+
+    private static bool Collected(WeakReference weak)
+    {
+        for (int i = 0; i < 20 && weak.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            Thread.Sleep(20);
+        }
+        return !weak.IsAlive;
+    }
 
     private static void AfterTheStop(Func<TcpConnection, Reactor, Task> call, string what)
     {

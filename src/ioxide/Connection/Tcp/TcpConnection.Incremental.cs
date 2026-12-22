@@ -30,15 +30,9 @@ public sealed unsafe partial class TcpConnection
     /// </remarks>
     public void ReturnBuffer(in SpscRecvRing.Item item)
     {
-        if (Movable)
-        {
-            HandBackMoving(item.Gen, item.Bid, item.Ptr);
-            return;
-        }
-
-        // As before connections moved: the buffer is this reactor's, which drops it if its tag (Gen) is another life's. By
-        // the reactor's mode, as the connection's own is cleared between lives: one handed back then would go to a shared
-        // ring an incremental reactor doesn't have, rather than to the tag check that drops it.
+        // The buffer is this reactor's, which drops it if its tag (Gen) is another life's. By the reactor's mode, as the
+        // connection's own is cleared between lives: one handed back then would go to a shared ring an incremental reactor
+        // doesn't have, rather than to the tag check that drops it.
         if (_reactor.Incremental)
         {
             _reactor.EnqueueReturnQIncremental(Slot, item.Gen, item.Bid);
@@ -47,37 +41,6 @@ public sealed unsafe partial class TcpConnection
         {
             _reactor.EnqueueReturnQ(item.Bid);
         }
-    }
-
-    // The connection can change reactors (TcpOptions.Rebalance): by now the buffer's life may be over, and the next one on
-    // another reactor, and a move waits until all it took is back.
-    private void HandBackMoving(ushort gen, ushort bid, byte* ptr)
-    {
-        // Read before the generation: while it is still that of the buffer's life, so are these.
-        Reactor reactor = Volatile.Read(ref _reactor);
-        int slot = Volatile.Read(ref Slot);
-        int tagGen = Volatile.Read(ref TagGen);
-
-        if (gen != (ushort)Volatile.Read(ref _generation))
-        {
-            // Late, in another life, which can be on another reactor. A ring of its own went with the life it was of. The
-            // fleet's reactors share one mode, which says so whether the object is in a life or between two.
-            if (!reactor.Incremental)
-            {
-                reactor.ReturnLate(ptr, bid);
-            }
-            return;
-        }
-
-        if (reactor.Incremental)
-        {
-            reactor.EnqueueReturnQIncremental(slot, (ushort)tagGen, bid);
-        }
-        else
-        {
-            reactor.EnqueueReturnQ(bid);
-        }
-        CountReturned();
     }
 
     private void DisposeIncremental()

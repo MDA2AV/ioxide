@@ -11,10 +11,8 @@ namespace ioxide;
 /// </summary>
 /// <remarks>
 /// A reactor has one pool of a <typeparamref name="T"/>. A handler holds no pool: <see cref="RentAsync"/> rents from the
-/// pool of the reactor whose thread calls it, never from a pool of a reactor the caller isn't running on. A handler whose
-/// connection changed reactors (<see cref="TcpOptions.Rebalance"/>) goes on on the new reactor's thread, so it rents
-/// from that reactor's pool. A rented resource can be handed to any thread, and <see cref="Return"/>, from any thread,
-/// sends it back to the pool it came from.
+/// pool of the reactor whose thread calls it, never from a pool of a reactor the caller isn't running on. A rented
+/// resource can be handed to any thread, and <see cref="Return"/>, from any thread, sends it back to the pool it came from.
 /// </remarks>
 public sealed class RingPool<T> : IDisposable where T : class
 {

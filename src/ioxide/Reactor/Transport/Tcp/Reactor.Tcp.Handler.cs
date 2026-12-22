@@ -46,7 +46,7 @@ public sealed partial class Reactor
         }
         else
         {
-            conn.RingHost.ScheduleOnReactor(static c => ((TcpConnection)c!).ReleaseHandlerRef(), conn);
+            conn.Reactor.ScheduleOnReactor(static c => ((TcpConnection)c!).ReleaseHandlerRef(), conn);
         }
     }
 }
