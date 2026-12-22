@@ -221,12 +221,11 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     // The reactor's shard identity goes across too: it is stamped into the connection id the
     // server mints, which is what lets the kernel steer this connection's later datagrams back to
     // THIS reactor even after the client changes address. See Reactor.Udp.Steering.cs.
-    internal bool TryAccept(nint enginePtr, Reactor reactor, in UdpDatagram datagram, Span<byte> scidOut, out int scidLen)
+    internal bool TryAccept(nint enginePtr, Reactor reactor, in UdpDatagram datagram, Span<byte> scidOut)
     {
         _reactor  = reactor;
         TakeSendRetention(reactor);
         _self     = GCHandle.Alloc(this);
-        scidLen = 0;
 
         // The server's own sockaddr for the ngtcp2 path. Milestone: IPv4 loopback on the bound
         // port - a real 16-byte sockaddr_in (ngtcp2 asserts addrlen fits its address union).
@@ -251,7 +250,6 @@ public unsafe partial class QuicEngineConnection : QuicConnection
             _self.Free();
             return false;
         }
-        scidLen = (int)_engine!.CidLength;
         return true;
     }
 
