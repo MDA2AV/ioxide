@@ -173,7 +173,7 @@ public sealed record TcpOptions
     /// <remarks>
     /// It places new connections only: one placed stays where it is, however busy it turns. What one asks for shows only while
     /// it is in use. So a reactor is handed another only while few of those it was handed came in the last three seconds, or
-    /// have been quiet for as long: fewer than a sixteenth of all it has open, and four more. Without that limit, where clients
+    /// have been quiet for as long: fewer than a sixteenth of all it has open, and eight more. Without that limit, where clients
     /// connect ahead of use, one that looks idle would end up with far more than its share, and be swamped once they all start.
     ///
     /// It works among the reactors that <see cref="ServerConfig.ReactorCount"/> covers, so not at its default of 1. In

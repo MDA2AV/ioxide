@@ -35,14 +35,14 @@ internal static class AcceptBalanceTests
             }
         });
 
-        runner.Test("accept balance: a reactor is handed a socket only while fewer than a sixteenth of its connections, and four more, are unseen", () =>
+        runner.Test("accept balance: a reactor is handed a socket only while fewer than a sixteenth of its connections, and eight more, are unseen", () =>
         {
             Reactor[] fleet = Fleet(9_000, 0);
             for (int slot = 0; slot < 60; slot++)
             {
                 FreeSlotsOf(fleet[1]).Push(slot);   // of connections that have ended: they count no more
             }
-            foreach ((int connections, int most) in new[] { (0, 4), (15, 4), (16, 5), (1_600, 104), (0, 104) })
+            foreach ((int connections, int most) in new[] { (0, 8), (15, 8), (16, 9), (1_600, 108), (0, 108) })
             {
                 SlotsUsedOf(fleet[1]) = 60 + connections;
                 for (int i = 0; i < 200; i++)
@@ -180,7 +180,7 @@ internal static class AcceptBalanceTests
                     reactor.TcpHandle = async started =>
                     {
                         conn = started;
-                        await (reads ? started.ReadAsync().AsTask() : new TaskCompletionSource().Task);
+                        await (reads ? started.ReadAsync().AsTask() : Sends(started));
                     };
                     UnseenOf(reactor) = handedOver ? 1 : 0;
                     StartConnection(reactor, int.MaxValue, 8080, handedOver);
@@ -196,19 +196,34 @@ internal static class AcceptBalanceTests
                     conn.HandedOverMs -= conn.HandedOverMs == 0 ? 0 : 3_000;
                     Sweeps(false, "in use");
                     conn.ReadParkedMs = now - 3_000;
-                    Sweeps(reads, "quiet");   // one whose handler does not wait for its client is in use
+                    Sweeps(reads, "quiet");   // one that is sending is in use
                     conn.ReadParkedMs = now;
                     Sweeps(false, "in use again");
                     if (reads)
                     {
-                        conn.ReadParkedMs = handedOver ? now - 3_000 : now;
-                        Sweeps(true, "quiet again");   // and so it ends
+                        bool quiet = timeoutMs > 0;   // as it ends
+                        conn.ReadParkedMs = handedOver && quiet ? now - 3_000 : now;
+                        Sweeps(quiet, "at its end");
                         (int slot, ushort gen) = (conn.Slot, (ushort)conn.Generation);
                         OnTcpRecvCompletionShared(reactor, slot, gen, res: 0, flags: 0);
                         DrainPostQ(reactor);
                         Assert.Equal((1, 0), (PoolOf(reactor).Count, UnseenOf(reactor)));
                     }
                 }
+            }
+        });
+
+        runner.Test("accept balance: a connection handed over is new for less than three seconds, and quiet from three on", () =>
+        {
+            Reactor reactor = Fleet(0, 0)[0];
+            var conn = new TcpConnection(reactor, -1, 64, 8) { HandedOverMs = 1_000, Unseen = true };
+            UnseenOf(reactor) = 1;
+            _ = conn.ReadAsync().AsTask();
+            conn.ReadParkedMs = 2_000;
+            foreach ((long now, int unseen) in new[] { (3_999L, 1), (4_000L, 0), (4_999L, 0), (5_000L, 1) })
+            {
+                CountUnseen(reactor, conn, now);
+                Assert.Equal((now, unseen), (now, UnseenOf(reactor)));
             }
         });
 
@@ -426,6 +441,13 @@ internal static class AcceptBalanceTests
         public void Complete(int result) => then();
     }
 
+    // A flush that never ends: there is no loop to send it.
+    private static Task Sends(TcpConnection conn)
+    {
+        conn.Write("x"u8);
+        return conn.FlushAsync().AsTask();
+    }
+
     private static bool Closed(int fd) => new FileInfo($"/proc/self/fd/{fd}").LinkTarget is null;
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "JoinAcceptFleet")]
@@ -445,6 +467,9 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TcpSweep")]
     private static extern void TcpSweep(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "CountUnseen")]
+    private static extern void CountUnseen(Reactor reactor, TcpConnection conn, long now);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "PublishBehind")]
     private static extern void PublishBehind(Reactor reactor, uint ready);

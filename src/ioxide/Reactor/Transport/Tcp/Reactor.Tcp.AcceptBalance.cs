@@ -93,9 +93,9 @@ public sealed unsafe partial class Reactor
     private bool HasRoom => !_incremental || _freeGids!.Count > 0;
 
     // Whether it may be handed one. Not while recvs wait for buffers of the shared ring: the new connection's would too. And
-    // only while fewer than a sixteenth of its connections, and four more, are unseen.
+    // only while fewer than a sixteenth of its connections, and eight more, are unseen.
     private bool MayTake
-        => (_incremental || _recvStarved.Count == 0) && Volatile.Read(ref _unseen) < TcpLive / 16 + 4;
+        => (_incremental || _recvStarved.Count == 0) && Volatile.Read(ref _unseen) < TcpLive / 16 + 8;
 
     // How far behind it is: the further the longer its pass has run.
     private long BehindUsAt(long nowMs)

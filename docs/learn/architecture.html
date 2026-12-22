@@ -176,7 +176,7 @@
     on.</p>
     <p>All that says what a reactor has to do now, and nothing of what a connection will ask for that is new, or quiet for
     now. So a reactor is handed another only while few of those it was handed came in the last three seconds, or have been
-    quiet for as long: fewer than a sixteenth of all it has open, and four more. Without that limit, where clients connect
+    quiet for as long: fewer than a sixteenth of all it has open, and eight more. Without that limit, where clients connect
     ahead of use, a reactor that looks idle would end up with far more than its share, and be swamped once they all start.</p>
     <p>In incremental mode a reactor with its <code>MaxConnections</code> open would have to close what it accepts. It is
     handed nothing, and hands all it accepts to the one it looks at if that has room, whatever the limit. One that is
