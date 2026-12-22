@@ -146,9 +146,9 @@ public sealed unsafe partial class Reactor
         conn.Tls?.Dispose();   // a TLS session its application never disposed: freed with its life, and nothing is sent
         close(conn.ClientFd);
         _freeSlots.Push(conn.Slot);   // past the cancel that names it: the next accept takes it
-        if (conn.HandedOver)
+        if (conn.Unseen)
         {
-            Interlocked.Decrement(ref _handedOver);
+            Interlocked.Decrement(ref _unseen);
         }
         conn.Clear();
 

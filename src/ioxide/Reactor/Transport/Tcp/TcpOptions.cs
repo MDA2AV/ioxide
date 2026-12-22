@@ -171,11 +171,10 @@ public sealed record TcpOptions
     /// waiting; for the other, how long it has been in that one too. A server with little to do hands few on.
     /// </summary>
     /// <remarks>
-    /// It places new connections only: one placed stays where it is, however busy it turns. What a connection will ask for
-    /// nobody knows as it opens. So a reactor is handed one only while fewer than an eighth of those it has open, and four
-    /// more, are ones it was handed. Those count for as long as they stay open: once long-lived ones fill it up, it is handed
-    /// no more until some close. Without that limit, where clients connect ahead of use, one that looks idle would end up with
-    /// far more than its share, and be swamped once they all start.
+    /// It places new connections only: one placed stays where it is, however busy it turns. What one asks for shows only while
+    /// it is in use. So a reactor is handed another only while few of those it was handed came in the last three seconds, or
+    /// have been quiet for as long: fewer than a sixteenth of all it has open, and four more. Without that limit, where clients
+    /// connect ahead of use, one that looks idle would end up with far more than its share, and be swamped once they all start.
     ///
     /// It works among the reactors that <see cref="ServerConfig.ReactorCount"/> covers, so not at its default of 1. In
     /// incremental mode one with <see cref="IncrementalOptions.MaxConnections"/> open is handed nothing, and hands all it

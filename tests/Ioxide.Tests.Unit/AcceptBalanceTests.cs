@@ -31,25 +31,25 @@ internal static class AcceptBalanceTests
             {
                 Reactor[] fleet = Fleet(mine, others);
                 Assert.True(ForwardAccept(fleet[0], -1, 8080) == goes, $"{mine} us behind against {others}: it {(goes ? "stayed" : "went")}");
-                Assert.Equal((goes ? 1L : 0, goes ? 1 : 0), (fleet[0].AcceptsForwarded, HandedOverOf(fleet[1])));
+                Assert.Equal((goes ? 1L : 0, goes ? 1 : 0), (fleet[0].AcceptsForwarded, UnseenOf(fleet[1])));
             }
         });
 
-        runner.Test("accept balance: a reactor is handed a socket only while fewer than an eighth of its connections, and four more, are ones it was handed", () =>
+        runner.Test("accept balance: a reactor is handed a socket only while fewer than a sixteenth of its connections, and four more, are unseen", () =>
         {
             Reactor[] fleet = Fleet(9_000, 0);
             for (int slot = 0; slot < 60; slot++)
             {
                 FreeSlotsOf(fleet[1]).Push(slot);   // of connections that have ended: they count no more
             }
-            foreach ((int connections, int most) in new[] { (0, 4), (7, 4), (8, 5), (800, 104), (0, 104) })
+            foreach ((int connections, int most) in new[] { (0, 4), (15, 4), (16, 5), (1_600, 104), (0, 104) })
             {
                 SlotsUsedOf(fleet[1]) = 60 + connections;
                 for (int i = 0; i < 200; i++)
                 {
                     ForwardAccept(fleet[0], -1, 8080);
                 }
-                Assert.Equal(most, HandedOverOf(fleet[1]));   // the last: what it holds stays, whatever else has gone
+                Assert.Equal(most, UnseenOf(fleet[1]));   // the last: the unseen ones stay so, whatever else has gone
             }
         });
 
@@ -63,11 +63,11 @@ internal static class AcceptBalanceTests
                 {
                     foreach (Reactor reactor in fleet)
                     {
-                        HandedOverOf(reactor) = 0;
+                        UnseenOf(reactor) = 0;
                     }
                     int next = (id + 1 + turn % 3) % 4;
-                    Assert.True(ForwardAccept(fleet[id], -1, 8080) && fleet.All(reactor => HandedOverOf(reactor) == (reactor == fleet[next] ? 1 : 0)),
-                        $"reactor {id}'s accept {turn + 1} did not go to {next}: {string.Join(", ", fleet.Select(reactor => HandedOverOf(reactor)))}");
+                    Assert.True(ForwardAccept(fleet[id], -1, 8080) && fleet.All(reactor => UnseenOf(reactor) == (reactor == fleet[next] ? 1 : 0)),
+                        $"reactor {id}'s accept {turn + 1} did not go to {next}: {string.Join(", ", fleet.Select(reactor => UnseenOf(reactor)))}");
                 }
             }
         });
@@ -147,23 +147,69 @@ internal static class AcceptBalanceTests
             ForwardToTheLastPlace(fleet, fd, 8080);
             DrainPostQ(fleet[1]);
             Assert.True(!Closed(fd), "the full reactor closed it");
-            Assert.Equal(0, HandedOverOf(fleet[1]));
+            Assert.Equal(0, UnseenOf(fleet[1]));
             fleet[1].Stop();
             DrainPostQ(fleet[1]);
             Assert.True(!Closed(fd), "the full reactor kept it");
 
             DrainPostQ(fleet[0]);
             Assert.True(Closed(fd), "it did not stay");
-            Assert.Equal((1, 0), (PoolOf(fleet[0]).Count, HandedOverOf(fleet[0])));   // its connection, for the next
+            Assert.Equal((1, 0), (PoolOf(fleet[0]).Count, UnseenOf(fleet[0])));   // its connection, for the next
         });
 
         runner.Test("accept balance: a socket handed to a reactor that gets no ring for it is closed there, and counts no more", () =>
         {
             Reactor reactor = IncrementalFleet()[0];   // no group id: shed as for want of locked memory, on any kernel
-            HandedOverOf(reactor) = 1;
+            UnseenOf(reactor) = 1;
             int fd = Native.eventfd(0, 0);   // as good as a socket here
             StartConnection(reactor, fd, 8080, handedOver: true);
-            Assert.Equal((true, 0), (Closed(fd), HandedOverOf(reactor)));
+            Assert.Equal((true, 0), (Closed(fd), UnseenOf(reactor)));
+        });
+
+        runner.Test("accept balance: a connection handed over is unseen for its first three seconds, and once it has been quiet for three, with the timeouts on or off", () =>
+        {
+            foreach (int timeoutMs in new[] { 60_000, 0 })
+            {
+                var reactor = new Reactor(0, Config(2) with { Tcp = new TcpOptions { AcceptBalance = true, ReadTimeoutMs = timeoutMs, SendTimeoutMs = timeoutMs } });
+                JoinAcceptFleet(reactor);
+                using Ring ring = Ring.Create(8);
+                RingOf(reactor) = ring;
+                TcpConnection conn = null!;
+                foreach ((bool handedOver, bool reads) in new[] { (true, true), (false, true), (true, false), (true, true) })
+                {
+                    reactor.TcpHandle = async started =>
+                    {
+                        conn = started;
+                        await (reads ? started.ReadAsync().AsTask() : new TaskCompletionSource().Task);
+                    };
+                    UnseenOf(reactor) = handedOver ? 1 : 0;
+                    StartConnection(reactor, int.MaxValue, 8080, handedOver);
+                    void Sweeps(bool unseen, string when)
+                    {
+                        TcpSweep(reactor);
+                        TcpSweep(reactor);   // and counts it once
+                        Assert.True(UnseenOf(reactor) == (handedOver && unseen ? 1 : 0), $"{when}: {UnseenOf(reactor)}, handed over {handedOver}, reads {reads}");
+                    }
+
+                    long now = Native.MonotonicMs;
+                    Sweeps(true, "new");
+                    conn.HandedOverMs -= conn.HandedOverMs == 0 ? 0 : 3_000;
+                    Sweeps(false, "in use");
+                    conn.ReadParkedMs = now - 3_000;
+                    Sweeps(reads, "quiet");   // one whose handler does not wait for its client is in use
+                    conn.ReadParkedMs = now;
+                    Sweeps(false, "in use again");
+                    if (reads)
+                    {
+                        conn.ReadParkedMs = handedOver ? now - 3_000 : now;
+                        Sweeps(true, "quiet again");   // and so it ends
+                        (int slot, ushort gen) = (conn.Slot, (ushort)conn.Generation);
+                        OnTcpRecvCompletionShared(reactor, slot, gen, res: 0, flags: 0);
+                        DrainPostQ(reactor);
+                        Assert.Equal((1, 0), (PoolOf(reactor).Count, UnseenOf(reactor)));
+                    }
+                }
+            }
         });
 
         runner.Test("accept balance: a socket that went back is served by the reactor that accepted it, with the port it came in on", () =>
@@ -394,6 +440,12 @@ internal static class AcceptBalanceTests
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "StartConnection")]
     private static extern void StartConnection(Reactor reactor, int clientFd, ushort port, bool handedOver);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OnTcpRecvCompletionShared")]
+    private static extern void OnTcpRecvCompletionShared(Reactor reactor, int slot, ushort gen, int res, uint flags);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TcpSweep")]
+    private static extern void TcpSweep(Reactor reactor);
+
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "PublishBehind")]
     private static extern void PublishBehind(Reactor reactor, uint ready);
 
@@ -421,8 +473,8 @@ internal static class AcceptBalanceTests
     [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "StartAccepted")]
     private static extern ref Action<object?> StartAcceptedOf(Reactor? reactor);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_handedOver")]
-    private static extern ref int HandedOverOf(Reactor reactor);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_unseen")]
+    private static extern ref int UnseenOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_slotsUsed")]
     private static extern ref int SlotsUsedOf(Reactor reactor);

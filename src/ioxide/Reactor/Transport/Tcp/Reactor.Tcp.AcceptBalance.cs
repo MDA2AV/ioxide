@@ -9,9 +9,9 @@ namespace ioxide;
 /// would find the same best one. The socket goes before anything ties the connection to a reactor: no buffer, no recv, no
 /// handler.
 ///
-/// How far behind a reactor is tells what it has to do now, and nothing of what its connections will bring later. So it is
-/// handed one only while few of them are ones it was handed (MayTake): where all stay quiet for a while first, one that
-/// looks idle would else end up with far more than its share, and be swamped once they all start.
+/// How far behind a reactor is tells what it has to do now, and nothing of what a connection will bring that is new, or
+/// quiet for now. So a reactor is handed one only while few of those it was handed are (MayTake). Where clients connect
+/// ahead of use, one that looks idle would else end up with far more than its share, and be swamped once they all start.
 /// </summary>
 public sealed unsafe partial class Reactor
 {
@@ -37,8 +37,12 @@ public sealed unsafe partial class Reactor
     // How long its last pass ran, by the loop's clock (WaitForCompletions).
     private long _passMs;
 
-    // Its connections that others handed it, and the sockets on their way to it.
-    private int _handedOver;
+    // What a connection brings is in the numbers above only while it is in use. So one that was handed over counts as unseen
+    // in its first so many milliseconds here, and whenever it has been quiet for as long (CountUnseen).
+    private const int UnseenMs = 3000;
+
+    // Its connections unseen, and the sockets on their way to it.
+    private int _unseen;
 
     // The other it looked at last, by ShardIndex.
     private int _lookedAt;
@@ -89,9 +93,9 @@ public sealed unsafe partial class Reactor
     private bool HasRoom => !_incremental || _freeGids!.Count > 0;
 
     // Whether it may be handed one. Not while recvs wait for buffers of the shared ring: the new connection's would too. And
-    // only while fewer than an eighth of its connections, and four more, are ones it was handed.
+    // only while fewer than a sixteenth of its connections, and four more, are unseen.
     private bool MayTake
-        => (_incremental || _recvStarved.Count == 0) && Volatile.Read(ref _handedOver) < TcpLive / 8 + 4;
+        => (_incremental || _recvStarved.Count == 0) && Volatile.Read(ref _unseen) < TcpLive / 16 + 4;
 
     // How far behind it is: the further the longer its pass has run.
     private long BehindUsAt(long nowMs)
@@ -117,7 +121,7 @@ public sealed unsafe partial class Reactor
             return false;
         }
 
-        Interlocked.Increment(ref other._handedOver);
+        Interlocked.Increment(ref other._unseen);
         Volatile.Write(ref _acceptsForwarded, _acceptsForwarded + 1);
         other.ScheduleOnReactor(StartAccepted, new Accepted(other, this, fd, port));
         return true;
@@ -134,7 +138,7 @@ public sealed unsafe partial class Reactor
         }
         else if (from is not null && !target.HasRoom)
         {
-            Interlocked.Decrement(ref target._handedOver);
+            Interlocked.Decrement(ref target._unseen);
             from.ScheduleOnReactor(StartAccepted!, new Accepted(from, null, fd, port));   // full since: it goes back, and stays
         }
         else
@@ -142,4 +146,15 @@ public sealed unsafe partial class Reactor
             target.StartConnection(fd, port, handedOver: from is not null);
         }
     };
+
+    // On every tick, for each of its connections that was handed over (TcpSweep).
+    private void CountUnseen(TcpConnection conn, long now)
+    {
+        bool unseen = now - conn.HandedOverMs < UnseenMs || (conn.WaitingOnPeer(out long sinceMs) && now - sinceMs >= UnseenMs);
+        if (unseen != conn.Unseen)
+        {
+            conn.Unseen = unseen;
+            Interlocked.Add(ref _unseen, unseen ? 1 : -1);
+        }
+    }
 }

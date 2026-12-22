@@ -56,9 +56,10 @@ public sealed unsafe partial class Reactor
     /// </summary>
     /// <remarks>
     /// The pass is over this reactor's own connections, as many slots as it has held at once, and made
-    /// only when something on one needs it: one of the two clocks, or a parked recv waiting for the
-    /// buffers of the shared ring that connections their handler let go still hold. With a ring
-    /// per connection only those parked are looked at, as no other connection's buffers can serve them.
+    /// only when something on one needs it: one of the two clocks, the count of those handed over that
+    /// are unseen (CountUnseen), or a parked recv waiting for the buffers of the shared ring that
+    /// connections their handler let go still hold. With a ring per connection only those parked are
+    /// looked at, as no other connection's buffers can serve them.
     /// A write shutdown deferred behind a flush is not a reason either: those are in a queue of their
     /// own, looked at on every tick.
     /// </remarks>
@@ -87,7 +88,7 @@ public sealed unsafe partial class Reactor
             starved = false;   // nothing another connection holds can serve them
         }
 
-        if (!starved && _readTimeoutMs <= 0 && _sendTimeoutMs <= 0)
+        if (!starved && _readTimeoutMs <= 0 && _sendTimeoutMs <= 0 && _acceptFleet is null)
         {
             CloseCondemnedStarved();
             return;
@@ -111,6 +112,11 @@ public sealed unsafe partial class Reactor
             if (conn.SweepClosed)
             {
                 continue;
+            }
+
+            if (conn.HandedOverMs != 0)
+            {
+                CountUnseen(conn, now);
             }
 
             // Sending, so not waiting on the peer: only the send clock applies, and the read clock

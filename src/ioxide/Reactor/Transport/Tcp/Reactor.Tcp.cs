@@ -446,7 +446,7 @@ public sealed unsafe partial class Reactor
                 close(clientFd);
                 if (handedOver)
                 {
-                    Interlocked.Decrement(ref _handedOver);
+                    Interlocked.Decrement(ref _unseen);
                 }
                 return;
             }
@@ -461,7 +461,8 @@ public sealed unsafe partial class Reactor
         Track(conn);
         conn.InitRefs();
         conn.ListenerPort = port;
-        conn.HandedOver = handedOver;
+        conn.HandedOverMs = handedOver ? NowMs : 0;
+        conn.Unseen = handedOver;
         conn.BindSendOpFlags(_sendOpFlags);   // TcpOptions.SendWaitAll; the kTLS handoff clears it
         SubmitRecvMultishot(conn, (ushort)conn.Generation, bgid);
 
