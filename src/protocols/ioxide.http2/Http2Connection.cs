@@ -108,6 +108,12 @@ public sealed partial class Http2Connection : IDisposable
     // The client has sent GOAWAY(NO_ERROR): it waits for the streams it has open, and the connection closes once they are done.
     private bool _peerGoingAway;
 
+    // The keep-alive limit is reached and its GOAWAY sent (GoAwayAtLimit). Closing is left to the client.
+    private bool _limitReached;
+
+    // MaxConnectionAgeMs runs from here.
+    private readonly long _createdMs = Environment.TickCount64;
+
     // That close (CloseIfDrained): the stack completes its output once the pump has sent our GOAWAY (EndTurn), and until
     // then the read loop reads on, dropping what it reads (RunAsync).
     private bool _completeWhenSent;

@@ -60,6 +60,31 @@ public sealed record Http2Options
     public int MaxHeaderListSize { get; init; } = 64 * 1024;
 
     /// <summary>
+    /// Requests after which a client is asked to come back on a new connection; 0, the default, for no limit. The last
+    /// one draws a GOAWAY(NO_ERROR), and the client opens its next requests elsewhere.
+    ///
+    /// A connection stays on the reactor that accepted it, so a client that keeps one busy keeps that reactor busy. A new
+    /// one is placed afresh, for a reconnect, and over TLS a handshake, each time. Set it high: some clients, Chrome 150
+    /// and Node.js 18 among them, also fail the requests they were about to send when the GOAWAY came.
+    /// </summary>
+    /// <remarks>
+    /// The server does not close this connection: requests the client sent before it read the GOAWAY are served, and so is
+    /// a client that ignores it. Most clients close it once they have their answers. Some leave it open and unused, as Java
+    /// 21's HttpClient does, until <c>TcpOptions.ReadTimeoutMs</c> ends it like any quiet connection. With that at 0 those
+    /// pile up; with it on, a last answer that takes longer is cut.
+    ///
+    /// Requests are counted by stream id, so a client whose first is not stream 1 draws the GOAWAY a few requests early.
+    /// </remarks>
+    public int MaxRequestsPerConnection { get; init; }
+
+    /// <summary>
+    /// Age in milliseconds past which a connection's next request draws that same GOAWAY; 0, the default, for no limit.
+    /// It is looked at only as a request arrives, so an idle connection draws none. See
+    /// <see cref="MaxRequestsPerConnection"/>.
+    /// </summary>
+    public int MaxConnectionAgeMs { get; init; }
+
+    /// <summary>
     /// Told of each request whose handler throws, with the request and what it threw. The stack
     /// still ends the request as it would without it: a 500 while its headers are unsent, a reset
     /// stream once they are out. Without one, the fault is written to stderr, as it always was.

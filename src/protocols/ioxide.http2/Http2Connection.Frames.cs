@@ -263,6 +263,11 @@ public sealed partial class Http2Connection
             // Only the block that opens a stream can say there is no body. An END_STREAM on a later
             // one ends trailers, which come after a body, empty or not.
             pending.HasBody = (header.Flags & FrameFlags.EndStream) == 0;
+
+            if (!_limitReached && AtLimit())
+            {
+                GoAwayAtLimit();
+            }
         }
         else if (pending!.RequestEnded)
         {
@@ -931,7 +936,11 @@ public sealed partial class Http2Connection
         }
         if (IsIdle(header.StreamId))
         {
-            GoAway(Http2Error.ProtocolError);   // RFC 9113 5.1: nothing but HEADERS and PRIORITY on an idle stream
+            // At the limit's GOAWAY, older Node.js clients reset the requests they had numbered but not sent.
+            if (!_limitReached)
+            {
+                GoAway(Http2Error.ProtocolError);   // RFC 9113 5.1: nothing but HEADERS and PRIORITY on an idle stream
+            }
             return;
         }
 

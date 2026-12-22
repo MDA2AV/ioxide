@@ -352,14 +352,32 @@ public sealed partial class Http2Connection
 
     private void GoAway(uint errorCode)
     {
-        Span<byte> frame = stackalloc byte[FrameHeader.Size + 8];
-        new FrameHeader(8, FrameType.GoAway, FrameFlags.None, 0).Write(frame);
         // RFC 9113 6.8: the highest stream that was or might be processed, so the client knows which of its
         // requests it may retry elsewhere. Refused ones are among them, and REFUSED_STREAM already said so.
-        BinaryPrimitives.WriteUInt32BigEndian(frame[FrameHeader.Size..], (uint)_highestStream);
+        StageGoAway(_highestStream, errorCode);
+        _failed = true;
+    }
+
+    // A client's Nth stream is 2N - 1, so the highest is the count, never short of it: ids it skipped are in it.
+    private bool AtLimit()
+        => (_options.MaxRequestsPerConnection > 0 && _highestStream / 2 + 1 >= _options.MaxRequestsPerConnection)
+        || (_options.MaxConnectionAgeMs > 0 && Environment.TickCount64 - _createdMs >= _options.MaxConnectionAgeMs);
+
+    // RFC 9113 6.8's graceful shutdown, whose 2^31-1 leaves out no request already on its way. The second GOAWAY it allows,
+    // and a close of ours, would lose some: clients number requests before they read this one and send them after it.
+    private void GoAwayAtLimit()
+    {
+        _limitReached = true;
+        StageGoAway(int.MaxValue, Http2Error.NoError);
+    }
+
+    private void StageGoAway(int lastStream, uint errorCode)
+    {
+        Span<byte> frame = stackalloc byte[FrameHeader.Size + 8];
+        new FrameHeader(8, FrameType.GoAway, FrameFlags.None, 0).Write(frame);
+        BinaryPrimitives.WriteUInt32BigEndian(frame[FrameHeader.Size..], (uint)lastStream);
         BinaryPrimitives.WriteUInt32BigEndian(frame[(FrameHeader.Size + 4)..], errorCode);
         Stage(frame);
-        _failed = true;
     }
 
     private static readonly byte[] StatusName = ":status"u8.ToArray();
