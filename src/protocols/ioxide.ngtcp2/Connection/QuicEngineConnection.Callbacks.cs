@@ -153,4 +153,21 @@ public unsafe partial class QuicEngineConnection
         try { c._reactor.QuicUnregisterCid(new QuicCid(new ReadOnlySpan<byte>(cid, (int)len))); }
         catch (Exception e) { c.OnCallbackFault(e, nameof(CbRetireCid)); }
     }
+
+    // The table both engines register. A client leaves out the CID callbacks, as the reactor
+    // routes only the CID it connected with, and the path change, as only a server follows its
+    // peer to a new address.
+    internal static Ngtcp2.Callbacks EngineCallbacks(bool server) => new()
+    {
+        StructSize           = (nuint)sizeof(Ngtcp2.Callbacks),
+        OnStreamData         = &CbStreamData,
+        OnStreamClose        = &CbStreamClose,
+        OnHandshakeCompleted = &CbHandshakeCompleted,
+        OnNewCid             = server ? &CbNewCid : null,
+        OnRetireCid          = server ? &CbRetireCid : null,
+        OnStreamReset        = &CbStreamReset,
+        OnStreamStopSending  = null,   // only ever our own STOP_SENDING: a reset's, which ResetStream reports, or StopReading's
+        OnAckedStreamData    = &CbAckedStreamData,
+        OnPathChange         = server ? &CbPathChange : null,
+    };
 }

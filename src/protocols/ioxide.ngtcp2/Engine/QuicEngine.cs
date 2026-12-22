@@ -127,26 +127,13 @@ public sealed unsafe class QuicEngine : IDisposable
         CidLength = cidLength;
         _clientCaPemPath = clientCaPemPath;
 
-        var callbacks = new Ngtcp2.Callbacks
-        {
-            StructSize = (nuint)sizeof(Ngtcp2.Callbacks),
-            OnStreamData         = &QuicEngineConnection.CbStreamData,
-            OnStreamClose        = &QuicEngineConnection.CbStreamClose,
-            OnHandshakeCompleted = &QuicEngineConnection.CbHandshakeCompleted,
-            OnNewCid             = &QuicEngineConnection.CbNewCid,
-            OnRetireCid          = &QuicEngineConnection.CbRetireCid,
-            OnStreamReset        = &QuicEngineConnection.CbStreamReset,
-            OnStreamStopSending  = null,   // only ever our own STOP_SENDING: a reset's, which ResetStream reports, or StopReading's
-            OnAckedStreamData    = &QuicEngineConnection.CbAckedStreamData,
-            OnPathChange         = &QuicEngineConnection.CbPathChange,
-        };
-
         byte[] alpnWire = AlpnWire(alpn);
         fixed (byte* pAlpn = alpnWire)
         {
             _engine = Ngtcp2.iq_engine_new_mtls(certPemPath, keyPemPath, (nuint)cidLength,
                 alpnWire.Length > 0 ? pAlpn : null, (nuint)alpnWire.Length,
-                clientCaPemPath, clientCaPem, requireClientCertificate ? 1 : 0, callbacks);
+                clientCaPemPath, clientCaPem, requireClientCertificate ? 1 : 0,
+                QuicEngineConnection.EngineCallbacks(server: true));
         }
         if (_engine == 0)
         {
