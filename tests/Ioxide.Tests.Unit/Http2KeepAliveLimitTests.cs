@@ -37,6 +37,18 @@ internal static class Http2KeepAliveLimitTests
             client.Close(run);
         });
 
+        // By stream id, so a client can't skip past the limit: nghttp's first request is on stream 13, which counts as seven.
+        runner.Test("h2 keep-alive limit: with MaxRequestsPerConnection 5, a client whose first request is on stream 13 draws the GOAWAY with it", () =>
+        {
+            var served = new List<int>();
+            using StrictClient client = Serve(new Http2Options { MaxRequestsPerConnection = 5 }, served, out Task run);
+
+            client.Feed([.. Open(), .. Get(13)]);
+            Assert.Equal(LimitGoAway, Errors(client.Drain()));
+            Assert.Equal("13", string.Join(", ", served));
+            client.Close(run);
+        });
+
         runner.Test("h2 keep-alive limit: a client that answers its GOAWAY with one of its own is answered, and the connection ends as after any client's GOAWAY", () =>
         {
             var gate = new TaskCompletionSource<Http2Response>();
@@ -67,6 +79,7 @@ internal static class Http2KeepAliveLimitTests
             Assert.Equal("", Errors(client.Drain()));
 
             CreatedMs(client.Connection) -= AgeMs;
+            client.Feed(Ping());
             Assert.Equal("", Errors(client.Drain()));   // nothing until a request arrives
             client.Feed([.. Get(3), .. Get(5)]);
             Assert.Equal(LimitGoAway, Errors(client.Drain()));

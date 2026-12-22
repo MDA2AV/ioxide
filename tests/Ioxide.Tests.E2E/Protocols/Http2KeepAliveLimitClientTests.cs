@@ -10,7 +10,8 @@ namespace Ioxide.Tests;
 /// <summary>
 /// The keep-alive limit (Http2Options.MaxRequestsPerConnection) with HttpClient at the other end, and more requests at a
 /// time than the limit. The server only sends a GOAWAY, so the rest is the client's: it moves to a new connection, loses no
-/// request on the way, and closes the one it was asked to leave. Http2KeepAliveLimitTests (Unit) has what the server sends.
+/// request on the way, and closes the one it was asked to leave. Http2KeepAliveLimitTests (Unit) has what the server sends,
+/// and that it ends no connection for the limit: one that ends here was closed by HttpClient.
 /// </summary>
 internal static class Http2KeepAliveLimitClientTests
 {
@@ -21,7 +22,7 @@ internal static class Http2KeepAliveLimitClientTests
             foreach ((int limit, int atOnce, int each, int answerAfterMs) in new[] { (3, 40, 5, 50), (50, 100, 20, 0) })
             {
                 (bool tls, int max, int callers, int calls, int delayMs) = (overTls, limit, atOnce, each, answerAfterMs);
-                runner.Test($"h2 keep-alive limit over {(tls ? "TLS" : "TCP")}: HttpClient with {callers} requests at a time, {callers * calls} in all, against MaxRequestsPerConnection {max}, loses none, and closes each connection that reached it", () =>
+                runner.Test($"h2 keep-alive limit over {(tls ? "TLS" : "TCP")}: HttpClient with {callers} requests at a time, {callers * calls} in all, against MaxRequestsPerConnection {max}, loses none, and each connection that reached it ends", () =>
                     Exchange(tls, max, callers, calls, delayMs));
             }
         }
@@ -82,7 +83,7 @@ internal static class Http2KeepAliveLimitClientTests
 
         // Well inside ReadTimeoutMs, 60 s, after which the server would have closed them.
         Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref closed) == Volatile.Read(ref atLimit), 10_000),
-            $"HttpClient closed {closed} of the {atLimit} connections that reached the limit");
+            $"{closed} of the {atLimit} connections that reached the limit have ended");
     }
 
     // One reactor serving each connection over ioxide's TCP pipe, or its TLS one.

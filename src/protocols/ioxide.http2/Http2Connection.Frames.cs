@@ -934,13 +934,11 @@ public sealed partial class Http2Connection
             GoAway(Http2Error.FrameSizeError);
             return;
         }
-        if (IsIdle(header.StreamId))
+        // RFC 9113 5.1: nothing but HEADERS and PRIORITY on an idle stream. Past the limit's GOAWAY it is let be: Node.js 18
+        // resets the requests it had numbered but not sent.
+        if (IsIdle(header.StreamId) && !_limitReached)
         {
-            // At the limit's GOAWAY, older Node.js clients reset the requests they had numbered but not sent.
-            if (!_limitReached)
-            {
-                GoAway(Http2Error.ProtocolError);   // RFC 9113 5.1: nothing but HEADERS and PRIORITY on an idle stream
-            }
+            GoAway(Http2Error.ProtocolError);
             return;
         }
 

@@ -105,14 +105,14 @@ public sealed partial class Http2Connection : IDisposable
     private bool _disposed;
     private bool _failed;
 
-    // The client has sent GOAWAY(NO_ERROR): it waits for the streams it has open, and the connection closes once they are done.
-    private bool _peerGoingAway;
-
     // The keep-alive limit is reached and its GOAWAY sent (GoAwayAtLimit). Closing is left to the client.
     private bool _limitReached;
 
     // MaxConnectionAgeMs runs from here.
     private readonly long _createdMs = Environment.TickCount64;
+
+    // The client has sent GOAWAY(NO_ERROR): it waits for the streams it has open, and the connection closes once they are done.
+    private bool _peerGoingAway;
 
     // That close (CloseIfDrained): the stack completes its output once the pump has sent our GOAWAY (EndTurn), and until
     // then the read loop reads on, dropping what it reads (RunAsync).
@@ -359,9 +359,9 @@ public sealed partial class Http2Connection : IDisposable
                 }
             }
 
-            // After our GOAWAY, what the client sends, credit for what it reads above all, is read and dropped until the
-            // output is completed (_writeDead, as EndTurn completes it). Left unread, over ioxide's pipes it would fill the
-            // connection's receive queue to its pause (RecvQueuePauseAt), which pauses its recv, and the credit for the
+            // After our closing GOAWAY, what the client sends, credit for what it reads above all, is read and dropped until
+            // the output is completed (_writeDead, as EndTurn completes it). Left unread, over ioxide's pipes it would fill
+            // the connection's receive queue to its pause (RecvQueuePauseAt), which pauses its recv, and the credit for the
             // answers' tail would never be read. The completion ends the loop at the client's next frame, or its close:
             // over ioxide's pipes the handler then returns, and the reactor drops what the client sends from there and
             // closes the connection ReadTimeoutMs after the FIN, unless the client closes first (the release).

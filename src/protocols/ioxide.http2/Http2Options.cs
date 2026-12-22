@@ -64,13 +64,15 @@ public sealed record Http2Options
     /// one draws a GOAWAY(NO_ERROR), and the client opens its next requests elsewhere.
     ///
     /// A connection stays on the reactor that accepted it, so a client that keeps one busy keeps that reactor busy. A new
-    /// one is placed afresh, for a reconnect, and over TLS a handshake, each time. Set it high: some clients, Chrome 150
-    /// and Node.js 18 among them, also fail the requests they were about to send when the GOAWAY came.
+    /// one is placed afresh, for a reconnect, and over TLS a handshake, each time.
     /// </summary>
     /// <remarks>
-    /// The server does not close this connection: requests the client sent before it read the GOAWAY are served, and so is
-    /// a client that ignores it. Most clients close it once they have their answers. Some leave it open and unused, as Java
-    /// 21's HttpClient does, until <c>TcpOptions.ReadTimeoutMs</c> ends it like any quiet connection. With that at 0 those
+    /// Set it high: some clients fail requests at a GOAWAY, whichever server sends it. Chrome 150 and Node.js 18 fail those
+    /// they were about to send, and Java's HttpClient before 17.0.17, 21.0.8 and 24 every one in flight.
+    ///
+    /// The server does not close the connection for it: requests the client sent before it read the GOAWAY are served, and
+    /// so is a client that ignores it. Most clients close it once they have their answers. Some leave it open and unused, as
+    /// Java 21's and 25's do, until <c>TcpOptions.ReadTimeoutMs</c> ends it like any quiet connection. With that at 0 those
     /// pile up; with it on, a last answer that takes longer is cut.
     ///
     /// Requests are counted by stream id, so a client whose first is not stream 1 draws the GOAWAY a few requests early.
