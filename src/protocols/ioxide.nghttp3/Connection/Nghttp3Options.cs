@@ -43,7 +43,7 @@ public sealed record Nghttp3Options
     /// <remarks>
     /// It runs on the connection's reactor thread, so it must not block, and the request is valid
     /// only until it returns, as it is for the handler. What it throws is dropped: the request
-    /// still has to be ended. It is also told of the stack's own failure to complete a streamed
+    /// still has to be ended. It can also be told of the stack's own failure to complete a streamed
     /// response once its handler has returned. A handler that cannot
     /// finish its response need not throw to have the stream reset -
     /// <see cref="Nghttp3ResponseWriter.ResetStreamAsync"/> does that, and is no fault.

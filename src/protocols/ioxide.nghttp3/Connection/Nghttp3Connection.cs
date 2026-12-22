@@ -65,7 +65,7 @@ public sealed partial class Nghttp3Connection : IDisposable
     /// <summary>
     /// A failure nghttp3 reported, and the h3 code it means, by nghttp3's own mapping
     /// (<c>nghttp3_err_infer_quic_app_error_code</c>): anything it does not recognise becomes
-    /// H3_INTERNAL_ERROR.
+    /// H3_GENERAL_PROTOCOL_ERROR.
     /// </summary>
     private void FailProtocol(int libError)
     {

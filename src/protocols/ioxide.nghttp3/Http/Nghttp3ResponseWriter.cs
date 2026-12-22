@@ -33,9 +33,9 @@ public sealed class Nghttp3ResponseWriter : IBufferWriter<byte>
     private int _staged;
 
     // Managed backing for GetMemory, copied into the staging block on Advance. GetSpan can hand
-    // out the native block, because a Span cannot cross an await; a Memory can, and the native
-    // block is not stable across one - a flush swaps it, and connection teardown frees it under a
-    // parked handler. A pooled array stays alive for as long as the Memory refers to it.
+    // out the native block, because a Span cannot cross an await; a Memory can, and outlive the
+    // block - a flush swaps it, and once the handler has returned it is freed or serves another
+    // stream. A pooled array stays alive for as long as the Memory refers to it.
     private byte[]? _memoryScratch;
     private bool _memoryOutstanding;
 
