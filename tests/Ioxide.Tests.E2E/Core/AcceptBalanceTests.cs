@@ -29,14 +29,17 @@ internal static class AcceptBalanceTests
                 }
                 Assert.True(fleet.A.AcceptsForwarded > servedBy[0],
                     $"it handed {fleet.A.AcceptsForwarded} on and served {servedBy[0]}; the others served {servedBy[1]} and {servedBy[2]}");
+                Assert.True(SpinWait.SpinUntil(() => fleet.Reactors.All(reactor => HandedOverOf(reactor) == 0), 5_000),
+                    $"with every client gone, {string.Join(", ", fleet.Reactors.Select(reactor => HandedOverOf(reactor)))} still count as handed over");
             }, skip);
 
-            runner.Test($"accept balance: a reactor that fell behind once hands on four at most to each of the others, and serves the rest ({mode})", () =>
+            runner.Test($"accept balance: a reactor that fell behind once hands on few to each of the others, and serves the rest ({mode})", () =>
             {
                 using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()));
-                int[] servedBy = ServedAfterHold(fleet, 90);   // while it was held the others accepted theirs, and may take no more for it
-                Assert.True(fleet.A.AcceptsForwarded is > 0 and <= 8 && servedBy[0] > 0,
-                    $"it handed {fleet.A.AcceptsForwarded} on and served {servedBy[0]}; the others served {servedBy[1]} and {servedBy[2]}");
+                int[] servedBy = ServedAfterHold(fleet, 90);
+                int most = (servedBy[1] / 6 + 4) + (servedBy[2] / 6 + 4);   // a sixth of what each has in the end, and four more
+                Assert.True(fleet.A.AcceptsForwarded > 0 && fleet.A.AcceptsForwarded <= most && servedBy[0] > 0,
+                    $"it handed {fleet.A.AcceptsForwarded} on, not {most} at most, and served {servedBy[0]}; the others served {servedBy[1]} and {servedBy[2]}");
             }, skip);
 
             runner.Test($"accept balance: off, a reactor that fell behind serves all it accepts ({mode})", () =>
@@ -45,42 +48,6 @@ internal static class AcceptBalanceTests
                 int[] servedBy = ServedAfterHold(fleet, 90);
                 Assert.True(fleet.Reactors.All(reactor => reactor.AcceptsForwarded == 0) && servedBy[0] > 0,
                     $"{string.Join(", ", fleet.Reactors.Select(reactor => reactor.AcceptsForwarded))} handed on; the first served {servedBy[0]}");
-            }, skip);
-
-            runner.Test($"accept balance: a connection waits for an answer once it opens and with each message, until something is sent to it or it goes ({mode})", () =>
-            {
-                // Answers a question alone.
-                using var fleet = new MoveFleet(1, static async conn =>
-                {
-                    for (string got = await MoveFleet.ReadText(conn); got.Length > 0; got = await MoveFleet.ReadText(conn))
-                    {
-                        if (got == "?")
-                        {
-                            conn.Write("yes"u8);
-                            await conn.FlushAsync();
-                        }
-                    }
-                }, config());
-                void Waiting(int count, string when) => Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref UnansweredOf(fleet.A)) == count, 5_000),
-                    $"{when}: {UnansweredOf(fleet.A)} wait, not {count}");
-                Socket[] clients = [.. Enumerable.Range(0, 3).Select(_ => Moves.Connect(fleet.Port))];
-                Waiting(3, "three opened");
-                foreach ((string message, int count) in new[] { ("?", 2), ("?", 2), ("!", 3), ("!", 3), ("?", 2) })
-                {
-                    clients[0].Send(Encoding.ASCII.GetBytes(message));
-                    if (message == "?")
-                    {
-                        MoveFleet.Receive(clients[0], 3);
-                    }
-                    Waiting(count, $"one said {message}");
-                }
-                clients[1].Dispose();
-                Waiting(1, "one that waited went");
-                clients[0].Dispose();
-                MoveFleet.AwaitLive(fleet.A, 1);
-                Waiting(1, "one that was answered went");
-                clients[2].Dispose();
-                Waiting(0, "the last went");
             }, skip);
 
             runner.Test($"accept balance: a reactor that stops with sockets on their way to it closes them, and its stop ends ({mode})", () =>
@@ -127,33 +94,6 @@ internal static class AcceptBalanceTests
             Assert.Equal(before, fleet.A.AcceptsForwarded);
             Assert.True(fleet.B.AcceptsForwarded > 0, "the kernel gave the full reactor none of 20");
         }, !TestServer.KernelAtLeast(6, 12));
-
-        runner.Test("accept balance: a reactor out of its shared ring's buffers is handed nothing until they come back, and hands what it accepts to the other", () =>
-        {
-            const int Slots = 32;
-            var hold = new BufferHold();
-            using var fleet = new MoveFleet(2, hold.Handle, On(MoveFleet.Shared() with { RecvSlots = Slots }));
-            // Two that wait: before Linux 6.8 a tick takes one out of the line to try it. Here before the buffers go: a recv armed
-            // with none left starves at once, and its reactor hands the next connection on.
-            Socket[] starved = [fleet.Connect(fleet.B).Client, fleet.Connect(fleet.B).Client];
-            Moves.On(fleet.B, static () => { });   // their handlers have started, so they hold nothing
-            hold.Take(fleet, Slots);
-            foreach (Socket client in starved)
-            {
-                client.Send("late"u8);
-            }
-            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref StarvedParksOf(fleet.B)) >= 2, 5_000), "their recvs never ran out of buffers");
-            Moves.On(fleet.B, () => { });
-            long before = fleet.A.AcceptsForwarded;
-
-            Assert.Equal(20, ServedAfterHold(fleet, 20)[0]);
-            Assert.Equal(before, fleet.A.AcceptsForwarded);
-
-            hold.Release(fleet.B);
-            Assert.True(starved.All(client => MoveFleet.Receive(client, 5) == "1late"), "one that waited for a buffer was not served");
-            ServedAfterHold(fleet, 60);
-            Assert.True(fleet.A.AcceptsForwarded > before, "with its buffers back, it was still handed nothing");
-        });
     }
 
     // Clients that connect while the first reactor is held, so what the kernel gives it waits, and how many of them each
@@ -204,53 +144,6 @@ internal static class AcceptBalanceTests
 
     private static ServerConfig On(ServerConfig config) => config with { Tcp = config.Tcp! with { AcceptBalance = true } };
 
-    // A handler that, on the reactor asked, holds what a connection is sent, in the buffer it came in, until let go; it
-    // answers the rest as MoveFleet.Tell does.
-    private sealed class BufferHold
-    {
-        private readonly ConcurrentQueue<TaskCompletionSource> _gates = new();
-        private Reactor? _on;
-
-        public async Task Handle(TcpConnection conn)
-        {
-            if (!ReferenceEquals(conn.Reactor, Volatile.Read(ref _on)))
-            {
-                await MoveFleet.Tell(conn);
-                return;
-            }
-
-            var gate = new TaskCompletionSource();   // its own: a task's first awaiter alone continues inline, the rest on the pool
-            _gates.Enqueue(gate);
-            await gate.Task;
-            while ((await MoveFleet.ReadText(conn)).Length > 0)
-            {
-                // each delivery's buffers handed back, until the peer closes
-            }
-        }
-
-        // Connections on B, each sent one message: one delivery, one buffer held.
-        public void Take(MoveFleet fleet, int count)
-        {
-            Volatile.Write(ref _on, fleet.B);
-            for (int i = 0; i < count; i++)
-            {
-                fleet.Connect(fleet.B).Client.Send("held"u8);
-            }
-            // A handler decides as it starts, which can be after Connect has its connection.
-            Assert.True(SpinWait.SpinUntil(() => _gates.Count == count, 5_000), $"{_gates.Count} of {count} handlers held what they were sent");
-            Volatile.Write(ref _on, null);
-        }
-
-        // On the reactor, where each handler then goes on.
-        public void Release(Reactor reactor) => reactor.ScheduleOnReactor(static state =>
-        {
-            foreach (TaskCompletionSource gate in (ConcurrentQueue<TaskCompletionSource>)state!)
-            {
-                gate.TrySetResult();
-            }
-        }, _gates);
-    }
-
     // True when closed: it went to the reactor that stopped, or waited in its listen queue. False when the one left serves
     // it. One with nobody times out.
     private static bool ClosedOrServedByA(Socket client)
@@ -278,12 +171,9 @@ internal static class AcceptBalanceTests
         }
     }
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_unanswered")]
-    private static extern ref int UnansweredOf(Reactor reactor);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_handedOver")]
+    private static extern ref int HandedOverOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_passStartMs")]
     private static extern ref long PassStartMsOf(Reactor reactor);
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_starvedParks")]
-    private static extern ref long StarvedParksOf(Reactor reactor);
 }

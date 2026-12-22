@@ -212,15 +212,10 @@ public sealed unsafe partial class Reactor
         }
         conn.Slot = slot;
         _slots[slot] = conn;
-        SetUnanswered(conn, true);
     }
 
     // Out of the table, so no completion finds it. It keeps its slot until Recycle frees it.
-    private void Untrack(TcpConnection conn)
-    {
-        _slots[conn.Slot] = null;
-        SetUnanswered(conn, false);
-    }
+    private void Untrack(TcpConnection conn) => _slots[conn.Slot] = null;
 
     // Writes addr, len and bid only: bytes 14-15 of entry 0 are the ring's tail.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

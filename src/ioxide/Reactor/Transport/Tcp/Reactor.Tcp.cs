@@ -196,7 +196,6 @@ public sealed unsafe partial class Reactor
             }
             return;
         }
-        SetUnanswered(conn, true);
 
         if (conn.IsClosed || conn.InputEnded)
         {
@@ -340,7 +339,7 @@ public sealed unsafe partial class Reactor
         {
             return;   // stale CQE; its ring is already gone
         }
-        SetUnanswered(conn, true);
+
 
         // Data lands at the buffer's running offset; the kernel keeps appending
         // to this bid until the buffer is full (F_BUF_MORE clear).
@@ -428,7 +427,7 @@ public sealed unsafe partial class Reactor
     // A socket accepted here, or by a reactor further behind that handed it here (ForwardAccept), becomes a connection of
     // this reactor's, and its handler starts. The mode branch picks the buffer-ring wiring; _incremental is readonly for the
     // reactor's lifetime, so it predicts perfectly.
-    private void StartConnection(int clientFd, ushort port)
+    private void StartConnection(int clientFd, ushort port, bool handedOver = false)
     {
         // A ring per connection holds a delivery per buffer at most in its queue (TryExtendRecv), sized for them.
         TcpConnection conn = _pool.TryPop(out var pooled)
@@ -445,6 +444,10 @@ public sealed unsafe partial class Reactor
             {
                 _pool.Push(conn);   // never tracked nor handed out
                 close(clientFd);
+                if (handedOver)
+                {
+                    Interlocked.Decrement(ref _handedOver);
+                }
                 return;
             }
             bgid = conn.Bgid;
@@ -458,6 +461,7 @@ public sealed unsafe partial class Reactor
         Track(conn);
         conn.InitRefs();
         conn.ListenerPort = port;
+        conn.HandedOver = handedOver;
         conn.BindSendOpFlags(_sendOpFlags);   // TcpOptions.SendWaitAll; the kTLS handoff clears it
         SubmitRecvMultishot(conn, (ushort)conn.Generation, bgid);
 

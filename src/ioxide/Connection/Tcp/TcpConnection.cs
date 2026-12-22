@@ -55,9 +55,8 @@ public sealed unsafe partial class TcpConnection
     // like FlushArmedMs - clearing it would cost the recv path a store.
     internal long ReadParkedMs;
 
-    // It opened or sent something, and nothing was sent to it since: counted by its reactor (SetUnanswered), whose thread alone
-    // touches it.
-    internal bool Unanswered;
+    // Another reactor accepted it (Reactor.ForwardAccept): set at each life's start.
+    internal bool HandedOver;
 
     // Shared ring: the reactor's count of buffers handed back when it last restarted this connection's recv parked on
     // -ENOBUFS. Left from an earlier life it does no harm: by the time a recv of this life finds the ring empty, every
