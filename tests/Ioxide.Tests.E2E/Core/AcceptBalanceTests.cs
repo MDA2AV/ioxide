@@ -16,25 +16,8 @@ internal static class AcceptBalanceTests
     {
         foreach ((string mode, Func<ServerConfig> config, bool skip) in MoveFleet.Modes())
         {
-            runner.Test($"accept balance: a reactor that fell behind hands most of what it accepts to the others, which serve it ({mode})", () =>
-            {
-                using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()));
-                int[] servedBy = ServedAfterHold(fleet, 90);
-                long handed = fleet.A.AcceptsForwarded;
-                Assert.True(handed > servedBy[0],
-                    $"it handed {handed} on and served {servedBy[0]}; the others served {servedBy[1]} and {servedBy[2]}");
-            }, skip);
-
-            runner.Test($"accept balance: off, a reactor that fell behind serves all it accepts ({mode})", () =>
-            {
-                using var fleet = new MoveFleet(3, MoveFleet.Tell, config());
-                int[] servedBy = ServedAfterHold(fleet, 90);
-                Assert.True(fleet.Reactors.All(reactor => reactor.AcceptsForwarded == 0) && servedBy[0] > 0,
-                    $"{string.Join(", ", fleet.Reactors.Select(reactor => reactor.AcceptsForwarded))} handed on; the first served {servedBy[0]}");
-            }, skip);
-
             // One at a time, so there is never more than one waiting: the time its passes take is all that tells.
-            runner.Test($"accept balance: a reactor in slow handlers hands on most of what it accepts, one connection at a time ({mode})", () =>
+            runner.Test($"accept balance: a reactor in slow handlers hands most of what it accepts to the others, which serve it ({mode})", () =>
             {
                 using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()));
                 using var busy = new BusyReactor(fleet.A, holdMs: 20);
@@ -48,6 +31,22 @@ internal static class AcceptBalanceTests
                     $"it handed {fleet.A.AcceptsForwarded} on and served {servedBy[0]}; the others served {servedBy[1]} and {servedBy[2]}");
             }, skip);
 
+            runner.Test($"accept balance: a reactor that fell behind once hands on two to each of the others, and serves the rest ({mode})", () =>
+            {
+                using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()));
+                int[] servedBy = ServedAfterHold(fleet, 90);   // while it was held the others accepted theirs, and may take no more for it
+                Assert.True(fleet.A.AcceptsForwarded is > 0 and <= 4 && servedBy[0] > 4,
+                    $"it handed {fleet.A.AcceptsForwarded} on and served {servedBy[0]}; the others served {servedBy[1]} and {servedBy[2]}");
+            }, skip);
+
+            runner.Test($"accept balance: off, a reactor that fell behind serves all it accepts ({mode})", () =>
+            {
+                using var fleet = new MoveFleet(3, MoveFleet.Tell, config());
+                int[] servedBy = ServedAfterHold(fleet, 90);
+                Assert.True(fleet.Reactors.All(reactor => reactor.AcceptsForwarded == 0) && servedBy[0] > 0,
+                    $"{string.Join(", ", fleet.Reactors.Select(reactor => reactor.AcceptsForwarded))} handed on; the first served {servedBy[0]}");
+            }, skip);
+
             runner.Test($"accept balance: a reactor that stops with sockets on their way to it closes them, and its stop ends ({mode})", () =>
             {
                 using var fleet = new MoveFleet(2, MoveFleet.Tell, On(config()));
@@ -55,6 +54,7 @@ internal static class AcceptBalanceTests
                 var clients = new List<Socket>();
                 using (Moves.Hold(fleet.B))
                 {
+                    PassStartMsOf(fleet.B) = long.MaxValue;   // as if it waited: seen to be held, it would be handed nothing
                     using (Hold(fleet.A))
                     {
                         clients.AddRange(Enumerable.Range(0, 40).Select(_ => Moves.Connect(fleet.Port)));
@@ -77,10 +77,10 @@ internal static class AcceptBalanceTests
             }, skip);
         }
 
-        runner.Test("accept balance: in incremental mode a reactor close to its cap is handed nothing, and hands what it accepts to the other", () =>
+        runner.Test("accept balance: in incremental mode a reactor at its cap is handed nothing, and hands all it accepts to the other", () =>
         {
             using var fleet = new MoveFleet(2, MoveFleet.Tell, On(MoveFleet.Incremental(room: 64)));
-            for (int i = 0; i < 64 - 64 / 8; i++)
+            for (int i = 0; i < 64; i++)
             {
                 fleet.Connect(fleet.B);   // kept open: each holds one of its group ids
             }
@@ -97,9 +97,10 @@ internal static class AcceptBalanceTests
             const int Slots = 32;
             var hold = new BufferHold();
             using var fleet = new MoveFleet(2, hold.Handle, On(MoveFleet.Shared() with { RecvSlots = Slots }));
-            hold.Take(fleet, Slots);
-            // Two that wait: before Linux 6.8 a tick takes one out of the line to try it.
+            // Two that wait: before Linux 6.8 a tick takes one out of the line to try it. Here before the buffers go: a recv armed
+            // with none left starves at once, and its reactor hands the next connection on.
             Socket[] starved = [fleet.Connect(fleet.B).Client, fleet.Connect(fleet.B).Client];
+            hold.Take(fleet, Slots);
             foreach (Socket client in starved)
             {
                 client.Send("late"u8);
@@ -234,6 +235,9 @@ internal static class AcceptBalanceTests
             return true;   // one still in the listener's queue when it closed
         }
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_passStartMs")]
+    private static extern ref long PassStartMsOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_starvedParks")]
     private static extern ref long StarvedParksOf(Reactor reactor);

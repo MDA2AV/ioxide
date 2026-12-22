@@ -4,8 +4,8 @@ using ioxide;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// Which reactor a socket goes to (<see cref="TcpOptions.AcceptBalance"/>): the one that accepted it, or the less behind of the
-/// two it looks at. On reactors that never run, with the backlogs set by hand.
+/// Which reactor a socket goes to (<see cref="TcpOptions.AcceptBalance"/>): the one that accepted it, or the other it looks at.
+/// On reactors that never run, with the backlogs set by hand, but for the tests that use RunOne.
 /// </summary>
 internal static class AcceptBalanceTests
 {
@@ -14,7 +14,7 @@ internal static class AcceptBalanceTests
         runner.Test("accept balance: off by default, and for a reactor alone, or numbered out of its fleet", () =>
         {
             Assert.True(!new TcpOptions().AcceptBalance, "on by default");
-            foreach ((ServerConfig config, int id) in new[] { (Config(2, on: false), 0), (Config(1), 0), (Config(2), 2) })
+            foreach ((ServerConfig config, int id) in new[] { (Config(2, on: false), 0), (Config(1), 0), (Config(2), 2), (Config(2), -1) })
             {
                 var reactor = new Reactor(id, config);
                 JoinAcceptFleet(reactor);
@@ -32,62 +32,58 @@ internal static class AcceptBalanceTests
             {
                 Reactor[] fleet = Fleet(mine, others);
                 Assert.True(ForwardAccept(fleet[0], -1, 8080) == goes, $"{mine} against {others}: it {(goes ? "stayed" : "went")}");
-                int moved = goes ? 1 : 0;
-                Assert.True(BacklogOf(fleet[0]) == mine - moved && BacklogOf(fleet[1]) == others + moved && fleet[0].AcceptsForwarded == moved,
-                    $"{mine} against {others}: {BacklogOf(fleet[0])} and {BacklogOf(fleet[1])} after it, {fleet[0].AcceptsForwarded} handed on");
+                Assert.Equal((goes ? 1L : 0, goes ? 1 : 2), (fleet[0].AcceptsForwarded, MayTakeOf(fleet[1])));
             }
         });
 
-        runner.Test("accept balance: a burst is shared out, as each socket handed on counts where it went", () =>
+        runner.Test("accept balance: a reactor is handed as many sockets as it accepts itself, with two at most saved up", () =>
         {
-            Reactor[] fleet = Fleet(300, 0, 0, 0);
-            for (int i = 0; i < 300; i++)
+            Reactor[] fleet = Fleet(1_000, 0);
+            int Handed(int accepts) => Enumerable.Range(0, accepts).Count(_ => ForwardAccept(fleet[0], -1, 8080));
+            Assert.Equal(2, Handed(10));
+            Assert.True(!ForwardAccept(fleet[1], -1, 8080), "it handed one to a reactor further behind");
+            Assert.Equal(1, Handed(10));
+            for (int i = 0; i < 10; i++)
             {
-                ForwardAccept(fleet[0], -1, 8080);
+                ForwardAccept(fleet[1], -1, 8080);
             }
-            int[] took = [.. fleet.Select(reactor => BacklogOf(reactor))];
-            Assert.True(took.Sum() == 300 && took.Skip(1).All(n => n is >= 40 and <= 80), $"of 300 sockets: {string.Join(", ", took)}");
+            Assert.Equal(2, Handed(10));
         });
 
-        runner.Test("accept balance: a reactor looks at two others an accept, each in turn, and hands the socket to the less behind of them", () =>
+        runner.Test("accept balance: a reactor looks at one other an accept, each in turn, and never at itself", () =>
         {
-            for (int id = 0; id < 5; id++)
+            for (int id = 0; id < 4; id++)
             {
-                Reactor[] fleet = Fleet(0, 0, 0, 0, 0);
-                int[] others = [.. Enumerable.Range(1, 4).Select(step => (id + step) % 5)];
-                for (int look = 0; look < 12; look += 2)
+                Reactor[] fleet = Fleet(0, 0, 0, 0);
+                BacklogOf(fleet[id]) = 1_000;
+                for (int turn = 0; turn < 9; turn++)
                 {
-                    (int one, int two) = (others[look % 4], others[(look + 1) % 4]);
                     foreach (Reactor reactor in fleet)
                     {
-                        BacklogOf(reactor) = 0;   // the two it doesn't look at would be better still
+                        MayTakeOf(reactor) = 2;
                     }
-                    BacklogOf(fleet[id]) = 1_000;
-                    (BacklogOf(fleet[one]), BacklogOf(fleet[two])) = look % 3 == 0 ? (3, 5) : (5, 3);
-                    int less = look % 3 == 0 ? one : two;
-                    Assert.True(ForwardAccept(fleet[id], -1, 8080) && BacklogOf(fleet[less]) == 4,
-                        $"reactor {id}'s accept {look / 2 + 1} did not go to {less}: {string.Join(", ", fleet.Select(reactor => BacklogOf(reactor)))}");
+                    int next = (id + 1 + turn % 3) % 4;
+                    Assert.True(ForwardAccept(fleet[id], -1, 8080) && fleet.All(reactor => MayTakeOf(reactor) == (reactor == fleet[next] ? 1 : 2)),
+                        $"reactor {id}'s accept {turn + 1} did not go to {next}: {string.Join(", ", fleet.Select(reactor => MayTakeOf(reactor)))}");
                 }
             }
         });
 
-        runner.Test("accept balance: of the two it looks at, one that isn't running is passed over", () =>
+        runner.Test("accept balance: a reactor with no room is handed nothing, and hands all it accepts to one with room, whatever that one may take", () =>
         {
-            Reactor[] fleet = Fleet(1_000, 0, 0);
-            LeaveAcceptFleet(fleet[1]);
-            for (int i = 1; i <= 4; i++)
-            {
-                Assert.True(ForwardAccept(fleet[0], -1, 8080) && BacklogOf(fleet[2]) == i, "it did not go to the one that runs");
-            }
-        });
-
-        runner.Test("accept balance: a reactor with no room is handed nothing, and hands what it accepts to one with room", () =>
-        {
-            Reactor[] fleet = Fleet(1_000, NoRoom);
+            Reactor[] fleet = Fleet(1_000, 0);
+            StarvedOf(fleet[1]).Add(0);
+            PublishBacklog(fleet[1], 0);
             Assert.True(!ForwardAccept(fleet[0], -1, 8080), "it handed a socket to one with no room");
-            Assert.True(ForwardAccept(fleet[1], -1, 8080), "one with no room kept a socket the other had room for");
-            fleet = Fleet(NoRoom, NoRoom);
-            Assert.True(!ForwardAccept(fleet[0], -1, 8080), "with no room anywhere, it did not keep its socket");
+            BacklogOf(fleet[1]) = 0;   // it filled up in this pass: what it published at the start says it has room
+            for (int i = 0; i < 5; i++)
+            {
+                Assert.True(ForwardAccept(fleet[1], -1, 8080), "one with no room kept a socket the other had room for");
+            }
+
+            StarvedOf(fleet[0]).Add(0);
+            PublishBacklog(fleet[0], 0);
+            Assert.True(!ForwardAccept(fleet[1], -1, 8080), "with no room anywhere, it did not keep its socket");
         });
 
         runner.Test("accept balance: a reactor's backlog is what its pass found ready, and ten a millisecond its passes ran", () =>
@@ -139,7 +135,6 @@ internal static class AcceptBalanceTests
         runner.Test("accept balance: a socket that finds the last group id gone goes back to the reactor that accepted it, and stays there", () =>
         {
             Reactor[] fleet = IncrementalFleet();
-            BacklogOf(fleet[0]) = 1_000;
             int fd = Native.eventfd(0, 0);   // as good as a socket here
             Assert.True(ForwardAccept(fleet[0], fd, 8080), "it was not handed on");
             DrainPostQ(fleet[1]);
@@ -199,6 +194,97 @@ internal static class AcceptBalanceTests
             Assert.True(Closed(fd), "the reactor that has stopped left it open");
         });
 
+
+        runner.Test("accept balance: a socket handed on is served where it went, with the port it came in on", () =>
+        {
+            Reactor[] fleet = Fleet(1_000, 0);
+            using Ring ring = Ring.Create(8);
+            RingOf(fleet[1]) = ring;
+            int port = 0;
+            fleet[1].TcpHandle = conn =>
+            {
+                port = conn.ListenerPort;
+                return Task.CompletedTask;
+            };
+            Assert.True(ForwardAccept(fleet[0], int.MaxValue, 4321), "it was not handed on");
+            DrainPostQ(fleet[1]);
+            Assert.Equal(4321, port);
+        });
+
+        runner.Test("accept balance: an accept the kernel ended is armed again, its last socket handed on or served here", () =>
+        {
+            foreach ((int mine, int submits) in new[] { (1_000, 1), (0, 2) })   // the accept, and served here the connection's recv
+            {
+                Reactor[] fleet = Fleet(mine, 0);
+                fleet[0].TcpHandle = static _ => Task.CompletedTask;
+                using Ring ring = Ring.Create(8);
+                RingOf(fleet[0]) = ring;
+                OnTcpAcceptCompletion(fleet[0], listenFd: -1, res: int.MaxValue, more: false);
+                Assert.Equal((2L - submits, submits), (fleet[0].AcceptsForwarded, ring.SubmitAndWait(0)));
+            }
+        });
+
+        runner.Test("accept balance: a socket that fails to start on the reactor it was handed to ends that reactor, as one it accepted would", () =>
+        {
+            Reactor[] fleet = IncrementalFleet();
+            FreeGidsOf(fleet[1]) = null;   // as it never ran, which the start trips over
+            Assert.True(ForwardAccept(fleet[0], -1, 8080), "it was not handed on");
+            Assert.Throws<NullReferenceException>(() => DrainPostQ(fleet[1]));   // out of the loop
+        });
+
+        runner.Test("accept balance: a reactor is in its fleet once its loop runs, not in OnStart, and out of it before OnFault and the teardown run", () =>
+        {
+            foreach (bool handled in new[] { true, false })
+            {
+                var seen = new List<string>();
+                RunOne(reactor =>
+                {
+                    void Look(string when) => seen.Add($"{when} {FleetOf(reactor)?[0] is not null}");
+                    Look("OnStart");
+                    reactor.OnFault = handled ? (_, _) => Look("OnFault") : null;
+                    reactor.AddStopper(() => Look("teardown"));
+                    reactor.ScheduleOnReactor(_ => Look("loop"), null);
+                    reactor.ScheduleOnReactor(StartAcceptedOf(null), null);   // no socket: it throws, which ends the loop
+                });
+                Assert.Equal($"OnStart False, loop True, {(handled ? "OnFault False, " : "")}teardown False", string.Join(", ", seen));
+            }
+        });
+
+        runner.Test("accept balance: a reactor's loop publishes what a pass found ready, and when it began, before it deals with it; while it waits, no pass runs", () =>
+        {
+            int ready = 0;
+            bool began = false, waits = false;
+            RunOne(reactor => reactor.SubmitTimeout(1, new Completion(() =>
+            {
+                ready = BacklogOf(reactor) - 10 * PassMsOf(reactor);
+                began = PassStartMsOf(reactor) == reactor.NowMs;
+                new Thread(() =>
+                {
+                    waits = SpinWait.SpinUntil(() => Volatile.Read(ref PassStartMsOf(reactor)) == long.MaxValue, 5_000);
+                    reactor.Stop();
+                }) { IsBackground = true }.Start();
+            })));
+            Assert.Equal((1, true, true), (ready, began, waits));   // ready: the timeout alone
+        });
+
+        runner.Test("accept balance: a slow pass counts in the next one, and by half in the one after", () =>
+        {
+            int after = 0, later = 0;
+            RunOne(reactor => reactor.SubmitTimeout(1, new Completion(() =>
+            {
+                Thread.Sleep(60);
+                reactor.SubmitTimeout(1, new Completion(() =>
+                {
+                    after = PassMsOf(reactor);
+                    reactor.SubmitTimeout(1, new Completion(() =>
+                    {
+                        later = PassMsOf(reactor);
+                        reactor.Stop();
+                    }));
+                }));
+            })));
+            Assert.True(after >= 50 && later == after / 2, $"a pass of 60 ms counted {after} in the next one, then {later}");
+        });
     }
 
     private const int NoRoom = int.MaxValue / 2;
@@ -232,6 +318,33 @@ internal static class AcceptBalanceTests
         return fleet;
     }
 
+    // The first reactor of a fleet of two, run alone until it stops or faults.
+    private static void RunOne(Action<Reactor> onStart)
+    {
+        ServerConfig config = Config(2);
+        var reactor = new Reactor(0, config with { Tcp = config.Tcp! with { Port = (ushort)TestServer.NextPort() } }) { OnStart = onStart };
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                reactor.Run();
+            }
+            catch (NullReferenceException)
+            {
+                // the fault, with no OnFault to take it
+            }
+        }) { IsBackground = true, Name = "accept-balance-one" };
+        thread.Start();
+        bool ended = thread.Join(10_000);
+        reactor.Stop();
+        Assert.True(ended, "it did not end");
+    }
+
+    private sealed class Completion(Action then) : IRingCompletion
+    {
+        public void Complete(int result) => then();
+    }
+
     private static bool Closed(int fd) => new FileInfo($"/proc/self/fd/{fd}").LinkTarget is null;
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "JoinAcceptFleet")]
@@ -257,6 +370,18 @@ internal static class AcceptBalanceTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_backlog")]
     private static extern ref int BacklogOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OnTcpAcceptCompletion")]
+    private static extern void OnTcpAcceptCompletion(Reactor reactor, int listenFd, int res, bool more);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_ring")]
+    private static extern ref Ring RingOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.StaticField, Name = "StartAccepted")]
+    private static extern ref Action<object?> StartAcceptedOf(Reactor? reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_mayTake")]
+    private static extern ref int MayTakeOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_passStartMs")]
     private static extern ref long PassStartMsOf(Reactor reactor);

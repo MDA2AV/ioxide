@@ -166,16 +166,18 @@ public sealed record TcpOptions
     /// config, even an equal one (<c>config with { ... }</c>), are another server, and balance only among themselves.
     ///
     /// The kernel spreads new connections over the reactors by a hash of their addresses, whatever each one's load. With this
-    /// on, the reactor that accepts one looks at two others, each in turn, and compares itself with the less behind of them.
-    /// How far behind a reactor is: the completions its last pass found waiting, plus ten for each millisecond its passes
-    /// lately ran, or that it has been in its present one, plus the sockets handed to it since. A server with little to do
-    /// hands few on.
+    /// on, the reactor that accepts one looks at one other, each in turn, and compares how far behind the two are: the
+    /// completions a reactor's last pass found waiting, plus ten for each millisecond its passes lately ran, or that it has
+    /// been in its present one. A reactor is handed no more sockets than it accepts itself, so it gets at most twice the
+    /// connections it would without the option. A server with little to do hands few on.
     /// </summary>
     /// <remarks>
-    /// It places new connections only: one placed stays where it is, however busy it turns. It works among the reactors that
-    /// <see cref="ServerConfig.ReactorCount"/> covers, so not at its default of 1. A reactor that has recvs waiting for a buffer
-    /// of the shared ring, or in incremental mode <see cref="IncrementalOptions.MaxConnections"/> open, is handed nothing, and
-    /// hands what it accepts to one with room, if it finds one. One that is stopping is handed nothing.
+    /// It places new connections only: one placed stays where it is, however busy it turns. So it helps where they are used
+    /// at once, and can hurt a busy server where all of them stay silent for the same few seconds first: a reactor that
+    /// looks idle is swamped once they start. It works among the reactors that <see cref="ServerConfig.ReactorCount"/> covers,
+    /// so not at its default of 1. A reactor that has recvs waiting for a buffer of the shared ring, or in incremental mode
+    /// <see cref="IncrementalOptions.MaxConnections"/> open, is handed nothing, and hands on what it accepts if the one it
+    /// looks at has room. One that is stopping is handed nothing.
     /// </remarks>
     public bool AcceptBalance { get; init; }
 }

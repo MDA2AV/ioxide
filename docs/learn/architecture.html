@@ -167,18 +167,20 @@
 
     <h2 id="balance-accepts">New connections and busy reactors</h2>
     <p>The kernel hands each new connection to a reactor's listener by a hash of its addresses, however busy that
-    reactor is. With <code>Tcp.AcceptBalance</code> (off by default) the reactor that accepts one looks at two others,
-    each in turn, and hands the connection to the less behind of them if that one, with it, is at most half as far behind
-    as itself. How far behind a reactor is, it writes down once a pass for the others to read: the completions it just found
-    ready, plus ten for each millisecond the pass before ran (or half of what the one before it counted, if that is more),
-    plus the connections handed to it since. The others add ten for each millisecond it has been in its present pass. The
-    milliseconds tell of the slow handlers that a count would miss, the one that holds the reactor up right now included. A
-    server with little to do hands few on.</p>
-    <p>A reactor with no room is handed nothing, and hands on what it accepts, if it finds one with room: one with recvs
-    waiting for a buffer of the shared ring, and in incremental mode one with its <code>MaxConnections</code> open.
-    One that is stopping is handed nothing either. Only the descriptor travels, through the
-    other reactor's post queue, before the connection has a buffer, a recv or a handler, so its handler, a TLS handshake
-    included, runs there from the start. A connection stays where it is placed, however busy it turns.</p>
+    reactor is. With <code>Tcp.AcceptBalance</code> (off by default) the reactor that accepts one looks at one other,
+    each in turn, and hands the connection over if that one, with it, is at most half as far behind. How far behind a
+    reactor is, it writes down once a pass for the others to read: the completions it just found ready, plus ten for each
+    millisecond the pass before ran (or half of what the one before it counted, if that is more). The others add ten for
+    each millisecond it has been in its present pass. The milliseconds tell of the slow handlers that a count would miss,
+    the one that holds the reactor up right now included. A server with little to do hands few on.</p>
+    <p>A reactor is handed no more connections than it accepts itself, so it gets at most twice what the kernel gives it.
+    A new connection's load can take a while to show: without that bound, every reactor would give to the one that looks
+    idle until it is swamped, and then to the next.</p>
+    <p>A reactor with no room is handed nothing, and hands on what it accepts if the one it looks at has some: one with
+    recvs waiting for a buffer of the shared ring, and in incremental mode one with its <code>MaxConnections</code> open.
+    One that is stopping is handed nothing either. Only the descriptor travels, through the other reactor's post queue,
+    before the connection has a buffer, a recv or a handler, so its handler, a TLS handshake included, runs there from the
+    start. A connection stays where it is placed, however busy it turns.</p>
 
     <h2>Wiring and services</h2>
     <p>Three seams connect an application: <code>TcpHandle</code> (the per-connection loop, given the

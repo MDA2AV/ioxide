@@ -4,27 +4,34 @@ namespace ioxide;
 
 /// <summary>
 /// Which reactor serves a new connection (<see cref="TcpOptions.AcceptBalance"/>). The kernel gives each one to a reactor's
-/// listener by a hash of its addresses, however busy that reactor is. That one looks at two others, each in turn, and hands
-/// the socket to the less behind of them if that one, with it, is at most half as far behind as itself. Two looks bring
-/// nearly all that a look at every reactor would, and with everyone looking at every one, all would find the same best one.
-/// The socket goes before anything ties the connection to a reactor: no buffer, no recv, no handler.
+/// listener by a hash of its addresses, however busy that reactor is. That one looks at one other, each in turn, and hands
+/// the socket over if the other, with it, is at most half as far behind. Were it to look at all of them, every reactor
+/// would find the same best one. The socket goes before anything ties the connection to a reactor: no buffer, no recv, no
+/// handler.
+///
+/// A reactor is handed no more sockets than it accepts itself. How far behind it is says nothing of the connections it was
+/// just handed, whose load may take a while to show: without that bound, all would go to the one that looks idle until it
+/// is swamped, and then to the next.
 /// </summary>
 public sealed unsafe partial class Reactor
 {
     // The reactors sharing one ServerConfig, by ShardIndex.
     private static readonly ConditionalWeakTable<ServerConfig, Reactor?[]> AcceptFleets = new();
 
-    // What a millisecond in handlers weighs, in completions waiting: anything from 7 to 40 balances as well.
+    // What a millisecond in handlers weighs, in completions waiting: anything from 4 to 40 balances as well.
     private const int PointsPerMs = 10;
 
     // The backlog of a reactor that can take no connection: far more than any other's.
     private const int NoRoom = int.MaxValue / 2;
 
+    // How many of the sockets it may be handed it can save up.
+    private const int MostToTake = 2;
+
     // Null with the option off, and for a reactor alone or numbered out of its fleet.
     private Reactor?[]? _acceptFleet;
 
-    // How far behind it is, for the others to read: the completions its last pass found ready, PointsPerMs for each
-    // millisecond of _passMs, and the sockets handed to it since, less those it handed on.
+    // How far behind it is, for the others to read: the completions its last pass found ready, and PointsPerMs for each
+    // millisecond of _passMs.
     private int _backlog;
 
     // When the pass it is in began, by which the others see that a handler holds it up; long.MaxValue while it waits.
@@ -33,6 +40,9 @@ public sealed unsafe partial class Reactor
     // How long its passes run, by the loop's clock (WaitForCompletions): the last one, or half of what this was before it if
     // that is more, as a slow handler's pass is often followed by a quick one, with the end of its send.
     private int _passMs;
+
+    // How many sockets the others may still hand it: one more with each that it accepts itself.
+    private int _mayTake = MostToTake;
 
     // The other it looked at last, by ShardIndex.
     private int _lookedAt;
@@ -84,41 +94,41 @@ public sealed unsafe partial class Reactor
     private long BacklogAt(long nowMs)
         => _stopRequested ? NoRoom : Volatile.Read(ref _backlog) + PointsPerMs * Math.Max(0, nowMs - Volatile.Read(ref _passStartMs));
 
-    // The others in turn; null for one that isn't running.
-    private Reactor? NextOther()
+    // Another reactor hands it one, if it may.
+    private bool TryTake()
     {
-        do
-        {
-            _lookedAt = _lookedAt + 1 < _acceptFleet!.Length ? _lookedAt + 1 : 0;
-        }
-        while (_lookedAt == _id);
-        return Volatile.Read(ref _acceptFleet[_lookedAt]);
+        int left = Volatile.Read(ref _mayTake);
+        return left > 0 && Interlocked.CompareExchange(ref _mayTake, left - 1, left) == left;
     }
 
     // False, and the socket stays. A stop there closes it, from the queue if need be (DrainStoppedPosts).
     private bool ForwardAccept(int fd, ushort port)
     {
-        long now = Native.MonotonicMs;
-        Reactor? taker = null;
-        long least = long.MaxValue;
-        for (int look = 0; look < 2; look++)
+        if (Volatile.Read(ref _mayTake) < MostToTake)
         {
-            if (NextOther() is { } other && other.BacklogAt(now) is var backlog && backlog < least)
-            {
-                taker = other;
-                least = backlog;
-            }
+            Interlocked.Increment(ref _mayTake);
         }
-        if (taker is null || (least + 1) * 2 > Volatile.Read(ref _backlog))
+
+        // The others in turn.
+        do
+        {
+            _lookedAt = _lookedAt + 1 < _acceptFleet!.Length ? _lookedAt + 1 : 0;
+        }
+        while (_lookedAt == _id);
+        if (Volatile.Read(ref _acceptFleet[_lookedAt]) is not { } other)
+        {
+            return false;   // not running
+        }
+
+        // Without room here it goes to any that has some: kept, it might be closed.
+        long backlog = other.BacklogAt(Native.MonotonicMs);
+        if (HasRoom ? (backlog + 1) * 2 > _backlog || !other.TryTake() : backlog >= NoRoom)
         {
             return false;
         }
 
-        // It counts there from now on and here no more, for the next socket, this reactor's or another's.
-        Interlocked.Increment(ref taker._backlog);
-        Interlocked.Decrement(ref _backlog);
         Volatile.Write(ref _acceptsForwarded, _acceptsForwarded + 1);
-        taker.ScheduleOnReactor(StartAccepted, new Accepted(taker, this, fd, port));
+        other.ScheduleOnReactor(StartAccepted, new Accepted(other, this, fd, port));
         return true;
     }
 
@@ -133,7 +143,7 @@ public sealed unsafe partial class Reactor
         }
         else if (from is not null && target._incremental && target._freeGids!.Count == 0)
         {
-            from.ScheduleOnReactor(StartAccepted, new Accepted(from, null, fd, port));   // full since: it goes back, and stays
+            from.ScheduleOnReactor(StartAccepted!, new Accepted(from, null, fd, port));   // full since: it goes back, and stays
         }
         else
         {
