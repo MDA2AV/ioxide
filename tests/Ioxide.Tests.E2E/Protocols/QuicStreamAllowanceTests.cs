@@ -66,12 +66,12 @@ internal static class QuicStreamAllowanceTests
         });
 
         // One packet can end every stream that is open: an ACK of all their answers, or of the resets that end the ones the
-        // client cancelled. Each end is an item in the connection's recv queue, which holds 256 and closes a connection
-        // that overflows it.
-        foreach (bool cancelled in new[] { false, true })
+        // client cancelled, or the client's own resets of the uploads the server answered early (two items a stream). Each
+        // is an item in the connection's recv queue, which holds 256 and closes a connection that overflows it.
+        foreach (string way in new[] { "answered", "cancelled", "answered early" })
         {
-            bool cancels = cancelled;
-            runner.Test($"quic: every stream a client may have open can end in one packet, {(cancels ? "cancelled" : "answered")}, and it opens as many again", () =>
+            string how = way;
+            runner.Test($"quic: every stream a client may have open can end in one packet, {how}, and it opens as many again", () =>
             {
                 int streams = 0;
                 var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -88,7 +88,7 @@ internal static class QuicStreamAllowanceTests
                             QuicRecvSnapshot snap = await conn.ReadAsync();
                             while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
                             {
-                                if (item is { Kind: QuicStreamEvent.Data, Fin: true })
+                                if (item.Kind == QuicStreamEvent.Data)
                                 {
                                     requests.Add(item.StreamId);
                                 }
@@ -96,9 +96,13 @@ internal static class QuicStreamAllowanceTests
                             }
                             if (requests.Count == Volatile.Read(ref streams))   // all are in: their answers go out together
                             {
-                                foreach (long stream in cancels ? [] : requests)
+                                foreach (long stream in how == "cancelled" ? [] : requests)
                                 {
                                     conn.SendStream(stream, "a"u8, fin: true);
+                                    if (how == "answered early")
+                                    {
+                                        conn.StopReading(stream, 0x100);
+                                    }
                                 }
                                 requests.Clear();
                                 asked.TrySetResult();
@@ -123,7 +127,7 @@ internal static class QuicStreamAllowanceTests
                 Volatile.Write(ref streams, open);
                 for (int i = 0; i < open; i++)
                 {
-                    Assert.True(client.TrySendAll(4L * i, "q"u8.ToArray(), timeoutMs: 10_000), $"stream {4 * i} took nothing");
+                    Assert.True(client.TrySendAll(4L * i, "q"u8.ToArray(), timeoutMs: 10_000, fin: how != "answered early"), $"stream {4 * i} took nothing");
                 }
                 for (var waited = Stopwatch.StartNew(); !asked.Task.Wait(100) && waited.Elapsed < TimeSpan.FromSeconds(10);)
                 {
@@ -131,7 +135,7 @@ internal static class QuicStreamAllowanceTests
                 }
 
                 Thread.Sleep(100);   // the client acknowledges what is in when it looks: every answer
-                for (int i = 0; cancels && i < open; i++)
+                for (int i = 0; how == "cancelled" && i < open; i++)
                 {
                     client.Cancel(4L * i);
                 }
@@ -535,11 +539,11 @@ internal sealed unsafe class CreditProbeClient : IDisposable
     public void Cancel(long sid) => iq_conn_shutdown_stream(_conn, sid, 0x10c);
 
     /// <summary>
-    /// Write the whole payload with FIN, pumping while the engine is congestion- or
+    /// Write the whole payload, with FIN unless told otherwise, pumping while the engine is congestion- or
     /// flow-control-blocked. False only when no byte was accepted for the whole timeout - the
     /// wedge the caller is probing for.
     /// </summary>
-    public bool TrySendAll(long sid, byte[] payload, int timeoutMs)
+    public bool TrySendAll(long sid, byte[] payload, int timeoutMs, bool fin = true)
     {
         long deadline = Environment.TickCount64 + timeoutMs;
         int off = 0;
@@ -550,7 +554,7 @@ internal sealed unsafe class CreditProbeClient : IDisposable
             while (true)
             {
                 nint n = iq_conn_write(_conn, dest, (nuint)_scratch.Length, sid,
-                                       src + off, (nuint)(payload.Length - off), 1, &consumed, NowNs());
+                                       src + off, (nuint)(payload.Length - off), fin ? 1 : 0, &consumed, NowNs());
                 if (consumed > 0)
                 {
                     off += (int)consumed;
