@@ -174,12 +174,13 @@
     each completion it just found ready. The others add how long it has been in its present pass. So a slow handler shows
     as well as a long queue, the one that holds the reactor up right now included. A server with little to do hands few
     on.</p>
-    <p>All that says what a reactor has to do now, and nothing of what a connection will ask for that is new, or quiet for
-    now. So a reactor is handed another only while few of those it was handed came in the last three seconds, or have been
-    quiet for as long: fewer than a sixteenth of all it has open, and eight more. Without that limit, where clients connect
-    ahead of use, a reactor that looks idle would end up with far more than its share, and be swamped once they all start.</p>
+    <p>All that says what a reactor has to do now, and nothing of what a connection will ask for that is new, or that is
+    quiet: not used for three seconds. So a reactor is handed only few within three seconds, up to a sixteenth of its
+    connections that are not quiet and eight more, and none while it has more quiet ones than the others have on average, an
+    eighth and eight more. Without those limits, where clients connect ahead of use, a reactor that looks idle would end up
+    with far more than its share, and be swamped once they all start.</p>
     <p>In incremental mode a reactor with its <code>MaxConnections</code> open would have to close what it accepts. It is
-    handed nothing, and hands all it accepts to the one it looks at if that has room, whatever the limit. One that is
+    handed nothing, and hands all it accepts to the one it looks at if that has room, whatever the limits. One that is
     stopping is handed nothing either, nor is one that has run out of buffers in the shared ring. Only the descriptor
     travels, through the other reactor's post queue, before the connection has a buffer, a recv or a handler, so its
     handler, a TLS handshake included, runs there from the start. A connection stays where it is placed, however busy it

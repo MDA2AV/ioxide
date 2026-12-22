@@ -172,13 +172,14 @@ public sealed record TcpOptions
     /// </summary>
     /// <remarks>
     /// It places new connections only: one placed stays where it is, however busy it turns. What one asks for shows only while
-    /// it is in use. So a reactor is handed another only while few of those it was handed came in the last three seconds, or
-    /// have been quiet for as long: fewer than a sixteenth of all it has open, and eight more. Without that limit, where clients
-    /// connect ahead of use, one that looks idle would end up with far more than its share, and be swamped once they all start.
+    /// it is in use, so not while it is new, nor once it is quiet, not used for three seconds. So a reactor is handed only few
+    /// within three seconds, up to a sixteenth of its connections that are not quiet and eight more, and none while it has more
+    /// quiet ones than the others have on average, an eighth and eight more. Without those limits, where clients connect ahead
+    /// of use, one that looks idle would end up with far more than its share, and be swamped once they all start.
     ///
     /// It works among the reactors that <see cref="ServerConfig.ReactorCount"/> covers, so not at its default of 1. In
     /// incremental mode one with <see cref="IncrementalOptions.MaxConnections"/> open is handed nothing, and hands all it
-    /// accepts to the one it looks at if that has room, whatever that limit. One that is stopping is handed nothing, nor is
+    /// accepts to the one it looks at if that has room, whatever those limits. One that is stopping is handed nothing, nor is
     /// one that has run out of buffers in <see cref="ServerConfig.RecvSlots"/>'s ring.
     /// </remarks>
     public bool AcceptBalance { get; init; }

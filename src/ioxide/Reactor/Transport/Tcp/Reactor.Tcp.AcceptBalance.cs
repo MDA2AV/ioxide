@@ -10,8 +10,9 @@ namespace ioxide;
 /// handler.
 ///
 /// How far behind a reactor is tells what it has to do now, and nothing of what a connection will bring that is new, or
-/// quiet for now. So a reactor is handed one only while few of those it was handed are (MayTake). Where clients connect
-/// ahead of use, one that looks idle would else end up with far more than its share, and be swamped once they all start.
+/// quiet for now. So a reactor is handed few within a few seconds, and none while it has more quiet ones than the others
+/// (MayTake). Where clients connect ahead of use, one that looks idle would else end up with far more than its share, and
+/// be swamped once they all start.
 /// </summary>
 public sealed unsafe partial class Reactor
 {
@@ -37,12 +38,16 @@ public sealed unsafe partial class Reactor
     // How long its last pass ran, by the loop's clock (WaitForCompletions).
     private long _passMs;
 
-    // What a connection brings is in the numbers above only while it is in use. So one that was handed over counts as unseen
-    // in its first so many milliseconds here, and whenever it has been quiet for as long (CountUnseen).
-    private const int UnseenMs = 3000;
+    // What a connection brings is in the numbers above only while it is in use. One not used for so many milliseconds is
+    // quiet, and one handed over is new for as many.
+    private const int QuietMs = 3000;
 
-    // Its connections unseen, and the sockets on their way to it.
-    private int _unseen;
+    // Its new ones, and the sockets on their way to it.
+    private int _handedLately;
+
+    // How many of its connections were quiet at its last tick, and of the fleet's reactors on average.
+    private int _quiet;
+    private int _quietAverage;
 
     // The other it looked at last, by ShardIndex.
     private int _lookedAt;
@@ -92,10 +97,13 @@ public sealed unsafe partial class Reactor
     // In incremental mode, not with every group id taken: it closes what it accepts then.
     private bool HasRoom => !_incremental || _freeGids!.Count > 0;
 
-    // Whether it may be handed one. Not while recvs wait for buffers of the shared ring: the new connection's would too. And
-    // only while fewer than a sixteenth of its connections, and eight more, are unseen.
+    // Whether it may be handed one. Not while recvs wait for buffers of the shared ring: the new connection's would too. Not
+    // when as many as a sixteenth of its connections that are not quiet, and eight more, came that way lately: those opened
+    // together are often busy together. Nor with an eighth more quiet ones than the average, and eight more.
     private bool MayTake
-        => (_incremental || _recvStarved.Count == 0) && Volatile.Read(ref _unseen) < TcpLive / 16 + 8;
+        => (_incremental || _recvStarved.Count == 0)
+           && Volatile.Read(ref _handedLately) < (TcpLive - _quiet) / 16 + 8
+           && _quiet < _quietAverage + _quietAverage / 8 + 8;
 
     // How far behind it is: the further the longer its pass has run.
     private long BehindUsAt(long nowMs)
@@ -121,7 +129,7 @@ public sealed unsafe partial class Reactor
             return false;
         }
 
-        Interlocked.Increment(ref other._unseen);
+        Interlocked.Increment(ref other._handedLately);
         Volatile.Write(ref _acceptsForwarded, _acceptsForwarded + 1);
         other.ScheduleOnReactor(StartAccepted, new Accepted(other, this, fd, port));
         return true;
@@ -138,7 +146,7 @@ public sealed unsafe partial class Reactor
         }
         else if (from is not null && !target.HasRoom)
         {
-            Interlocked.Decrement(ref target._unseen);
+            Interlocked.Decrement(ref target._handedLately);
             from.ScheduleOnReactor(StartAccepted!, new Accepted(from, null, fd, port));   // full since: it goes back, and stays
         }
         else
@@ -147,15 +155,40 @@ public sealed unsafe partial class Reactor
         }
     };
 
-    // On every tick, for each of its connections that was handed over (TcpSweep). One that has ended for its handler brings
-    // nothing more: it only waits for its client to close.
-    private void CountUnseen(TcpConnection conn, long now)
+    // On every tick, for each of its connections (TcpSweep). One that has ended for its handler is neither new nor quiet: it
+    // brings nothing more, and only waits for its client to close.
+    private bool IsQuiet(TcpConnection conn, long now)
     {
-        bool unseen = !conn.IsClosed && (now - conn.HandedOverMs < UnseenMs || now - conn.LastUsedMs >= UnseenMs);
-        if (unseen != conn.Unseen)
+        if (conn.IsClosed || now - conn.HandedOverMs >= QuietMs)
         {
-            conn.Unseen = unseen;
-            Interlocked.Add(ref _unseen, unseen ? 1 : -1);
+            NoLongerNew(conn);
         }
+        return !conn.IsClosed && now - conn.LastUsedMs >= QuietMs;
+    }
+
+    private void NoLongerNew(TcpConnection conn)
+    {
+        if (conn.HandedOverMs != 0)
+        {
+            conn.HandedOverMs = 0;
+            Interlocked.Decrement(ref _handedLately);
+        }
+    }
+
+    // On every tick, for the others to read.
+    private void PublishQuiet(int quiet)
+    {
+        _quiet = quiet;
+        long all = 0;
+        int running = 0;
+        foreach (Reactor? reactor in _acceptFleet!)
+        {
+            if (reactor is not null)
+            {
+                all += reactor._quiet;
+                running++;
+            }
+        }
+        _quietAverage = (int)(all / Math.Max(1, running));
     }
 }

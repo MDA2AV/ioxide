@@ -218,10 +218,7 @@ public sealed unsafe partial class Reactor
     private void Untrack(TcpConnection conn)
     {
         _slots[conn.Slot] = null;
-        if (conn.Unseen)
-        {
-            Interlocked.Decrement(ref _unseen);   // its client has gone: it brings nothing more
-        }
+        NoLongerNew(conn);
     }
 
     // Writes addr, len and bid only: bytes 14-15 of entry 0 are the ring's tail.

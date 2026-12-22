@@ -29,8 +29,8 @@ internal static class AcceptBalanceTests
                 }
                 Assert.True(fleet.A.AcceptsForwarded > servedBy[0],
                     $"it handed {fleet.A.AcceptsForwarded} on and served {servedBy[0]}; the others served {servedBy[1]} and {servedBy[2]}");
-                Assert.True(SpinWait.SpinUntil(() => fleet.Reactors.All(reactor => UnseenOf(reactor) == 0), 5_000),
-                    $"with every client gone, {string.Join(", ", fleet.Reactors.Select(reactor => UnseenOf(reactor)))} still count as unseen");
+                Assert.True(SpinWait.SpinUntil(() => fleet.Reactors.All(reactor => HandedLatelyOf(reactor) == 0), 5_000),
+                    $"with every client gone, {string.Join(", ", fleet.Reactors.Select(reactor => HandedLatelyOf(reactor)))} still count as new");
             }, skip);
 
             runner.Test($"accept balance: a reactor that fell behind once hands on few to each of the others, and serves the rest ({mode})", () =>
@@ -42,7 +42,7 @@ internal static class AcceptBalanceTests
                     $"it handed {fleet.A.AcceptsForwarded} on, not {most} at most, and served {servedBy[0]}; the others served {servedBy[1]} and {servedBy[2]}");
             }, skip);
 
-            runner.Test($"accept balance: connections handed on are unseen at first, and whenever they are quiet, but not in use ({mode})", () =>
+            runner.Test($"accept balance: connections handed on are new for three seconds, and those not used for three are quiet ({mode})", () =>
             {
                 using var fleet = new MoveFleet(2, MoveFleet.Tell, On(config()));
                 Socket[] clients = ConnectedInHold(fleet, 40);
@@ -53,23 +53,23 @@ internal static class AcceptBalanceTests
                         Exchange(clients[i], i);
                     }
                 }
-                void Unseen(long expected, string when)
+                void Counted(long lately, int quiet, string when)
                 {
-                    SpinWait.SpinUntil(() => fleet.Reactors.Sum(reactor => (long)UnseenOf(reactor)) == expected, 5_000);
-                    Assert.True(fleet.Reactors.Sum(reactor => (long)UnseenOf(reactor)) == expected,
-                        $"{when}, {string.Join(" and ", fleet.Reactors.Select(reactor => UnseenOf(reactor)))} are unseen, not {expected}");
+                    (long, int) Counts() => (fleet.Reactors.Sum(reactor => (long)HandedLatelyOf(reactor)), fleet.Reactors.Sum(reactor => QuietOf(reactor)));
+                    SpinWait.SpinUntil(() => Counts() == (lately, quiet), 5_000);
+                    Assert.Equal((when, (lately, quiet)), (when, Counts()));
                 }
 
                 Use();
                 long handed = fleet.A.AcceptsForwarded + fleet.B.AcceptsForwarded;
                 Assert.True(handed > 0, "none of 40 was handed on");
-                Unseen(handed, "new");
+                Counted(handed, 0, "new");
                 Pass(fleet, static conn => HandedOverMsOf(conn) -= HandedOverMsOf(conn) == 0 ? 0 : 3_000);
-                Unseen(0, "in use for three seconds");
+                Counted(0, 0, "in use for three seconds");
                 Pass(fleet, static conn => (ReadParkedMsOf(conn), FlushArmedMsOf(conn), FlushSeenMsOf(conn)) = (ReadParkedMsOf(conn) - 3_000, 0, 0));
-                Unseen(handed, "quiet for three seconds");
+                Counted(0, clients.Length, "quiet for three seconds");
                 Use();
-                Unseen(0, "in use again");
+                Counted(0, 0, "in use again");
                 foreach (Socket client in clients)
                 {
                     client.Dispose();
@@ -225,8 +225,11 @@ internal static class AcceptBalanceTests
         }
     }
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_unseen")]
-    private static extern ref int UnseenOf(Reactor reactor);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_quiet")]
+    private static extern ref int QuietOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_handedLately")]
+    private static extern ref int HandedLatelyOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_slots")]
     private static extern ref TcpConnection?[] SlotsOf(Reactor reactor);
