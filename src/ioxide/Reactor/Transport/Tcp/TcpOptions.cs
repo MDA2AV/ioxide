@@ -166,14 +166,16 @@ public sealed record TcpOptions
     /// config, even an equal one (<c>config with { ... }</c>), are another server, and balance only among themselves.
     ///
     /// The kernel spreads new connections over the reactors by a hash of their addresses, whatever each one's load. With this
-    /// on, the reactor that accepts one looks at one other, each in turn, and compares how far behind the two are: the
-    /// completions a reactor found waiting at its last pass, plus one for each millisecond the pass before that ran, plus the
-    /// sockets handed to it since. A server with little to do hands almost nothing on.
+    /// on, the reactor that accepts one looks at two others, each in turn, and compares itself with the less behind of them.
+    /// How far behind a reactor is: the completions its last pass found waiting, plus ten for each millisecond its passes
+    /// lately ran, or that it has been in its present one, plus the sockets handed to it since. A server with little to do
+    /// hands few on.
     /// </summary>
     /// <remarks>
-    /// It places new connections only: one placed stays where it is, however busy it turns. A reactor that is stopping, that
-    /// has recvs waiting for a buffer of the shared ring, or in incremental mode an eighth or less of
-    /// <see cref="IncrementalOptions.MaxConnections"/> left, is handed nothing, and hands on what it accepts to one with room.
+    /// It places new connections only: one placed stays where it is, however busy it turns. It works among the reactors that
+    /// <see cref="ServerConfig.ReactorCount"/> covers, so not at its default of 1. A reactor that has recvs waiting for a buffer
+    /// of the shared ring, or in incremental mode <see cref="IncrementalOptions.MaxConnections"/> open, is handed nothing, and
+    /// hands what it accepts to one with room, if it finds one. One that is stopping is handed nothing.
     /// </remarks>
     public bool AcceptBalance { get; init; }
 }

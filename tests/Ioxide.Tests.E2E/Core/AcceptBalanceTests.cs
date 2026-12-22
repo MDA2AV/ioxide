@@ -98,9 +98,13 @@ internal static class AcceptBalanceTests
             var hold = new BufferHold();
             using var fleet = new MoveFleet(2, hold.Handle, On(MoveFleet.Shared() with { RecvSlots = Slots }));
             hold.Take(fleet, Slots);
-            Socket starved = fleet.Connect(fleet.B).Client;
-            starved.Send("late"u8);
-            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref StarvedParksOf(fleet.B)) > 0, 5_000), "its recv never ran out of buffers");
+            // Two that wait: before Linux 6.8 a tick takes one out of the line to try it.
+            Socket[] starved = [fleet.Connect(fleet.B).Client, fleet.Connect(fleet.B).Client];
+            foreach (Socket client in starved)
+            {
+                client.Send("late"u8);
+            }
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref StarvedParksOf(fleet.B)) >= 2, 5_000), "their recvs never ran out of buffers");
             Moves.On(fleet.B, () => { });
             long before = fleet.A.AcceptsForwarded;
 
@@ -108,7 +112,7 @@ internal static class AcceptBalanceTests
             Assert.Equal(before, fleet.A.AcceptsForwarded);
 
             hold.Release(fleet.B);
-            Assert.Equal("1late", MoveFleet.Receive(starved, 5));
+            Assert.True(starved.All(client => MoveFleet.Receive(client, 5) == "1late"), "one that waited for a buffer was not served");
             ServedAfterHold(fleet, 60);
             Assert.True(fleet.A.AcceptsForwarded > before, "with its buffers back, it was still handed nothing");
         });

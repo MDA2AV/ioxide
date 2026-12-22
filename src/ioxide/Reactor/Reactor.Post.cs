@@ -99,7 +99,7 @@ public sealed unsafe partial class Reactor
         while (_postQ.TryDequeue(out PostItem item))
         {
             // A callback that throws must not unwind the loop and kill the reactor; a socket handed here that fails to start
-            // does, as one it accepted itself does (StartForwarded).
+            // does, as one it accepted itself does (StartAccepted).
             try
             {
                 item.Callback(item.State);
