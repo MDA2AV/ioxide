@@ -94,7 +94,7 @@ public sealed unsafe partial class Reactor
     private readonly int _recvQueueResumeAt;
     internal int RecvQueueResumeAt => _recvQueueResumeAt;
 
-    // Incremental-mode sizing (see Reactor.Incremental.cs).
+    // Incremental-mode sizing (see Reactor.Loop.Incremental.cs).
     private readonly int  _maxConnections;       // one bgid per active connection
     private readonly int  _connBufRingEntries;
     private readonly uint _incRecvBufferSize;
@@ -124,7 +124,7 @@ public sealed unsafe partial class Reactor
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.OpSlots);
 
         // Here rather than at first use, which for most of these is the first accept, inside CQE
-        // dispatch, where a bad value ends or hangs the reactor (#102).
+        // dispatch, where a bad value ends or hangs the reactor.
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_tcp.WriteSlabSize, "config.Tcp.WriteSlabSize");
         if (config.Incremental is { } incremental)
         {
@@ -237,7 +237,7 @@ public sealed unsafe partial class Reactor
     {
         WriteBufRingEntry(_bufRing, _bufRingTail & _bufRingMask, _bufSlab, _recvBufferSize, bid);
         _bufRingTail++;
-        _returnedBuffers++;   // lets the loop restart a recv parked on -ENOBUFS for it (#93)
+        _returnedBuffers++;   // lets the loop restart a recv parked on -ENOBUFS for it
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

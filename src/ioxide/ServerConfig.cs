@@ -63,7 +63,7 @@ public sealed record ServerConfig
     public UdpOptions? Udp { get; init; } = new();
 
     /// <summary>
-    /// Enable the QUIC transport (Reactor.Quic.cs). Its port is bound as a UDP socket
+    /// Enable the QUIC transport. Its port is bound as a UDP socket
     /// automatically (no need to repeat it in <see cref="UdpOptions.Ports"/>); datagrams on that
     /// port are demultiplexed by connection ID instead of reaching <see cref="Reactor.OnDatagram"/>.
     /// </summary>
