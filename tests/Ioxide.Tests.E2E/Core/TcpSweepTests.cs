@@ -151,7 +151,7 @@ internal static class TcpSweepTests
                         Interlocked.Increment(ref overBeforeLetGo);
                     }
                     allLetGo.Signal();
-                });   // and ends on the thread pool
+                }).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);   // and ends on the thread pool, even if that is already done
             });
 
             var clients = new TcpClient?[Clients];

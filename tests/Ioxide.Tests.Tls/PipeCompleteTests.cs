@@ -674,13 +674,13 @@ internal static class PipeCompleteTests
     }
 
     // Complete from a thread-pool thread, which posts the end to the reactor: the 5 bytes written and not flushed go out,
-    // then the end. The handler returns at once; its release and the pipe's dispose are posted behind the end.
+    // then the end. The handler returns at once, on the thread pool: its release and the pipe's dispose are posted behind the end.
     private static void FromAnotherThread(Mode mode)
     {
         Ending ending = Serve(mode, async (pipe, _, _) =>
         {
             pipe.Output.Write("hello"u8);
-            await Task.Run(() => pipe.Output.Complete());
+            await Task.Run(() => pipe.Output.Complete()).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         }, large: false);
         Assert.Equal(5, ending.Total);
         AssertEnd(mode, ending, closeNotify: mode.Tls);

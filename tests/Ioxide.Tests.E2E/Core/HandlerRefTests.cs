@@ -86,7 +86,7 @@ internal static class HandlerRefTests
                     return;
                 }
                 served.Enqueue(conn);
-                await Task.Run(static () => { });   // and resumes there
+                await LeaveReactor();
                 offReactor.Enqueue(!conn.Reactor.OnReactorThread);
                 conn.Reactor.ScheduleOnReactor(c => refsSeen.Enqueue(RefsOf((TcpConnection)c!)), conn);
             });
@@ -196,13 +196,16 @@ internal static class HandlerRefTests
     {
         yield return ("returns", static _ => Task.CompletedTask);
         yield return ("throws on the reactor", static _ => throw new InvalidOperationException("thrown on the reactor (test)"));
-        yield return ("returns on the thread pool", static async _ => await Task.Run(static () => { }));
+        yield return ("returns on the thread pool", static async _ => await LeaveReactor());
         yield return ("throws on the thread pool", static async _ =>
         {
-            await Task.Run(static () => { });
+            await LeaveReactor();
             throw new InvalidOperationException("thrown on the thread pool (test)");
         });
     }
+
+    // Always resumes on the thread pool. An await of Task.Run doesn't: with its work already done, it stays on the reactor.
+    private static ConfiguredTaskAwaitable LeaveReactor() => Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
     private static (int Port, Reactor Reactor) Start(Func<TcpConnection, Task> handle)
     {
