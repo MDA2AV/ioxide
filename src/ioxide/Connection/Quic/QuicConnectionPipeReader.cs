@@ -266,8 +266,7 @@ public sealed class QuicConnectionPipeReader : PipeReader, IValueTaskSource<Read
         // GetOffset measures from the start *segment*, not the sequence's logical start. When the
         // held sequence begins mid-segment (the head slice is partially consumed), GetOffset
         // over-counts by _headConsumed; rebase by the sequence start so consumed/examined stay
-        // consistent with the relative _heldBytes/_examined counters below (same hang otherwise as
-        // the TCP reader saw on chunked request bodies).
+        // consistent with the relative _heldBytes/_examined counters below, as the TCP reader does.
         long startOffset = _lastSequence.GetOffset(_lastSequence.Start);
         long consumedBytes = _lastSequence.GetOffset(consumed) - startOffset;
         long examinedBytes = _lastSequence.GetOffset(examined) - startOffset;

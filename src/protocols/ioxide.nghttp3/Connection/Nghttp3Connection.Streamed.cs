@@ -9,10 +9,8 @@ namespace ioxide.nghttp3;
 /// <see cref="Nghttp3ResponseWriter"/> as nghttp3 finds room for it, so a response never has to
 /// exist in memory all at once.
 ///
-/// nghttp3 already worked this way - it takes a data reader and calls back for body bytes - the
-/// native shim simply pre-copied the whole body and served slices of it. Streaming is that
-/// callback asking the application instead, with WOULDBLOCK as the "nothing yet" answer and
-/// resume_stream as the wake.
+/// nghttp3 takes a data reader and calls back for body bytes; streaming is that callback asking the
+/// application, with WOULDBLOCK as the "nothing yet" answer and resume_stream as the wake.
 /// </summary>
 public sealed partial class Nghttp3Connection
 {
@@ -97,10 +95,9 @@ public sealed partial class Nghttp3Connection
     // The writers' share of the teardown, ahead of the close.
     private void TearDownStreamed()
     {
-        // Unpark anything still waiting on a pass; IsBroken makes them return rather than loop.
-        // Deliberately the bare flag and NOT FailInternal(): this runs on a response that
-        // completed perfectly well, and giving it a peer code would close every successful
-        // streamed connection with an error.
+        // Unpark anything still waiting on a pass; IsFailed makes them return rather than loop.
+        // Deliberately the bare flag and NOT FailInternal(): this runs on responses that completed
+        // perfectly well, and a peer code would close every successful streamed connection with an error.
         _protocolFailed = true;
         ReleasePassWaiters();
 
@@ -188,9 +185,8 @@ public sealed partial class Nghttp3Connection
 
             // A pump that moved nothing means the next step needs the PEER - an ack to free send
             // retention, or a window update. Spinning here would hold the reactor thread against a
-            // client that has gone away, which is exactly what an endless response does when its
-            // reader disconnects: the parked writer waits forever and nothing else gets served.
-            // Hand the thread back; the outer loop wakes this again on the next datagram.
+            // client that has gone away; hand it back, and the outer loop wakes this again on the
+            // next datagram.
             if (!produced)
             {
                 return;
@@ -400,9 +396,8 @@ public sealed partial class Nghttp3Connection
         }
 
         // Outside the drain loop there is nobody to release a pass waiter: the loop only runs while
-        // the peer is sending, and a peer waiting for our response sends nothing. Parking here is
-        // what made a handler that awaits anything - a file read, a query, an upstream - stall on
-        // its first chunk and hang on its second. Drive the drain instead and carry on.
+        // the peer is sending, and a peer waiting for our response sends nothing. Drive the drain
+        // instead and carry on.
         if (!_inStreamedDrain)
         {
             DrainStreamed();

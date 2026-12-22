@@ -156,7 +156,17 @@ public sealed unsafe partial class Reactor
         }
         else
         {
-            target.StartConnection(fd, port, handedOver: from is not null);
+            try
+            {
+                target.StartConnection(ref fd, port, handedOver: from is not null);
+            }
+            finally
+            {
+                if (fd >= 0)
+                {
+                    Native.close(fd);   // it threw before the table had it
+                }
+            }
         }
     };
 

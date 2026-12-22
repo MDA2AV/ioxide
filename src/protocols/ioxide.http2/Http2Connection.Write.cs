@@ -10,12 +10,9 @@ namespace ioxide.http2;
 /// so a batch of multiplexed responses leaves in one send rather than one each.
 ///
 /// Staging and flushing take TURNS, because the transport permits neither a write during a flush
-/// nor a second flush - and with non-blocking dispatch a handler finishes whenever its database
-/// answers, which is as likely as not to be mid-flush. So while a flush is in flight, frames land
-/// in a queue instead of the pipe; when it completes, the whole queue moves into the pipe and goes
-/// out as the next flush. Every response that completed during one transport write leaves on the
-/// single write after it, which is what extends the pass coalescing to handlers that finish
-/// outside the pass.
+/// nor a second flush. While a flush is in flight, frames land in a queue instead of the pipe; when
+/// it completes, the whole queue goes out as the next flush, so every response that completed during
+/// one transport write leaves on the single write after it.
 /// </summary>
 public sealed partial class Http2Connection
 {

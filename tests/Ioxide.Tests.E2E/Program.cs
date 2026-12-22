@@ -44,6 +44,7 @@ internal static class Program
         PipeValidityTests.Register(runner);
         TcpTimeoutTests.Register(runner);
         AcceptExhaustionTests.Register(runner);
+        AcceptedSocketTests.Register(runner);
         ExecInheritanceTests.Register(runner);
         ReactorSetupTeardownTests.Register(runner);
         PostTests.Register(runner);

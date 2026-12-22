@@ -480,7 +480,7 @@ internal static class AcceptBalanceTests
             Assert.Equal(4321, port);
         });
 
-        runner.Test("accept balance: an accept the kernel ended is armed again, its last socket handed on or served here", () =>
+        runner.Test("accept balance: an accept the kernel ended is armed again, its last socket handed on or served here, and not left in its completion", () =>
         {
             foreach ((int mine, int submits) in new[] { (9_000, 1), (0, 2) })   // the accept, and served here the connection's recv
             {
@@ -488,17 +488,20 @@ internal static class AcceptBalanceTests
                 fleet[0].TcpHandle = static _ => Task.CompletedTask;
                 using Ring ring = Ring.Create(8);
                 RingOf(fleet[0]) = ring;
-                OnTcpAcceptCompletion(fleet[0], listenFd: -1, res: int.MaxValue, more: false);
-                Assert.Equal((2L - submits, submits), (fleet[0].AcceptsForwarded, ring.SubmitAndWait(0)));
+                int accepted = int.MaxValue;
+                OnTcpAcceptCompletion(fleet[0], listenFd: -1, ref accepted, more: false);
+                Assert.Equal((2L - submits, submits, -1), (fleet[0].AcceptsForwarded, ring.SubmitAndWait(0), accepted));   // -1: the teardown would close it
             }
         });
 
-        runner.Test("accept balance: a socket that fails to start on the reactor it was handed to ends that reactor, as one it accepted would", () =>
+        runner.Test("accept balance: a socket that fails to start on the reactor it was handed to is closed, and ends that reactor, as one it accepted would", () =>
         {
-            Reactor[] fleet = IncrementalFleet();
-            ForwardToTheLastPlace(fleet, -1, 8080);
-            FreeGidsOf(fleet[1]) = null;   // as if it never ran, which the start trips over
+            Reactor[] fleet = Fleet(9_000, 0);
+            int fd = Native.eventfd(0, 0);
+            Assert.True(ForwardAccept(fleet[0], fd, 8080), "it was not handed on");
+            PoolOf(fleet[1]).Push(null!);   // which the start trips over
             Assert.Throws<NullReferenceException>(() => DrainPostQ(fleet[1]));   // out of the loop
+            Assert.True(Closed(fd), "it stayed open");
         });
 
         runner.Test("accept balance: a reactor is in its fleet once its loop runs, not in OnStart, and out of it before OnFault and the teardown run", () =>
@@ -665,7 +668,9 @@ internal static class AcceptBalanceTests
     private static extern bool ForwardAccept(Reactor reactor, int fd, ushort port);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "StartConnection")]
-    private static extern void StartConnection(Reactor reactor, int clientFd, ushort port, bool handedOver);
+    private static extern void StartConnection(Reactor reactor, ref int accepted, ushort port, bool handedOver);
+
+    private static void StartConnection(Reactor reactor, int clientFd, ushort port, bool handedOver) => StartConnection(reactor, ref clientFd, port, handedOver);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OnTcpRecvCompletionShared")]
     private static extern void OnTcpRecvCompletionShared(Reactor reactor, int slot, ushort gen, int res, uint flags);
@@ -725,7 +730,7 @@ internal static class AcceptBalanceTests
     private static extern ref long BehindUsOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "OnTcpAcceptCompletion")]
-    private static extern void OnTcpAcceptCompletion(Reactor reactor, int listenFd, int res, bool more);
+    private static extern void OnTcpAcceptCompletion(Reactor reactor, int listenFd, ref int res, bool more);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_ring")]
     private static extern ref Ring RingOf(Reactor reactor);

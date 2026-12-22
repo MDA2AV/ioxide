@@ -62,7 +62,7 @@ public sealed unsafe partial class Reactor
     }
 
     // Accept failures that leave the connection in the backlog, so an accept re-armed at once fails
-    // again at once (#222): out of descriptors, the process's or the system's, or out of memory.
+    // again at once: out of descriptors, the process's or the system's, or out of memory.
     private const int ENFILE = 23, EMFILE = 24;
 
     // Listeners whose accept stopped on one of those; TcpSweep re-arms them on its next tick.
@@ -115,7 +115,7 @@ public sealed unsafe partial class Reactor
     }
 
     // Connections whose multishot recv died on -ENOBUFS, or that a full completion queue ended (OnRecvEnded), packed
-    // (gen << 32 | slot), oldest first, both modes (#93). RearmStarvedRecvs restarts them from the loop as buffers they
+    // (gen << 32 | slot), oldest first, both modes. RearmStarvedRecvs restarts them from the loop as buffers they
     // can use come back. Buffers can come back before a recv's -ENOBUFS is seen - handler continuations run inline in CQE
     // dispatch, and a full completion queue holds the -ENOBUFS back for a later enter - even before the pass that restarts
     // other waiters for them: on the shared ring what they don't use is left over for it, a ring per connection is looked
@@ -154,7 +154,7 @@ public sealed unsafe partial class Reactor
 
         if (res == -ENOBUFS)
         {
-            // Transient buffer-group exhaustion, not a peer error (#93): the multishot terminated
+            // Transient buffer-group exhaustion, not a peer error: the multishot terminated
             // (F_MORE clear), so park the connection; RearmStarvedRecvs resumes it when buffers
             // return to the group. One the sweep closed parks too: CloseCondemnedStarved ends it there.
             if (conn != null)
@@ -322,7 +322,7 @@ public sealed unsafe partial class Reactor
         if (res == -ENOBUFS)
         {
             // Per-connection group drained - e.g. a body larger than the ring while the handler
-            // still holds buffers (#93). Park; the loop re-arms once a buffer recycles.
+            // still holds buffers. Park; the loop re-arms once a buffer recycles.
             if (conn != null)
             {
                 ParkUnlessPaused(conn, gen, ringEmpty: true);
@@ -387,8 +387,10 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    // Accept, both modes. The socket may go to a reactor less far behind (TcpOptions.AcceptBalance).
-    private void OnTcpAcceptCompletion(int listenFd, int res, bool more)
+    // Accept, both modes. The socket may go to a reactor less far behind (TcpOptions.AcceptBalance). res is the completion's
+    // own: the socket stays in it until it is closed, in the table or that reactor's, as the teardown closes what is left
+    // there (CloseQueuedAccepts).
+    private void OnTcpAcceptCompletion(int listenFd, ref int res, bool more)
     {
         // From the stop on nothing is accepted, nor a listener armed again: the stop closed them.
         if (_stopRequested)
@@ -396,6 +398,7 @@ public sealed unsafe partial class Reactor
             if (res >= 0)
             {
                 close(res);
+                res = -1;
             }
             return;
         }
@@ -406,8 +409,9 @@ public sealed unsafe partial class Reactor
             ushort port = PortOf(listenFd);
             if (_acceptFleet is null || !ForwardAccept(res, port))
             {
-                StartConnection(res, port);
+                StartConnection(ref res, port);
             }
+            res = -1;
         }
         else if (res is -EMFILE or -ENFILE or -ENOBUFS or -ENOMEM)
         {
@@ -436,9 +440,11 @@ public sealed unsafe partial class Reactor
 
     // A socket accepted here, or by a reactor further behind that handed it here (ForwardAccept), becomes a connection of
     // this reactor's, and its handler starts. The mode branch picks the buffer-ring wiring; _incremental is readonly for the
-    // reactor's lifetime, so it predicts perfectly.
-    private void StartConnection(int clientFd, ushort port, bool handedOver = false)
+    // reactor's lifetime, so it predicts perfectly. accepted is -1 once the socket is closed or in the table.
+    private void StartConnection(ref int accepted, ushort port, bool handedOver = false)
     {
+        int clientFd = accepted;
+
         // A ring per connection holds a delivery per buffer at most in its queue (TryExtendRecv), sized for them.
         TcpConnection conn = _pool.TryPop(out var pooled)
             ? pooled.SetFd(clientFd)
@@ -449,11 +455,12 @@ public sealed unsafe partial class Reactor
         ushort bgid;
         if (_incremental)
         {
-            // No ring at the gid cap (#92) or short of locked memory: shed this connection, not the reactor.
+            // No ring at the gid cap or short of locked memory: shed this connection, not the reactor.
             if (!SetupConnectionBufRing(conn))
             {
                 _pool.Push(conn);   // never tracked nor handed out
                 close(clientFd);
+                accepted = -1;
                 if (handedOver)
                 {
                     Interlocked.Decrement(ref _handedLately);
@@ -469,6 +476,7 @@ public sealed unsafe partial class Reactor
 
         conn.UseZc = _zeroCopySend;   // config default; kTLS overrides to plain on handshake
         Track(conn);
+        accepted = -1;
         conn.InitRefs();
         conn.ListenerPort = port;
         conn.HandedOverMs = handedOver ? NowMs : 0;
@@ -479,7 +487,7 @@ public sealed unsafe partial class Reactor
     }
 
     // Recv-side teardown, shared by both modes. With a send in the kernel the reactor keeps its ref
-    // and the table slot, so the slab cannot be recycled under it; FinishSend lets go (#221). So too
+    // and the table slot, so the slab cannot be recycled under it; FinishSend lets go. So too
     // with a close_notify's send on the ring, queued or in flight, so its descriptor stays the
     // connection's until the kernel has it; its completion lets go (CloseNotifyOver).
     private void CloseFromRecv(TcpConnection conn)
@@ -555,18 +563,7 @@ public sealed unsafe partial class Reactor
     }
 
     // A ring per connection: a buffer in it the kernel can still fill, at its head part filled or behind it untouched.
-    private bool HasFreeBuffer(TcpConnection conn)
-    {
-        bool[]? done = conn.KernelDone;
-        for (int bid = 0; done is not null && bid < done.Length; bid++)
-        {
-            if (!done[bid])
-            {
-                return true;
-            }
-        }
-        return false;
-    }
+    private bool HasFreeBuffer(TcpConnection conn) => conn.KernelDone is { } done && done.AsSpan().Contains(false);
 
     // Nobody will read a connection its handler let go, and its recv needs a buffer to reach the peer's close, which
     // is what tears it down. So what it holds goes back.
@@ -578,7 +575,7 @@ public sealed unsafe partial class Reactor
         conn.DrainRecv();
     }
 
-    // Restarts parked recvs (#93), once a loop pass, as many as have a buffer to use: on the shared ring one for each
+    // Restarts parked recvs, once a loop pass, as many as have a buffer to use: on the shared ring one for each
     // buffer handed back since, oldest first, with a ring per connection those whose own ring has one. So a parked
     // connection can't spin the loop (no buffer, no restart), nor one buffer restart them all. None while completions
     // wait in the kernel's overflow list: a multishot armed then ends at its first.
@@ -740,7 +737,7 @@ public sealed unsafe partial class Reactor
                 return _listenPorts[i];
             }
         }
-        return _port;
+        return _tcp.Port;
     }
 
     private int[] _listenFds = [];
@@ -748,10 +745,10 @@ public sealed unsafe partial class Reactor
 
     // One SO_REUSEPORT listener per port; accepts route by listener fd. ServerConfig.Tcp == null, the
     // default, opens none at all, which leaves _listenFds empty and makes ArmTcpAccepts a no-op - a
-    // QUIC-only server binds no TCP port rather than accepting onto an unset TcpHandle (#191).
+    // QUIC-only server binds no TCP port rather than accepting onto an unset TcpHandle.
     private void OpenTcpListeners()
     {
-        if (!_tcpEnabled)
+        if (_config.Tcp is null)
         {
             return;
         }
@@ -763,7 +760,7 @@ public sealed unsafe partial class Reactor
         // socket opened, for a later teardown to shut.
         Array.Fill(_listenFds, -1);
         _listenPorts = new ushort[_listenFds.Length];
-        _listenPorts[0] = _port;
+        _listenPorts[0] = _tcp.Port;
         for (int i = 0; i < _tcp.ExtraPorts.Length; i++)
         {
             _listenPorts[i + 1] = _tcp.ExtraPorts[i];
@@ -789,6 +786,31 @@ public sealed unsafe partial class Reactor
             }
         }
         _acceptPaused.Clear();   // the sweep would arm them again on numbers the stop closed
+    }
+
+    // Once the loop is over nothing else takes these sockets: the stop's own submit accepted them, or a dispatch threw
+    // before they were in the table. Left open, their clients would wait for good.
+    private void CloseQueuedAccepts()
+    {
+        if (_ring is null)
+        {
+            return;   // the kernel refused it
+        }
+
+        do
+        {
+            uint ready = _ring.CqReady();
+            for (uint i = 0; i < ready; i++)
+            {
+                ref readonly IoUringCqe cqe = ref _ring.CqeAt(i);
+                if ((byte)(cqe.user_data >> KindShift) == KindTcpAccept && cqe.res >= 0)
+                {
+                    close(cqe.res);
+                }
+            }
+            _ring.CqAdvance(ready);
+        }
+        while (_ring.CqOverflowed && _ring.FlushOverflow());
     }
 
     // As the sweep ends one it condemns, then aborted: connect to AF_UNSPEC is tcp_disconnect, which resets the peer and
@@ -826,7 +848,7 @@ public sealed unsafe partial class Reactor
         {
             // Inherited too. The kernel aborts a connection whose peer leaves data unacknowledged, or its
             // window shut, this long: a stream of small flushes never shows that to the flush deadline, and a
-            // zero-copy send needs it to get its pages back (#245).
+            // zero-copy send needs it to get its pages back.
             setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &userTimeoutMs, sizeof(int));
         }
 
