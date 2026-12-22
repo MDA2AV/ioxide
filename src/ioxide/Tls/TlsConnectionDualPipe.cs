@@ -122,8 +122,7 @@ public sealed class TlsConnectionDualPipe : IRingHostedPipe, IAsyncDisposable
         }
         finally
         {
-            // Releasing the connection is not conditional on the write side having gone well: a
-            // decrypt fault leaves the session unable to encrypt, and Complete can throw.
+            // Releasing the connection is not conditional on the write side having gone well.
             if (_decrypting is not null)
             {
                 await _decrypting.DisposeAsync();
