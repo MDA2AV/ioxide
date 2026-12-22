@@ -100,7 +100,7 @@ internal static unsafe class Ngtcp2
     [DllImport(Lib)] internal static extern uint iq_abi();
 
     /// <summary>What this managed binding was written against. Bump both together.</summary>
-    internal const uint Abi = 8;
+    internal const uint Abi = 9;
 
     /// <summary>
     /// Refuse to run against a native library this binding was not built for.
@@ -131,16 +131,20 @@ internal static unsafe class Ngtcp2
         }
     }
 
-    /// <summary>ngtcp2's own test of a first datagram, which iq_accept also runs; the bundle exports it.</summary>
-    [DllImport(Lib)] private static extern int ngtcp2_accept(void* dest, byte* pkt, nuint pktLen);
+    /// <summary>
+    /// A new client's first datagram, before anything is built for it. 0: it starts a connection, so call
+    /// <see cref="iq_accept"/>. Negative: drop it. Positive: the length of the one packet to answer it with, in
+    /// <paramref name="dest"/>: a Retry, which <paramref name="requireToken"/> asks for, or the close of a bad token.
+    /// </summary>
+    [DllImport(Lib)] internal static extern nint iq_check_initial(
+        nint engine,
+        void* remoteSa, nuint remoteSaLen,
+        byte* pkt, nuint pktLen, int requireToken,
+        uint shard, uint shardCount, ulong ts,
+        byte* dest, nuint destLen);
 
-    internal static bool IsAcceptableInitial(ReadOnlySpan<byte> packet)
-    {
-        fixed (byte* p = packet)
-        {
-            return ngtcp2_accept(null, p, (nuint)packet.Length) == 0;
-        }
-    }
+    /// <summary>Holds any answer of <see cref="iq_check_initial"/>: neither reaches 200 bytes.</summary>
+    internal const int InitialAnswerLength = 256;
 
     [DllImport(Lib)] internal static extern nint iq_accept(
         nint engine,
@@ -239,6 +243,7 @@ internal static unsafe class Ngtcp2
     internal const int NGTCP2_ERR_CLOSING               = -223;
     internal const int NGTCP2_ERR_DRAINING              = -224;
     internal const int NGTCP2_ERR_INTERNAL              = -228;
+    internal const int NGTCP2_ERR_RETRY                 = -231;
     internal const int NGTCP2_ERR_IDLE_CLOSE            = -238;
 
     internal static string StrError(int liberr) => Marshal.PtrToStringUTF8(iq_strerror(liberr)) ?? liberr.ToString();

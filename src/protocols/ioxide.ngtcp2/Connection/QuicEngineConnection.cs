@@ -110,6 +110,7 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     public byte[]? PeerCertificateDer { get; private set; }
     private GCHandle _self;                    // stable void* user passed to the shim
     private bool _handshakeDone;
+    private ReactorHandshakes? _countedIn;     // this connection is one of its Open; null once the handshake is over
     private bool _closed;
 
     // Held directly (not via the base class) because the engine's get_new_connection_id callback
@@ -200,7 +201,7 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     }
 
     // Monotonic nanosecond clock ngtcp2 wants; Stopwatch is monotonic, unlike wall time.
-    private static ulong NowNs() => (ulong)(Stopwatch.GetTimestamp() * (1_000_000_000.0 / Stopwatch.Frequency));
+    internal static ulong NowNs() => (ulong)(Stopwatch.GetTimestamp() * (1_000_000_000.0 / Stopwatch.Frequency));
 
     // struct sockaddr_in for 127.0.0.1:port (16 bytes): family AF_INET(2), port big-endian, addr.
     private static void FillSockaddrInLoopback(Span<byte> sa, ushort port)
@@ -221,7 +222,8 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     // The reactor's shard identity goes across too: it is stamped into the connection id the
     // server mints, which is what lets the kernel steer this connection's later datagrams back to
     // THIS reactor even after the client changes address. See Reactor.Udp.Steering.cs.
-    internal bool TryAccept(nint enginePtr, Reactor reactor, in UdpDatagram datagram, Span<byte> scidOut, out int scidLen)
+    internal bool TryAccept(nint enginePtr, Reactor reactor, in UdpDatagram datagram, ReactorHandshakes handshakes,
+        Span<byte> scidOut, out int scidLen)
     {
         _reactor  = reactor;
         TakeSendRetention(reactor);
@@ -251,6 +253,8 @@ public unsafe partial class QuicEngineConnection : QuicConnection
             _self.Free();
             return false;
         }
+        handshakes.Open++;
+        _countedIn = handshakes;
         scidLen = (int)_engine!.CidLength;
         return true;
     }
@@ -310,6 +314,11 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     private void HandshakeCompletedOnce()
     {
         _handshakeDone = true;
+        if (_countedIn is not null)
+        {
+            _countedIn.ServingFd = SocketFd;
+        }
+        CountHandshakeOver();
         ReapplyKeepAliveAfterHandshake();
         _handshakeSignalPending = HandshakeCompleted is not null;
 
@@ -331,6 +340,15 @@ public unsafe partial class QuicEngineConnection : QuicConnection
         }
 
         OnHandshakeCompleted();
+    }
+
+    private void CountHandshakeOver()
+    {
+        if (_countedIn is not null)
+        {
+            _countedIn.Open--;
+            _countedIn = null;
+        }
     }
 
     // The deferred handshake wake, raised after iq_conn_read / handle_expiry has fully unwound so
@@ -362,8 +380,9 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     {
         // Draining and idle-close are normal lifecycle (the peer finished, or vanished and the
         // idle timer reaped the connection - every abandoned benchmark client ends this way);
-        // only genuine protocol/engine errors are worth a log line.
-        if (!IsQuietEnding(liberr))
+        // only genuine protocol/engine errors are worth a log line. A server writes none for a
+        // handshake that failed, as over TCP: any client can send one that does.
+        if (!IsQuietEnding(liberr) && (_handshakeDone || _engine is null))
         {
             Console.Error.WriteLine($"[ioxide.ngtcp2] IOX-NGTCP2-002 connection closed: {Ngtcp2.StrError(liberr)}");
         }
@@ -438,6 +457,7 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     private void Destroy()
     {
         _closed = true;
+        CountHandshakeOver();
         _owedStreams.Clear();
         foreach (OutStream os in _outStreams.Values)
         {

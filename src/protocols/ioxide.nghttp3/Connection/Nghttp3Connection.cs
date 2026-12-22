@@ -315,7 +315,11 @@ public sealed partial class Nghttp3Connection : IDisposable
         long qpackDecoderStreamId = _quicConnection.OpenUniStream();
         if (controlStreamId < 0 || qpackEncoderStreamId < 0 || qpackDecoderStreamId < 0)
         {
-            Console.Error.WriteLine("[ioxide.nghttp3] IOX-NGH3-005 failed to open control/QPACK uni streams");
+            // An ended connection opens none: its handshake failed, most often, which any client can bring about.
+            if (!_quicConnection.IsClosed)
+            {
+                Console.Error.WriteLine("[ioxide.nghttp3] IOX-NGH3-005 failed to open control/QPACK uni streams");
+            }
             return false;
         }
 

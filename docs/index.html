@@ -2808,6 +2808,7 @@ int    reactors = Environment.ProcessorCount;  // one ring per reactor, one reac
 
 // ── QuicEngine: the per-endpoint QUIC/TLS state, shared by every connection ───────────────────
 uint cidLength = 8;                            // connection-id length this endpoint mints (1..20)
+int openHandshakesBeforeRetry = 128;           // open handshakes per reactor before a new client has to prove its address; 0 = always
 
 // ── QuicOptions: the listener ─────────────────────────────────────────────────────────────────
 int readTimeoutMs = 60_000;                    // close a connection whose peer is silent this long; 0 = off
@@ -2837,7 +2838,10 @@ long qpackBlockedStreams = qpackCapacity &gt; 0 ? 100 : 0;
 const string certPath = &quot;cert.pem&quot;;   // any PEM pair
 const string keyPath  = &quot;key.pem&quot;;
 
-using var engine = new QuicEngine(certPath, keyPath, cidLength, alpn: [&quot;h3&quot;]);
+using var engine = new QuicEngine(certPath, keyPath, cidLength, alpn: [&quot;h3&quot;])
+{
+    OpenHandshakesBeforeRetry = openHandshakesBeforeRetry,
+};
 
 var config = new ServerConfig
 {

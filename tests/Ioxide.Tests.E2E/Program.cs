@@ -75,6 +75,7 @@ internal static class Program
         QuicSniHostileTests.Register(runner);
         QuicTransportParameterTests.Register(runner);
         QuicDemuxRoutingTests.Register(runner);
+        QuicRetryTests.Register(runner);
         QuicMigrationTests.Register(runner);
         QuicFleetJoinTests.Register(runner);
         QuicClientCertTimingTests.Register(runner);

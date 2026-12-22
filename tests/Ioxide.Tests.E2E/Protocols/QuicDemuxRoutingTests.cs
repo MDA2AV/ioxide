@@ -35,8 +35,8 @@ internal static class QuicDemuxRoutingTests
             //     if (pktlen < NGTCP2_MAX_UDP_PAYLOAD_SIZE ||
             //         (p->tokenlen == 0 && p->dcid.datalen < NGTCP2_MIN_INITIAL_DCIDLEN))
             //
-            // so one junk token byte - which this server never issued and never checks, because it
-            // has no Retry path - is enough to walk a zero-length DCID straight through.
+            // so one junk token byte is enough to walk a zero-length DCID straight through it. The
+            // shim's iq_check_initial, which looks at the token, refuses it after that.
             //
             // What that costs: the empty CID is one key, so every later zero-DCID long header from
             // ANY peer routes to whichever connection claimed it first. Initial keys are derived

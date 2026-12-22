@@ -40,6 +40,12 @@ public unsafe partial class QuicEngineConnection
             rv = Ngtcp2.iq_conn_read(_conn, (void*)peerAddr, (nuint)peerAddrLen,
                 p, (nuint)payload.Length, tos, NowNs());
         }
+        if (rv == Ngtcp2.NGTCP2_ERR_RETRY)
+        {
+            // A ClientHello in two packets whose second came first: ngtcp2 keeps it only for a client with a token.
+            Teardown(WriteRetry(payload, peerAddr, peerAddrLen));
+            return;
+        }
         if (rv != 0)
         {
             CloseFromEngine(rv);
@@ -54,4 +60,10 @@ public unsafe partial class QuicEngineConnection
         FireRecv();
         FireHandshakeSignal();
     }
+
+    // The Retry that answers the datagram just read, into _sendBuf: its length, or 0 when there is none.
+    private int WriteRetry(ReadOnlySpan<byte> payload, nint peerAddr, int peerAddrLen)
+        => peerAddr == 0
+            ? 0
+            : Math.Max(0, _engine!.CheckInitial(_reactor, payload, peerAddr, peerAddrLen, requireToken: true, _sendBuf));
 }

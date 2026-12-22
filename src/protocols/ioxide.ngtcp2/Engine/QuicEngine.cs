@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using ioxide;
 
@@ -43,8 +44,25 @@ public sealed unsafe class QuicEngine : IDisposable
     // Named when a rotation fails, since every rotation reads it again.
     private readonly string? _clientCaPemPath;
 
+    private readonly ConditionalWeakTable<Reactor, ReactorHandshakes> _handshakes = new();
+
     /// <summary>CID length this endpoint mints; must match <see cref="QuicOptions.LocalCidLength"/>.</summary>
     public uint CidLength { get; }
+
+    /// <summary>
+    /// How many handshakes a reactor has open before it asks a new client to prove its address first, with a Retry
+    /// (RFC 9000 8.1.2). The Retry costs that client a round trip, and leaves nothing here until the client is back.
+    /// 0 asks every client, <see cref="int.MaxValue"/> none but those whose ClientHello arrives out of order.
+    /// </summary>
+    public int OpenHandshakesBeforeRetry
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            field = value;
+        }
+    } = 128;
 
     /// <summary>
     /// alpn: the protocols this server accepts, preference-ordered (e.g. ["h3"]). A client offering
@@ -425,8 +443,10 @@ public sealed unsafe class QuicEngine : IDisposable
 
         return (Reactor reactor, in UdpDatagram datagram, in QuicCid dcid) =>
         {
+            ReactorHandshakes handshakes = _handshakes.GetValue(reactor, static _ => new ReactorHandshakes());
+
             // Checked before the connection is built, which costs ~75 KB whether or not the packet is refused.
-            if (!Ngtcp2.IsAcceptableInitial(datagram.Payload))
+            if (!StartsConnection(reactor, in datagram, handshakes))
             {
                 return null;
             }
@@ -437,7 +457,7 @@ public sealed unsafe class QuicEngine : IDisposable
             // TryAccept captures what iq_accept needs now (reactor for callbacks, peer addr from the
             // datagram itself).
             Span<byte> scid = stackalloc byte[(int)CidLength];
-            if (!conn.TryAccept(_engine, reactor, in datagram, scid, out int scidLen))
+            if (!conn.TryAccept(_engine, reactor, in datagram, handshakes, scid, out int scidLen))
             {
                 return null;   // not a valid Initial - drop
             }
@@ -447,6 +467,37 @@ public sealed unsafe class QuicEngine : IDisposable
             reactor.QuicRegisterCid(conn, new QuicCid(scid[..scidLen]));
             return conn;
         };
+    }
+
+    // A client that has to prove its address, or that failed to, is answered here and has no connection.
+    private bool StartsConnection(Reactor reactor, in UdpDatagram datagram, ReactorHandshakes handshakes)
+    {
+        Span<byte> answer = stackalloc byte[Ngtcp2.InitialAnswerLength];
+        int length = CheckInitial(reactor, datagram.Payload, datagram.PeerAddr, datagram.PeerAddrLen,
+            requireToken: handshakes.Open >= OpenHandshakesBeforeRetry, answer);
+
+        if (length > 0)
+        {
+            // Not from the arrival socket once there is a choice: it can be a pin, which its connection closes.
+            int socketFd = handshakes.ServingFd >= 0 ? handshakes.ServingFd : datagram.SocketFd;
+            reactor.UdpSendTo(socketFd, datagram.PeerAddr, datagram.PeerAddrLen, answer[..length]);
+        }
+
+        return length == 0;
+    }
+
+    /// <inheritdoc cref="Ngtcp2.iq_check_initial"/>
+    internal int CheckInitial(Reactor reactor, ReadOnlySpan<byte> payload, nint peerAddr, int peerAddrLen,
+        bool requireToken, Span<byte> answer)
+    {
+        fixed (byte* pkt = payload)
+        fixed (byte* dest = answer)
+        {
+            return (int)Ngtcp2.iq_check_initial(_engine, (void*)peerAddr, (nuint)peerAddrLen,
+                pkt, (nuint)payload.Length, requireToken ? 1 : 0,
+                (uint)reactor.ShardIndex, (uint)reactor.ShardCount, QuicEngineConnection.NowNs(),
+                dest, (nuint)answer.Length);
+        }
     }
 
     /// <summary>Version of the bundled ngtcp2 - also proves the native bundle loads.</summary>

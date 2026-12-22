@@ -34,6 +34,7 @@ internal static class H3ErrorCodeTests
     // RFC 9114 section 8.1, plus RFC 9204 section 8.3 for the QPACK space.
     private const ulong H3NoError                = 0x0100;
     private const ulong H3GeneralProtocolError   = 0x0101;
+    private const ulong H3InternalError          = 0x0102;
     internal const ulong H3ClosedCriticalStream  = 0x0104;
     private const ulong H3FrameUnexpected        = 0x0105;
     private const ulong H3FrameError             = 0x0106;
@@ -417,6 +418,19 @@ internal static class H3ErrorCodeTests
             Assert.True(drained.IsCompleted, "the closed wake must end the run loop");
             Assert.True(evicted.CloseCalls == 0, $"an evicted connection was closed with 0x{evicted.ClosedWith:x}");
         });
+
+        runner.Test("h3/codes: nghttp3 - an open connection that opens no control stream is closed with H3_INTERNAL_ERROR, and has its line", () =>
+        {
+            using var log = new StderrCapture();
+            var quic = new RecordingQuic { OpensStreams = false };
+            Assert.True(quic.EnqueueStreamData(0, WellFormedGet, true), "the recv ring rejected the item");
+
+            Task run = new Nghttp3Connection(quic).RunAsync(static _ => Nghttp3Response.Text("ok"));
+
+            Assert.True(run.IsCompleted, "the failed set-up must end the run loop");
+            AssertClosedWith(quic, H3InternalError, "H3_INTERNAL_ERROR");
+            Assert.True(log.Text.Contains("IOX-NGH3-005", StringComparison.Ordinal), $"stderr has: {log.Text}");
+        });
     }
 
     // --- helpers ---------------------------------------------------------------------------------
@@ -522,8 +536,15 @@ internal static class H3ErrorCodeTests
         public override void ResetStream(long streamId, ulong applicationErrorCode)
             => Resets.Add((streamId, applicationErrorCode));
 
+        /// <summary>False for a connection that opens none, as one that has ended does.</summary>
+        public bool OpensStreams { get; init; } = true;
+
         public override long OpenUniStream()
         {
+            if (!OpensStreams)
+            {
+                return -1;
+            }
             long id = _nextUni;
             _nextUni += 4;
             return id;
