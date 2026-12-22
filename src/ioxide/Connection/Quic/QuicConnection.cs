@@ -7,12 +7,12 @@ namespace ioxide;
 
 /// <summary>
 /// A logical QUIC connection tracked by the transport's CID demux. The QUIC engine binding
-/// (ngtcp2/quicly - the sans-I/O protocol state machine) subclasses this: datagrams routed by
+/// (ngtcp2, the sans-I/O protocol state machine) subclasses this: datagrams routed by
 /// DCID arrive via <see cref="OnDatagram(System.ReadOnlySpan{byte}, byte)"/>, replies leave via <see cref="Send"/>, and the timer
 /// sweep drives loss/handshake deadlines. All members run on the owning reactor thread unless
 /// noted - the read surface below is the exception, built for a handler on any thread.
 ///
-/// The read surface mirrors TcpConnection's (arm flag + sticky _pending + IVTS, two-owner
+/// The read surface mirrors TcpConnection's (sticky _pending + IVTS, two-owner
 /// refcount) but shares no code with it - the transports are deliberately independent. The engine
 /// enqueues decrypted stream events with <see cref="EnqueueStreamData"/> (a pooled copy, since
 /// ngtcp2's spans die when iq_conn_read returns) and fires <see cref="SignalDataArrived"/> ONCE
@@ -50,10 +50,8 @@ public abstract class QuicConnection : IValueTaskSource<QuicRecvSnapshot>
     /// id from a new address, and the transport is the only layer that can see the difference.
     /// </summary>
     /// <remarks>
-    /// Virtual rather than abstract, forwarding to the two-argument form, so a binding that does
-    /// not care about paths - and every existing subclass - keeps working untouched. The address
-    /// points into the recv slot and is valid only for the duration of the call; anything keeping
-    /// it must copy.
+    /// Forwards to the two-argument form unless overridden. The address points into the recv slot
+    /// and is valid only for the duration of the call; anything keeping it must copy.
     ///
     /// Being told an address is NOT permission to answer it freely. An engine that adopts a peer
     /// address on the strength of a datagram claiming it becomes an amplification reflector for
@@ -187,9 +185,7 @@ public abstract class QuicConnection : IValueTaskSource<QuicRecvSnapshot>
     public unsafe void UpdatePeerAddress(nint addr, int addrLen)
     {
         // Same guard Send() carries, and for the same reason: QuicRemoveConnection frees this
-        // block and zeroes the field, so a late call must not write through it. A null destination
-        // here would be an access violation rather than an exception, which no catch upstream
-        // could contain.
+        // block and zeroes the field, so a late call must not write through it.
         if (PeerAddr == 0 || addr == 0 || addrLen <= 0 || addrLen > Reactor.UdpNameCap)
         {
             return;
@@ -405,12 +401,9 @@ public abstract class QuicConnection : IValueTaskSource<QuicRecvSnapshot>
     /// The reader currently holding recv items taken out of this connection's queue, if any.
     /// </summary>
     /// <remarks>
-    /// Mirrors <see cref="TcpConnection.BufferHolder"/>, with one difference worth knowing: these
-    /// items carry pooled managed arrays (<see cref="EnqueueStreamData"/> rents a copy of the
-    /// decrypted stream event), not io_uring provided buffers. The io_uring buffer behind the
-    /// datagram is already back in its group by then. So failing to return one is allocation churn
-    /// rather than a group that empties and stops the reactor receiving - the TCP failure. Worth
-    /// fixing because renting without returning defeats the pool, not because it stalls anything.
+    /// Mirrors <see cref="TcpConnection.BufferHolder"/>, but these items carry pooled managed arrays
+    /// (<see cref="EnqueueStreamData"/> rents a copy of the decrypted stream event), not io_uring
+    /// provided buffers: one not returned defeats the pool, and stalls nothing.
     /// </remarks>
     internal IRecvBufferHolder? BufferHolder;
 
