@@ -1008,9 +1008,9 @@ public sealed partial class Http2Connection
         public bool BodyFits(bool ended)
             => ContentLength < 0 || (ended ? BodyReceived == ContentLength : BodyReceived <= ContentLength);
 
-        // One bit for each pseudo-header seen, and one once a regular field or the end of a block closes them.
+        // One bit for each pseudo-header seen, one once a regular field or the end of a block closes them, and one for a host.
         private int _pseudoSeen;
-        private const int PseudoClosed = 16;
+        private const int PseudoClosed = 16, HostSeen = 32;
 
         public ReadOnlySpan<byte> HeaderBlock => _block.AsSpan(0, _blockUsed);
 
@@ -1050,10 +1050,10 @@ public sealed partial class Http2Connection
 
             if (name.Length > 0 && name[0] == (byte)':')
             {
-                if (name.SequenceEqual(":method"u8))         Method = Pseudo(1, value);
-                else if (name.SequenceEqual(":path"u8))      Path = Pseudo(2, value);
-                else if (name.SequenceEqual(":scheme"u8))    Scheme = Pseudo(4, value);
-                else if (name.SequenceEqual(":authority"u8)) Authority = Pseudo(8, value);
+                if (name.SequenceEqual(":method"u8))         Method = Pseudo(1, value, MethodBytes);
+                else if (name.SequenceEqual(":path"u8))      Path = Pseudo(2, value, PathBytes);
+                else if (name.SequenceEqual(":scheme"u8))    Scheme = Pseudo(4, value, SchemeBytes);
+                else if (name.SequenceEqual(":authority"u8)) Authority = Pseudo(8, value, AuthorityBytes);
                 else Malformed = true;
                 return;
             }
@@ -1064,7 +1064,12 @@ public sealed partial class Http2Connection
             (int Offset, int Length) valueRange = Append(value);
             _fields.Add((nameRange.Offset, nameRange.Length, valueRange.Offset, valueRange.Length));
 
-            if (name.SequenceEqual("content-length"u8))
+            if (name.SequenceEqual("host"u8))
+            {
+                Malformed |= (_pseudoSeen & HostSeen) != 0 || value.IsEmpty || value.IndexOfAnyExcept(AuthorityBytes) >= 0;
+                _pseudoSeen |= HostSeen;
+            }
+            else if (name.SequenceEqual("content-length"u8))
             {
                 // Digits only (RFC 9110 8.6), each byte checked since TryParse lets a trailing NUL through,
                 // and once: two that disagree leave whoever reads the request to pick a length, and a
@@ -1083,9 +1088,9 @@ public sealed partial class Http2Connection
         }
 
         // RFC 9113 8.3: each at most once and ahead of every regular field; 8.1: none in trailers.
-        private (int Offset, int Length) Pseudo(int seen, ReadOnlySpan<byte> value)
+        private (int Offset, int Length) Pseudo(int seen, ReadOnlySpan<byte> value, SearchValues<byte> allowed)
         {
-            Malformed |= (_pseudoSeen & (seen | PseudoClosed)) != 0 || IsMalformedValue(value);
+            Malformed |= (_pseudoSeen & (seen | PseudoClosed)) != 0 || value.IndexOfAnyExcept(allowed) >= 0;
             _pseudoSeen |= seen;
             return Append(value);
         }
@@ -1094,18 +1099,19 @@ public sealed partial class Http2Connection
 
         /// <summary>
         /// A block is decoded. The one that opens the request has to have carried what RFC 9113 8.3.1
-        /// requires of a request: a :method, a :scheme and a :path, none of them empty - or, for a
-        /// CONNECT, an :authority that is not empty and neither :scheme nor :path (8.5). Trailers
-        /// carry none (8.1).
+        /// requires of a request: a :method, a :scheme and a :path from its first slash, or "*" for
+        /// OPTIONS - or, for a CONNECT, an :authority that is not empty and neither :scheme nor :path
+        /// (8.5). Trailers carry none (8.1).
         /// </summary>
         public void EndHeaderBlock()
         {
             if (!_requestDecoded)
             {
-                bool connect = _arena.AsSpan(Method.Offset, Method.Length).SequenceEqual("CONNECT"u8);
-                Malformed |= connect
+                ReadOnlySpan<byte> method = _arena.AsSpan(Method.Offset, Method.Length), path = _arena.AsSpan(Path.Offset, Path.Length);
+                Malformed |= method.SequenceEqual("CONNECT"u8)
                     ? (_pseudoSeen & (2 | 4 | 8)) != 8 || Authority.Length == 0
-                    : (_pseudoSeen & (1 | 2 | 4)) != (1 | 2 | 4) || Method.Length == 0 || Scheme.Length == 0 || Path.Length == 0;
+                    : (_pseudoSeen & (1 | 2 | 4)) != (1 | 2 | 4) || method.IsEmpty || Scheme.Length == 0
+                      || !(path.StartsWith((byte)'/') || (path.SequenceEqual("*"u8) && method.SequenceEqual("OPTIONS"u8)));
             }
             _requestDecoded = true;
             ClosePseudoHeaders();
@@ -1118,8 +1124,18 @@ public sealed partial class Http2Connection
         public void CheckDiscarded(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
             => Malformed |= (name.Length > 0 && name[0] == (byte)':') || IsMalformedField(name, value);
 
+        // What nghttp2 takes in each: a method is a token (RFC 9110 9.1), a scheme and an authority are RFC 3986's, but for
+        // the userinfo 8.3.1 rules out. Browsers send more in a path than RFC 3986 has: all but what ends it in a request line.
+        private static readonly SearchValues<byte> MethodBytes = SearchValues.Create("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
+        private static readonly SearchValues<byte> SchemeBytes = SearchValues.Create("+-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
+        private static readonly SearchValues<byte> AuthorityBytes = SearchValues.Create("!$%&'()*+,-.:;=[]_~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
+        private static readonly SearchValues<byte> PathBytes = SearchValues.Create([.. Enumerable.Range(0x21, 0xDF).Where(b => b != 0x7F).Select(b => (byte)b)]);
+
+        // RFC 9110 5.6.2, in the lowercase HTTP/2 has names in.
+        private static readonly SearchValues<byte> NameBytes = SearchValues.Create("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyz"u8);
+
         /// <summary>
-        /// RFC 9113 8.2.1: a field name is visible ASCII and lowercase, and its value is no field
+        /// RFC 9113 8.2.1: a field name is a lowercase token, with no colon in it, and its value is no field
         /// value of its own (<see cref="IsMalformedValue"/>). 8.2.2: HTTP/2 carries no
         /// connection-specific field, which the framing replaced, and a te only of "trailers". Each of
         /// these reaching a handler, or a proxy behind it, is what a request smuggled past the framing
@@ -1127,10 +1143,7 @@ public sealed partial class Http2Connection
         /// </summary>
         private static bool IsMalformedField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
         {
-            if (name.IsEmpty
-                || name.IndexOfAnyExceptInRange((byte)0x21, (byte)0x7E) >= 0
-                || name.IndexOfAnyInRange((byte)'A', (byte)'Z') >= 0
-                || IsMalformedValue(value))
+            if (name.IsEmpty || name.IndexOfAnyExcept(NameBytes) >= 0 || IsMalformedValue(value))
             {
                 return true;
             }
