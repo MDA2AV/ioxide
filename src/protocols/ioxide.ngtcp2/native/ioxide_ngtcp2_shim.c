@@ -187,12 +187,6 @@ typedef struct iq_conn {
     char                        alpn[64];  /* client: the single protocol we offer */
     ptls_iovec_t                alpn_vec;  /* points into alpn[], handed to picotls for the CH */
 
-    /* Streams whose receive window the APPLICATION paces: delivery skips the auto-credit below
-     * and the app opens the window explicitly via iq_conn_consume as it consumes. Bounded set -
-     * overflow degrades gracefully to auto-credit (no backpressure for the extra stream). */
-    int64_t paced[32];
-    int     paced_count;
-
     /* Set during the handshake when a client certificate was verified. The subject is captured
      * there because picotls does not retain the peer chain afterwards.
      *
@@ -214,16 +208,6 @@ typedef struct iq_conn {
     uint8_t *peer_cert_der;
     size_t   peer_cert_der_len;
 } iq_conn;
-
-static int iq_paced_index(iq_conn *c, int64_t stream_id)
-{
-    for (int i = 0; i < c->paced_count; i++) {
-        if (c->paced[i] == stream_id) {
-            return i;
-        }
-    }
-    return -1;
-}
 
 /* ---- helpers ---------------------------------------------------------------------------- */
 
@@ -769,12 +753,12 @@ static int iq_cb_recv_stream_data(ngtcp2_conn *conn, uint32_t flags, int64_t str
                                   uint64_t offset, const uint8_t *data, size_t datalen,
                                   void *user_data, void *stream_user_data)
 {
-    (void)offset; (void)stream_user_data;
+    (void)offset;
     iq_conn *c = user_data;
 
     /* Consume connection + stream flow-control credit for what we just took - unless the
      * app paces this stream, in which case it credits via iq_conn_consume as it reads. */
-    if (iq_paced_index(c, stream_id) < 0) {
+    if (stream_user_data == NULL) {
         ngtcp2_conn_extend_max_offset(conn, datalen);
         ngtcp2_conn_extend_max_stream_offset(conn, stream_id, datalen);
     }
@@ -801,11 +785,6 @@ static int iq_cb_stream_close(ngtcp2_conn *conn, uint32_t flags, int64_t stream_
         ngtcp2_conn_extend_max_streams_bidi(conn, 1);
     } else if ((stream_id & 0x3) == 0x2) {
         ngtcp2_conn_extend_max_streams_uni(conn, 1);
-    }
-
-    int pi = iq_paced_index(c, stream_id);
-    if (pi >= 0) {
-        c->paced[pi] = c->paced[--c->paced_count];
     }
 
     if (c->cbs.on_stream_close) c->cbs.on_stream_close(c->user, stream_id, app_error_code);
@@ -2187,17 +2166,12 @@ int iq_conn_shutdown_stream_read(iq_conn *c, int64_t stream_id, uint64_t app_err
 
 /* ---- app-paced receive windows ----------------------------------------------------------- */
 
-/* Mark/unmark a stream as app-paced (see iq_conn.paced). Reactor thread only. */
+/* Mark/unmark a stream as app-paced: iq_cb_recv_stream_data skips the auto-credit, and the app opens the
+ * window with iq_conn_consume as it consumes. The mark is the stream's user data, which has no other use
+ * here, so every stream a peer opens can carry one. Reactor thread only. */
 void iq_conn_set_stream_paced(iq_conn *c, int64_t stream_id, int on)
 {
-    int pi = iq_paced_index(c, stream_id);
-    if (on) {
-        if (pi < 0 && c->paced_count < (int)(sizeof(c->paced) / sizeof(c->paced[0]))) {
-            c->paced[c->paced_count++] = stream_id;
-        }
-    } else if (pi >= 0) {
-        c->paced[pi] = c->paced[--c->paced_count];
-    }
+    ngtcp2_conn_set_stream_user_data(c->conn, stream_id, on ? c : NULL);   /* fails only on a stream already gone */
 }
 
 /* Open the peer's flow-control window (stream + connection) for bytes the app consumed on a

@@ -508,15 +508,6 @@ public sealed partial class Http3Connection
             }
             rs.Finished = true;
 
-            // Nothing more arrives on this stream, so nothing more needs pacing. The reader's queued
-            // chunks still credit as they are read, and the shim's small fixed set of paced streams
-            // gets the slot back now rather than when the response ends - which, streamed, can be
-            // never: every GET is paced from its HEADERS, and its FIN rides with them.
-            if (rs.Paced)
-            {
-                _quicConnection.SetStreamPaced(sid, false);
-            }
-
             if (!rs.HeadersDone)
             {
                 // Ended without a request (grease, say): nothing will answer it (RFC 9114 4.1).
