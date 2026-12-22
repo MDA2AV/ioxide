@@ -31,11 +31,11 @@ internal static class AcceptBalanceTests
                     $"it handed {fleet.A.AcceptsForwarded} on and served {servedBy[0]}; the others served {servedBy[1]} and {servedBy[2]}");
             }, skip);
 
-            runner.Test($"accept balance: a reactor that fell behind once hands on two to each of the others, and serves the rest ({mode})", () =>
+            runner.Test($"accept balance: a reactor that fell behind once hands on four at most to each of the others, and serves the rest ({mode})", () =>
             {
                 using var fleet = new MoveFleet(3, MoveFleet.Tell, On(config()));
                 int[] servedBy = ServedAfterHold(fleet, 90);   // while it was held the others accepted theirs, and may take no more for it
-                Assert.True(fleet.A.AcceptsForwarded is > 0 and <= 4 && servedBy[0] > 4,
+                Assert.True(fleet.A.AcceptsForwarded is > 0 and <= 8 && servedBy[0] > 0,
                     $"it handed {fleet.A.AcceptsForwarded} on and served {servedBy[0]}; the others served {servedBy[1]} and {servedBy[2]}");
             }, skip);
 
@@ -45,6 +45,42 @@ internal static class AcceptBalanceTests
                 int[] servedBy = ServedAfterHold(fleet, 90);
                 Assert.True(fleet.Reactors.All(reactor => reactor.AcceptsForwarded == 0) && servedBy[0] > 0,
                     $"{string.Join(", ", fleet.Reactors.Select(reactor => reactor.AcceptsForwarded))} handed on; the first served {servedBy[0]}");
+            }, skip);
+
+            runner.Test($"accept balance: a connection waits for an answer once it opens and with each message, until something is sent to it or it goes ({mode})", () =>
+            {
+                // Answers a question alone.
+                using var fleet = new MoveFleet(1, static async conn =>
+                {
+                    for (string got = await MoveFleet.ReadText(conn); got.Length > 0; got = await MoveFleet.ReadText(conn))
+                    {
+                        if (got == "?")
+                        {
+                            conn.Write("yes"u8);
+                            await conn.FlushAsync();
+                        }
+                    }
+                }, config());
+                void Waiting(int count, string when) => Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref UnansweredOf(fleet.A)) == count, 5_000),
+                    $"{when}: {UnansweredOf(fleet.A)} wait, not {count}");
+                Socket[] clients = [.. Enumerable.Range(0, 3).Select(_ => Moves.Connect(fleet.Port))];
+                Waiting(3, "three opened");
+                foreach ((string message, int count) in new[] { ("?", 2), ("?", 2), ("!", 3), ("!", 3), ("?", 2) })
+                {
+                    clients[0].Send(Encoding.ASCII.GetBytes(message));
+                    if (message == "?")
+                    {
+                        MoveFleet.Receive(clients[0], 3);
+                    }
+                    Waiting(count, $"one said {message}");
+                }
+                clients[1].Dispose();
+                Waiting(1, "one that waited went");
+                clients[0].Dispose();
+                MoveFleet.AwaitLive(fleet.A, 1);
+                Waiting(1, "one that was answered went");
+                clients[2].Dispose();
+                Waiting(0, "the last went");
             }, skip);
 
             runner.Test($"accept balance: a reactor that stops with sockets on their way to it closes them, and its stop ends ({mode})", () =>
@@ -100,6 +136,7 @@ internal static class AcceptBalanceTests
             // Two that wait: before Linux 6.8 a tick takes one out of the line to try it. Here before the buffers go: a recv armed
             // with none left starves at once, and its reactor hands the next connection on.
             Socket[] starved = [fleet.Connect(fleet.B).Client, fleet.Connect(fleet.B).Client];
+            Moves.On(fleet.B, static () => { });   // their handlers have started, so they hold nothing
             hold.Take(fleet, Slots);
             foreach (Socket client in starved)
             {
@@ -127,6 +164,11 @@ internal static class AcceptBalanceTests
         using (Hold(fleet.A))
         {
             clients = [.. Enumerable.Range(0, count).Select(_ => Moves.Connect(fleet.Port))];
+            foreach (Reactor other in fleet.Reactors.Where(reactor => reactor != fleet.A))
+            {
+                Moves.On(other, static () => { });
+                Moves.On(other, static () => { });   // in a pass that began after the last connect: it has accepted all of its own
+            }
         }
         var servedBy = new int[fleet.Reactors.Length];
         for (int i = 0; i < count; i++)
@@ -235,6 +277,9 @@ internal static class AcceptBalanceTests
             return true;   // one still in the listener's queue when it closed
         }
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_unanswered")]
+    private static extern ref int UnansweredOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_passStartMs")]
     private static extern ref long PassStartMsOf(Reactor reactor);

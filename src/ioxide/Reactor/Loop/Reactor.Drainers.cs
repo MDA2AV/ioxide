@@ -222,6 +222,7 @@ public sealed unsafe partial class Reactor
         {
             return;   // released before it reached the kernel
         }
+        SetUnanswered(conn, false);
 
         if (conn.FlushVectored)
         {

@@ -9,9 +9,9 @@ namespace ioxide;
 /// would find the same best one. The socket goes before anything ties the connection to a reactor: no buffer, no recv, no
 /// handler.
 ///
-/// A reactor is handed no more sockets than it accepts itself. How far behind it is says nothing of the connections it was
-/// just handed, whose load may take a while to show: without that bound, all would go to the one that looks idle until it
-/// is swamped, and then to the next.
+/// A reactor is handed one socket at most for every three it accepts itself, so a third more than its share. How far behind
+/// it is says nothing of the connections it was just handed, whose load may take a while to show: without that bound, all
+/// would go to the one that looks idle until it is swamped, and then to the next.
 /// </summary>
 public sealed unsafe partial class Reactor
 {
@@ -25,7 +25,7 @@ public sealed unsafe partial class Reactor
     private const int NoRoom = int.MaxValue / 2;
 
     // How many of the sockets it may be handed it can save up.
-    private const int MostToTake = 2;
+    private const int MostToTake = 4;
 
     // Null with the option off, and for a reactor alone or numbered out of its fleet.
     private Reactor?[]? _acceptFleet;
@@ -36,6 +36,10 @@ public sealed unsafe partial class Reactor
 
     // When the pass it is in began, by which the others see that a handler holds it up; long.MaxValue while it waits.
     private long _passStartMs = long.MaxValue;
+
+    // Its connections that wait for an answer (SetUnanswered): work to come that is not ready yet, with a client that stays
+    // silent for now, or a handler that waits for something.
+    private int _unanswered;
 
     // How long its passes run, by the loop's clock (WaitForCompletions): the last one, or half of what this was before it if
     // that is more, as a slow handler's pass is often followed by a quick one, with the end of its send.
@@ -83,8 +87,19 @@ public sealed unsafe partial class Reactor
     // As each pass begins, with what it found ready.
     private void PublishBacklog(uint ready)
     {
-        Volatile.Write(ref _backlog, HasRoom ? (int)ready + PointsPerMs * _passMs : NoRoom);
+        Volatile.Write(ref _backlog, HasRoom ? (int)ready + _unanswered + PointsPerMs * _passMs : NoRoom);
         Volatile.Write(ref _passStartMs, NowMs);
+    }
+
+    // True as a connection opens and with all it sends, false once something is sent to it, and as it goes.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void SetUnanswered(TcpConnection conn, bool unanswered)
+    {
+        if (conn.Unanswered != unanswered)
+        {
+            conn.Unanswered = unanswered;
+            _unanswered += unanswered ? 1 : -1;
+        }
     }
 
     // Not with recvs waiting for a buffer of the shared ring, nor in incremental mode with every group id taken.
@@ -122,7 +137,7 @@ public sealed unsafe partial class Reactor
 
         // Without room here it goes to any that has some: kept, it might be closed.
         long backlog = other.BacklogAt(Native.MonotonicMs);
-        if (HasRoom ? (backlog + 1) * 2 > _backlog || !other.TryTake() : backlog >= NoRoom)
+        if (HasRoom ? (backlog + 1) * 3 > _backlog || !other.TryTake() : backlog >= NoRoom)
         {
             return false;
         }

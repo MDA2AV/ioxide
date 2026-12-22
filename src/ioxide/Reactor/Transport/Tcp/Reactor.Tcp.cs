@@ -196,6 +196,7 @@ public sealed unsafe partial class Reactor
             }
             return;
         }
+        SetUnanswered(conn, true);
 
         if (conn.IsClosed || conn.InputEnded)
         {
@@ -339,7 +340,7 @@ public sealed unsafe partial class Reactor
         {
             return;   // stale CQE; its ring is already gone
         }
-
+        SetUnanswered(conn, true);
 
         // Data lands at the buffer's running offset; the kernel keeps appending
         // to this bid until the buffer is full (F_BUF_MORE clear).
