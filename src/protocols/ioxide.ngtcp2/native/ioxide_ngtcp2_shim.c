@@ -1585,7 +1585,9 @@ iq_conn *iq_accept(iq_engine *e,
     params.initial_max_stream_data_bidi_remote = 256 * 1024;
     params.initial_max_stream_data_uni         = 256 * 1024;
     params.initial_max_data                    = 1024 * 1024;
-    params.initial_max_streams_bidi            = 1024;
+    /* One packet can end every open stream, and each end is an item in the connection's recv queue, which holds 256
+     * and closes a connection that overflows it. The HTTP/3 stacks refuse a request past as many (MaxUnanswered). */
+    params.initial_max_streams_bidi            = 100;
     params.initial_max_streams_uni             = 100;
     /* The budget for connection ids the CLIENT issues us, and a migration spends one: a client
      * that moves is required to use a fresh CID, and ngtcp2 pops one from this pool to do it.

@@ -16,7 +16,7 @@ internal static class H3UnansweredTests
     private const ulong H3RequestCancelled = 0x010c;
 
     // The request streams the transport lets a client have open.
-    private const int Limit = 1024;
+    private const int Limit = 100;
 
     public static void Register(Runner runner)
     {
@@ -27,7 +27,7 @@ internal static class H3UnansweredTests
             bool reader = withReader, writer = withWriter;
             string form = $"{stack}/unanswered ({(reader ? "a body reader" : "the whole request")}, {(writer ? "a response writer" : "a whole response")})";
 
-            runner.Test($"{form}: a request its client cancels counts until its handler ends: behind 1,024 of them a new one is reset with H3_REQUEST_REJECTED, and once one ends the next is served", () =>
+            runner.Test($"{form}: a request its client cancels counts until its handler ends: behind 100 of them a new one is reset with H3_REQUEST_REJECTED, and once one ends the next is served", () =>
             {
                 var rig = new Rig(stack, reader, writer);
                 string[] endings = !writer ? ["returns", "throws", "answers null"]
@@ -68,7 +68,7 @@ internal static class H3UnansweredTests
                 rig.AssertOpen();
             });
 
-            runner.Test($"{form}: control: a client that keeps to the 1,024 streams it may have open is served{(writer ? ", though the handlers that answered it run on" : "")}", () =>
+            runner.Test($"{form}: control: a client that keeps to the 100 streams it may have open is served{(writer ? ", though the handlers that answered it run on" : "")}", () =>
             {
                 var rig = new Rig(stack, reader, writer);
                 for (int round = 0; round < 3; round++)

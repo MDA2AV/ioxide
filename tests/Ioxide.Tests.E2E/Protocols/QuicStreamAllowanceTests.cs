@@ -13,42 +13,151 @@ namespace Ioxide.Tests;
 /// </summary>
 /// <remarks>
 /// Reviewed for the failing-test pass. The suspected defect - iq_cb_stream_close forgetting to
-/// call ngtcp2_conn_extend_max_streams_bidi/_uni, wedging a kept-alive connection after 1024
-/// bidi / 100 uni streams - could NOT be reproduced: the shim replenishes correctly, and so does
+/// call ngtcp2_conn_extend_max_streams_bidi/_uni, wedging a kept-alive connection after 100
+/// streams of a kind - could NOT be reproduced: the shim replenishes correctly, and so does
 /// the connection-level flow-control window (initial_max_data, 1 MiB) via extend_max_offset in
 /// iq_cb_recv_stream_data. What WAS true is that nothing in the suite pinned any of it: every
 /// existing test opens a handful of streams, and the load tests open a new connection per
 /// request, so deleting the replenishment left the whole suite green. These tests pin it.
 ///
-/// All three were proven able to fail: with the extend_max_streams_bidi/_uni and
-/// extend_max_offset calls NOP-patched out of a scratch copy of libioxide_ngtcp2.so, the bidi
-/// test wedges at exactly 1024 opened / stream #1025 unopenable, the uni test at 100 / #101
-/// (open error -206, STREAM_ID_BLOCKED), and the window test on the stream that crosses 1 MiB
+/// The three that go past an allowance were proven able to fail: with the
+/// extend_max_streams_bidi/_uni and extend_max_offset calls NOP-patched out of a scratch copy of
+/// libioxide_ngtcp2.so, the bidi and the uni test wedge at exactly 100 opened / stream #101 unopenable (open error -206,
+/// STREAM_ID_BLOCKED), and the window test on the stream that crosses 1 MiB
 /// ("send wedged after 1000 KiB cumulative") - while the OTHER 109 tests of this suite all
 /// stayed green, which is the review finding these exist to close.
 ///
-/// The limits live in iq_accept (initial_max_streams_bidi = 1024, _uni = 100, initial_max_data =
-/// 1 MiB) and are not configurable, so the bidi test really does run 1064 streams; it stays fast
-/// by pipelining a bounded window of streams over one connection. Internal deadlines are
-/// progress-based (a stall, not slowness, is what fails), well inside the runner's watchdog.
-///
-/// Not coverable from here: a stream RESET rather than closed cleanly also funnels into ngtcp2's
-/// stream_close (where the replenish lives), but the shim exports no client entry point that
-/// sends RESET_STREAM/STOP_SENDING, so that path cannot be driven without editing the harness.
+/// The limits live in iq_accept (100 streams of each kind, initial_max_data = 1 MiB) and are not
+/// configurable. Internal deadlines are progress-based (a stall, not slowness, is what fails),
+/// well inside the runner's watchdog.
 /// </remarks>
 internal static class QuicStreamAllowanceTests
 {
     public static void Register(Runner runner)
     {
-        runner.Test("quic: closed bidi streams return allowance - one connection serves 1064 streams (window 1024)", () =>
+        runner.Test("quic: a client may have 100 bidi streams open, and the next one once one of them has closed", () =>
         {
-            // The headline: initial_max_streams_bidi is a WINDOW (1024), not a lifetime cap. A
+            (string certPath, string keyPath) = TestCert.Ensure();
+            var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8));
+            (_, int udpPort) = TestServer.StartDatagram(
+                onDatagram: null,
+                quicFactory: engine.CreateFactory(),
+                quicHandle: EchoServer(new ServerObservations()));
+
+            using var client = new CreditProbeClient("127.0.0.1", udpPort);
+            client.Connect();
+            Assert.True(client.CompleteHandshake(timeoutMs: 5000), "handshake did not complete");
+
+            for (int i = 0; i < 100; i++)
+            {
+                Assert.Equal(4L * i, client.TryOpenBidi());
+            }
+            Assert.True(client.TryOpenBidi() < 0, "a 101st stream could be opened");
+
+            Assert.True(client.TrySendAll(0, "echo"u8.ToArray(), timeoutMs: 10_000), "the first stream took nothing");
+            long next = -1;
+            for (var waited = Stopwatch.StartNew(); next < 0 && waited.Elapsed < TimeSpan.FromSeconds(10);)
+            {
+                client.Pump(waitMs: 1);
+                next = client.TryOpenBidi();
+            }
+            Assert.Equal(400L, next);
+            Assert.True(client.TryOpenBidi() < 0, "one stream closed, and two more could be opened");
+        });
+
+        // One packet can end every stream that is open: an ACK of all their answers, or of the resets that end the ones the
+        // client cancelled. Each end is an item in the connection's recv queue, which holds 256 and closes a connection
+        // that overflows it.
+        foreach (bool cancelled in new[] { false, true })
+        {
+            bool cancels = cancelled;
+            runner.Test($"quic: every stream a client may have open can end in one packet, {(cancels ? "cancelled" : "answered")}, and it opens as many again", () =>
+            {
+                int streams = 0;
+                var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                (string certPath, string keyPath) = TestCert.Ensure();
+                var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8));
+                (_, int udpPort) = TestServer.StartDatagram(
+                    onDatagram: null,
+                    quicFactory: engine.CreateFactory(),
+                    quicHandle: async conn =>
+                    {
+                        var requests = new List<long>();
+                        while (true)
+                        {
+                            QuicRecvSnapshot snap = await conn.ReadAsync();
+                            while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+                            {
+                                if (item is { Kind: QuicStreamEvent.Data, Fin: true })
+                                {
+                                    requests.Add(item.StreamId);
+                                }
+                                conn.ReturnBuffer(in item);
+                            }
+                            if (requests.Count == Volatile.Read(ref streams))   // all are in: their answers go out together
+                            {
+                                foreach (long stream in cancels ? [] : requests)
+                                {
+                                    conn.SendStream(stream, "a"u8, fin: true);
+                                }
+                                requests.Clear();
+                                asked.TrySetResult();
+                            }
+                            if (snap.IsClosed)
+                            {
+                                break;
+                            }
+                            conn.ResetRead();
+                        }
+                    });
+
+                using var client = new CreditProbeClient("127.0.0.1", udpPort);
+                client.Connect();
+                Assert.True(client.CompleteHandshake(timeoutMs: 5000), "handshake did not complete");
+
+                int open = 0;
+                while (client.TryOpenBidi() >= 0)
+                {
+                    open++;
+                }
+                Volatile.Write(ref streams, open);
+                for (int i = 0; i < open; i++)
+                {
+                    Assert.True(client.TrySendAll(4L * i, "q"u8.ToArray(), timeoutMs: 10_000), $"stream {4 * i} took nothing");
+                }
+                for (var waited = Stopwatch.StartNew(); !asked.Task.Wait(100) && waited.Elapsed < TimeSpan.FromSeconds(10);)
+                {
+                    client.Pump(waitMs: 1);
+                }
+
+                Thread.Sleep(100);   // the client acknowledges what is in when it looks: every answer
+                for (int i = 0; cancels && i < open; i++)
+                {
+                    client.Cancel(4L * i);
+                }
+
+                int again = 0;
+                for (var waited = Stopwatch.StartNew(); again < open && waited.Elapsed < TimeSpan.FromSeconds(10);)
+                {
+                    client.Pump(waitMs: 1);
+                    while (again < open && client.TryOpenBidi() >= 0)
+                    {
+                        again++;
+                    }
+                }
+                Assert.Equal(open, again);
+            });
+        }
+
+        runner.Test("quic: closed bidi streams return allowance - one connection serves 140 streams (window 100)", () =>
+        {
+            // The headline: initial_max_streams_bidi is a WINDOW (100), not a lifetime cap. A
             // kept-alive connection - h3 keep-alive is exactly this - must still be served past
             // it, which requires the server to extend the allowance as streams close. The client
-            // cannot even OPEN stream #1025 unless a MAX_STREAMS frame arrived: ngtcp2 enforces
-            // the peer's cumulative limit locally, so reaching stream id 4 * 1063 on ONE
+            // cannot even OPEN stream #101 unless a MAX_STREAMS frame arrived: ngtcp2 enforces
+            // the peer's cumulative limit locally, so reaching stream id 4 * 139 on ONE
             // connection is itself proof the server replenished at least 40 times.
-            const int Streams = 1064;      // 1024 initial window + 40 that need returned credit
+            const int Streams = 140;       // 100 initial window + 40 that need returned credit
             const int MaxInFlight = 32;    // bounded so the server's 256-entry recv ring never floods
 
             var obs = new ServerObservations();
@@ -221,7 +330,7 @@ internal static class QuicStreamAllowanceTests
                 }
 
                 long sid = client.TryOpenBidi();
-                Assert.True(sid >= 0, $"stream #{i + 1} could not be opened (8 << the 1024 allowance)");
+                Assert.True(sid >= 0, $"stream #{i + 1} could not be opened (8 << the 100 allowance)");
 
                 long already = (i) * (long)PerStream;
                 Assert.True(client.TrySendAll(sid, payload, timeoutMs: 30_000),
@@ -422,6 +531,9 @@ internal sealed unsafe class CreditProbeClient : IDisposable
 
     public long TryOpenUni() => iq_conn_open_uni(_conn);
 
+    /// <summary>As a client that no longer wants the answer: RESET_STREAM and STOP_SENDING, at the next <see cref="Pump"/>.</summary>
+    public void Cancel(long sid) => iq_conn_shutdown_stream(_conn, sid, 0x10c);
+
     /// <summary>
     /// Write the whole payload with FIN, pumping while the engine is congestion- or
     /// flow-control-blocked. False only when no byte was accepted for the whole timeout - the
@@ -609,6 +721,7 @@ internal sealed unsafe class CreditProbeClient : IDisposable
     }
 
     private const string Lib = "ioxide_ngtcp2";
+    [DllImport(Lib)] private static extern int iq_conn_shutdown_stream(nint conn, long streamId, ulong appErrorCode);
     [DllImport(Lib)] private static extern nint iq_client_engine_new_mtls(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string alpn,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? certPath,

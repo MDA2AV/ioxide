@@ -438,6 +438,9 @@ reactor.QuicHandle = async conn =>
         conn.ResetRead();
     }
 };   // returned or thrown, the reactor releases the handler's ref</code></pre>
+    <p>A client may have 100 streams of each direction open, and opens the next once one of them has
+    closed. A single packet can end every stream that is open, and the queue behind
+    <code>ReadAsync</code> holds 256 items, so the number stays well below that.</p>
     <p>Lifecycle is a two-owner refcount, as on TCP: the transport holds one reference, the
     handler the other - released by the reactor when the handler's task ends. Teardown (freeing the
     peer-address block, unrouting CIDs) does not wait for it; what waits for both is returning the

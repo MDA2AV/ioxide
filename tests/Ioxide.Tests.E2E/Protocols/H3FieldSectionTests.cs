@@ -115,7 +115,7 @@ internal static class H3FieldSectionTests
             Task run = new Http3Connection(quic).RunAsync(static _ => Http3Response.Text("ok"));
             byte[] start = [0x01, .. Varint(DefaultLimit), 0x00];
             long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 1024; i++)
+            for (int i = 0; i < 100; i++)
             {
                 Feed(quic, i * 4, start, fin: false);
             }
@@ -123,7 +123,7 @@ internal static class H3FieldSectionTests
             quic.MarkClosed();
 
             Assert.True(run.IsCompletedSuccessfully && quic.ClosedWith is null, "control: the connection did not take the frames");
-            Assert.True(allocated < 4 * 1024 * 1024, $"1024 frames that announce 64 KiB and have one byte in took {allocated:N0} bytes");
+            Assert.True(allocated < 400 * 1024, $"100 frames that announce 64 KiB and have one byte in took {allocated:N0} bytes");
         });
     }
 

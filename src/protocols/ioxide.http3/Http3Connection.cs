@@ -66,9 +66,9 @@ public sealed partial class Http3Connection
     private readonly Stack<ReqStream> _reqPool = new();
     private const int MaxPooledRequests = 32;
 
-    // The transport lets a client have 1,024 requests open, but the stream of one it cancels closes while the handler
+    // The transport lets a client have 100 requests open, but the stream of one it cancels closes while the handler
     // runs on or the answer waits its turn. So these count too: past as many, a new request is refused.
-    private const int MaxUnanswered = 1024;
+    private const int MaxUnanswered = 100;
     private int _parked;   // handlers that have yet to return their answer; those that stream theirs are in _writers
 
     private readonly List<long> _ready = [];
