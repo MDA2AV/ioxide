@@ -467,8 +467,8 @@ public sealed class PgConnection : IDisposable
         }
     }
 
-    // Reactor thread (pool ticker): once the oldest in-flight command is older than the timeout, fail
-    // its waiters and mark the connection broken. The pool then disposes it, and shutting the socket
+    // Reactor thread (pool ticker): once the oldest in-flight command is older than the timeout, mark
+    // the connection broken and fail its waiters. The pool then disposes it, and shutting the socket
     // down completes the stuck ring recv/send. Returns true if it timed out.
     internal bool CheckTimeout(long nowMs, int timeoutMs, string host, ushort port)
     {
