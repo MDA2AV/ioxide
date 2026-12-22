@@ -227,7 +227,6 @@ public sealed partial class Http2Connection
             {
                 ResetOpenStream(header.StreamId, Http2Error.ProtocolError);
             }
-            _discardBlock.StreamId = header.StreamId;
             _discardReset = Http2Error.ProtocolError;
             DiscardHeaderBlock(header, block);
             return;
@@ -240,7 +239,6 @@ public sealed partial class Http2Connection
                 // A stream opened after the client's GOAWAY would hold open a connection that is closing. Its block
                 // is decoded aside, as HPACK must be, and it is reset with REFUSED_STREAM, which tells the client
                 // that nothing of it was processed, so it may send it again on another connection (RFC 9113 8.7).
-                _discardBlock.StreamId = header.StreamId;
                 DiscardHeaderBlock(header, block);
                 return;
             }
@@ -251,7 +249,6 @@ public sealed partial class Http2Connection
                 // stream across the whole connection, so skipping it would desynchronise every
                 // later request - but it decodes into a scratch that is thrown away, and the peer
                 // is told REFUSED_STREAM, which RFC 9113 8.7 makes safe for it to retry elsewhere.
-                _discardBlock.StreamId = header.StreamId;
                 DiscardHeaderBlock(header, block);
                 return;
             }
@@ -270,7 +267,6 @@ public sealed partial class Http2Connection
             // but WINDOW_UPDATE, PRIORITY and RST_STREAM (RFC 9113 5.1). Decoded aside, as HPACK
             // must be, and nothing of it reaches a handler.
             ResetOpenStream(header.StreamId, Http2Error.StreamClosed);
-            _discardBlock.StreamId = header.StreamId;
             DiscardHeaderBlock(header, block);
             return;
         }
@@ -278,7 +274,6 @@ public sealed partial class Http2Connection
         {
             // Trailers for a request already being served: its arena backs what the handler holds,
             // so the block is decoded aside, checked and dropped, and only its END_STREAM is kept (EndTrailers).
-            _discardBlock.StreamId = header.StreamId;
             _discardTrailers = true;
             _discardEndsStream = (header.Flags & FrameFlags.EndStream) != 0;
             DiscardHeaderBlock(header, block);
@@ -287,7 +282,6 @@ public sealed partial class Http2Connection
         else if ((header.Flags & FrameFlags.EndStream) == 0)
         {
             // RFC 9113 8.1: after the block that opens a request come only trailers, which end its stream.
-            _discardBlock.StreamId = header.StreamId;
             DiscardHeaderBlock(header, block);
             ResetStream(header.StreamId, Http2Error.ProtocolError);
             return;
@@ -343,7 +337,6 @@ public sealed partial class Http2Connection
 
         if (!_failed)
         {
-            _discardBlock.StreamId = header.StreamId;
             DiscardHeaderBlock(header, block);
         }
     }
@@ -373,6 +366,7 @@ public sealed partial class Http2Connection
     /// </summary>
     private void DiscardHeaderBlock(in FrameHeader header, ReadOnlySpan<byte> block)
     {
+        _discardBlock.StreamId = header.StreamId;   // a CONTINUATION finds its block by it
         _discardBlock.AppendHeaderBlock(block);
 
         if (_discardBlock.HeaderBlock.Length > _options.MaxHeaderListSize)
