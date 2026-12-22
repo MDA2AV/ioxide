@@ -55,13 +55,13 @@ internal static class AcceptBalanceTests
             }
         });
 
-        runner.Test("accept balance: a reactor with a twelfth more quiet connections than the average, and eight, is handed none, if it was handed as many", () =>
+        runner.Test("accept balance: a reactor with an eighth more quiet connections than the average, and eight, is handed none, if as many of them were handed to it", () =>
         {
             // its quiet ones, how many of them it was handed, and those of the three others
             foreach ((int quiet, int handedOver, int others, bool full) in new[]
             {
                 (10, 8, 0, true), (10, 7, 0, false), (9, 9, 0, false), (10, 10, 1, true), (10, 10, 2, false),   // 2 on average, then 3
-                (268, 28, 692, true), (268, 27, 692, false), (267, 267, 693, false), (266, 266, 690, true),     // 240, and 239
+                (278, 38, 682, true), (278, 37, 682, false), (277, 277, 683, false), (276, 276, 680, true),     // 240, and 239
                 (250, 7, 500, false), (250, 250, 500, true),   // one of the others has none
             })
             {
@@ -280,7 +280,7 @@ internal static class AcceptBalanceTests
             // from the second round on with connections of the pool; the average is half of its quiet ones
             foreach ((int accepted, int handedOver, bool inUse, bool full) in new[]
             {
-                (20, 0, false, false), (12, 8, false, true), (13, 7, false, false), (20, 8, true, false), (20, 0, false, false),
+                (20, 0, false, false), (11, 9, false, true), (12, 8, false, false), (20, 9, true, false), (20, 0, false, false),
             })
             {
                 HandedLatelyOf(reactor) = handedOver;

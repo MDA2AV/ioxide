@@ -175,9 +175,9 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    // On every tick, for the others to read: how many of its connections are quiet, and whether that is its fill of them, a
-    // twelfth more than the reactors have on average and eight more. Only if it was handed as many: where one has few of its
-    // own, as after a restart, the average is low, and the others have done nothing for theirs to be too many.
+    // On every tick, for the others to read: how many of its connections are quiet, and whether that is its fill of them, an
+    // eighth more than the reactors have on average and eight more. Only if as many of them were handed to it: where one has
+    // few, as after a restart, the average is low, and the others are not full for what they accepted themselves.
     private void PublishQuiet(int quiet, int handedOver)
     {
         _quiet = quiet;
@@ -192,6 +192,6 @@ public sealed unsafe partial class Reactor
             }
         }
         int average = (int)(all / Math.Max(1, running));
-        _quietFull = Math.Min(handedOver, quiet - average) >= average / 12 + 8;
+        _quietFull = Math.Min(handedOver, quiet - average) >= average / 8 + 8;
     }
 }
