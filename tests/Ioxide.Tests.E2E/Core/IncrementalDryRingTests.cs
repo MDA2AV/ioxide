@@ -95,7 +95,7 @@ internal static class IncrementalDryRingTests
             // In the ring before the let-go, and past it a recv parked on -ENOBUFS: a let-go first would drop it all.
             TcpConnection conn = descriptor.Task.Result.Conn;
             bool dry = sent > slots * bufferBytes;
-            Assert.True(SpinWait.SpinUntil(() => !Moves.HoldsNothingOf(conn) && (!dry || RecvParked(conn)), SweepGraceMs),
+            Assert.True(SpinWait.SpinUntil(() => QueuedOf(conn) > 0 && (!dry || RecvParked(conn)), SweepGraceMs),
                 dry ? "the ring never ran dry before the let-go" : "nothing reached the ring before the let-go");
 
             letGo.TrySetResult();
@@ -258,6 +258,9 @@ internal static class IncrementalDryRingTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_recvStarved")]
     private static extern ref List<ulong> StarvedLineOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "get_RecvQueued")]
+    private static extern int QueuedOf(TcpConnection conn);
 
     private static bool Eventually(Func<bool> condition)
     {
