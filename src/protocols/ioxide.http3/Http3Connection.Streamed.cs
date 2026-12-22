@@ -10,7 +10,7 @@ public sealed partial class Http3Connection
 {
     private readonly Stack<Http3ResponseWriter> _writerPool = new();
 
-    // Streamed responses in flight, so whatever ends one can reach it.
+    // Streamed responses that have not ended, so whatever ends one can reach it.
     private readonly Dictionary<long, Http3ResponseWriter> _writers = new();
     private readonly List<TaskCompletionSource> _capacityWaiters = [];
 
@@ -103,11 +103,14 @@ public sealed partial class Http3Connection
         }
         finally
         {
-            _writers.Remove(writer.StreamId);
+            AnswerEnded(writer.StreamId);
             _writerPool.Push(writer);
             Recycle(rs);
         }
     }
+
+    /// <summary>Its end is sent, or it will have none. The handler may still be running.</summary>
+    internal void AnswerEnded(long streamId) => _writers.Remove(streamId);
 
     private Http3ResponseWriter RentWriter(long streamId)
     {

@@ -481,6 +481,11 @@ internal static class H3ErrorCodeTests
         /// <summary>Runs ahead of each send; a test throws from it for a transport that fails.</summary>
         public Action? OnSend { get; init; }
 
+        /// <summary>The connection holds all it is willing to of what the peer has not acknowledged.</summary>
+        public bool Full;
+
+        public override bool CanQueueSend => !Full;
+
         public RecordingQuic(string? alpn = "h3")
         {
             NegotiatedProtocol = alpn;

@@ -221,6 +221,7 @@ public sealed partial class Nghttp3Connection
             Nghttp3ResponseWriter writer = RentWriter(streamId);
             _writers[streamId] = writer;
             writer.HandlerRunning = true;
+            _unanswered++;
 
             ValueTask pending;
             try
@@ -282,11 +283,21 @@ public sealed partial class Nghttp3Connection
         }
     }
 
+    /// <summary>Ahead of marking the writer, so an answer that ends twice counts once.</summary>
+    internal void AnswerEnded(Nghttp3ResponseWriter writer)
+    {
+        if (!writer.IsCompleted)
+        {
+            _unanswered--;
+        }
+    }
+
     // A writer has two owners - its handler and its stream, since nghttp3 may point into the chunk
     // until the stream closes - and goes back to the pool when the second lets go. The stream's
     // close does it when the handler finished first; this does when the stream closed under it.
     private void HandlerExited(Nghttp3ResponseWriter writer)
     {
+        AnswerEnded(writer);
         writer.HandlerRunning = false;
         if (_writers.ContainsKey(writer.StreamId))
         {

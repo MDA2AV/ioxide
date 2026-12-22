@@ -332,6 +332,7 @@ public sealed class Nghttp3ResponseWriter : IBufferWriter<byte>
         // a 13-byte buffered one. The buffered path does not wait either: it submits, and the
         // pass pumps it out. The staged buffer stays alive until the stream closes, so there is
         // nothing to keep the handler around for.
+        _connection.AnswerEnded(this);
         _completed = true;
         if (_gone)
         {
@@ -403,6 +404,7 @@ public sealed class Nghttp3ResponseWriter : IBufferWriter<byte>
             return;
         }
 
+        _connection.AnswerEnded(this);
         _streamReset = true;
         _staged = 0;
         _unsent = null;

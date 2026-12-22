@@ -38,6 +38,7 @@ public sealed partial class Http3Connection
     private const ulong H3FrameUnexpected = 0x0105;
     private const ulong H3FrameError = 0x0106;
     private const ulong H3ExcessiveLoad = 0x0107;
+    private const ulong H3RequestRejected = 0x010b;
     private const ulong H3RequestIncomplete = 0x010d;
     private const ulong H3MessageError = 0x010e;
     private const ulong QpackDecompressionFailed = 0x0200;
@@ -64,6 +65,12 @@ public sealed partial class Http3Connection
     // Request streams whose body arrived whole, kept for the next stream; capped, so a burst leaves little behind.
     private readonly Stack<ReqStream> _reqPool = new();
     private const int MaxPooledRequests = 32;
+
+    // The transport lets a client have 1,024 requests open, but the stream of one it cancels closes while the handler
+    // runs on or the answer waits its turn. So these count too: past as many, a new request is refused.
+    private const int MaxUnanswered = 1024;
+    private int _parked;   // handlers that have yet to return their answer; those that stream theirs are in _writers
+
     private readonly List<long> _ready = [];
     private readonly List<Http3BodyReader> _bodyWakes = [];
 
@@ -602,6 +609,12 @@ public sealed partial class Http3Connection
             return;
         }
 
+        if (_parked + _writers.Count + _pendingBodies.Count >= MaxUnanswered)
+        {
+            Refuse(sid, rs, H3RequestRejected, "the connection has as many requests unanswered as it may");
+            return;
+        }
+
         if (_streamBodies)
         {
             var sink = new Http3BodyReader(this, sid);
@@ -760,6 +773,7 @@ public sealed partial class Http3Connection
             }
             else
             {
+                _parked++;
                 _ = CompleteBufferedAsync(pending, rs);
             }
         }
@@ -780,6 +794,7 @@ public sealed partial class Http3Connection
         }
 
         await new ReactorSwitch(Reactor);   // back on the reactor, wherever the handler finished
+        _parked--;
         RetireBody(rs);
         if (_fatal)
         {

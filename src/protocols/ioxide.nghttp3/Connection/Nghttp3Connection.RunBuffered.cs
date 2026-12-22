@@ -49,15 +49,15 @@ public sealed partial class Nghttp3Connection
         });
     }
 
-    // Fields past MaxHeaderListSize or an assembled body past MaxRequestBytes, from the callbacks: the request is
-    // reset and never dispatched, and the rest of it is dropped as it arrives. Only the QUIC stream is reset -
-    // this runs inside nghttp3, which must not be re-entered - and nghttp3 lets the stream go when
+    // Fields past MaxHeaderListSize, an assembled body past MaxRequestBytes or a request past MaxUnanswered, from the
+    // callbacks: the request is reset and never dispatched, and the rest of it is dropped as it arrives. Only the QUIC
+    // stream is reset - this runs inside nghttp3, which must not be re-entered - and nghttp3 lets the stream go when
     // the transport reports it closed.
-    private void RefuseOverflowed(Nghttp3Request request)
+    private void Refuse(Nghttp3Request request, ulong code)
     {
-        request.Overflowed = true;
+        request.Refused = true;
         request.DropBody();
-        _quicConnection.ResetStream(request.StreamId, H3ExcessiveLoad);
+        _quicConnection.ResetStream(request.StreamId, code);
     }
 
     private void DispatchBufferedSync(Func<Nghttp3Request, Nghttp3Response> handler)
@@ -122,6 +122,7 @@ public sealed partial class Nghttp3Connection
             }
             else
             {
+                _unanswered++;
                 _ = CompleteBufferedAsync(pending, request);
             }
         }
@@ -145,6 +146,7 @@ public sealed partial class Nghttp3Connection
         }
 
         await new ReactorSwitch(Reactor);   // back on the reactor, wherever the handler finished
+        _unanswered--;
         request.HandlerDone = true;
         RetireBody(request);
 
