@@ -1528,6 +1528,11 @@ public sealed class TlsService
                 }
             }
 
+            if (kernel)
+            {
+                WatchKeyUpdates(ssl);   // before the drain below: one can ride in with the client's Finished
+            }
+
             // App data that rode in with the client's Finished is sitting in the
             // rbio - decrypt it now so the handler starts with a clean slate.
             try
@@ -1547,14 +1552,15 @@ public sealed class TlsService
 
             // Everything the handshake needed to send is flushed; from the next write on, the kernel
             // produces the records. kTLS rejects MSG_WAITALL, so switch this connection's sends to
-            // plain (the reactor still loops on short sends). EnableTx zeros 'secret' once programmed.
+            // plain (the reactor still loops on short sends). EnableTx zeros the copy; the session keeps the
+            // secret, which the next one comes from when the client asks for new keys.
             if (kernel)
             {
                 // The keylog secret exists only on TLS 1.3, which the kTLS branch pins above - so
                 // here its absence is a real failure, not a version artifact.
                 byte[] secret = session.ServerSecret
                     ?? throw new IOException("TLS handshake completed but no server traffic secret was captured");
-                Ktls.EnableTx(conn.ClientFd, secret);
+                Ktls.EnableTx(conn.ClientFd, [.. secret]);
                 conn.SendOpFlags = 0;
                 session.MarkTxEnabled();
             }
@@ -1670,6 +1676,26 @@ public sealed class TlsService
                 Ended = true;
                 conn.WakeRead();
             }
+        }
+    }
+
+    private static unsafe void WatchKeyUpdates(nint ssl)
+    {
+        delegate* unmanaged<int, int, int, byte*, nuint, nint, nint, void> callback = &MessageCallback;
+        BoringSsl.SSL_set_msg_callback(ssl, (nint)callback);
+    }
+
+    // BoringSSL's word of every record and message it takes, for a connection whose records the kernel makes: a KeyUpdate
+    // that asks for ours is the kernel's to answer, as nothing BoringSSL makes is sent. Nothing here throws, as nothing may
+    // (KeylogCallback).
+    [UnmanagedCallersOnly]
+    private static unsafe void MessageCallback(int isWrite, int version, int contentType, byte* message, nuint length, nint ssl, nint arg)
+    {
+        const int Handshake = 22, KeyUpdate = 24, UpdateRequested = 1;
+        if (contentType == Handshake && isWrite == 0 && length == 5 && message[0] == KeyUpdate && message[4] == UpdateRequested
+            && GCHandle.FromIntPtr(BoringSsl.SSL_get_ex_data(ssl, SslSessionIndex)).Target is TlsSession session)
+        {
+            session.KeyUpdateAsked = true;
         }
     }
 

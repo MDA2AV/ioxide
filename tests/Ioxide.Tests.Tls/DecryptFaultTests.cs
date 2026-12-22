@@ -160,7 +160,7 @@ internal static class DecryptFaultTests
             $"no bad_record_mac alert from the server: SSL error {sslError}, reason {reason ?? "none"}");
 
     // An application-data record whose tag can't match: the bytes after the header are random.
-    private static byte[] BadRecord()
+    internal static byte[] BadRecord()
     {
         byte[] record = new byte[5 + 32];
         record[0] = 0x17;

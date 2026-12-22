@@ -157,7 +157,7 @@ private static void KeylogCallback(nint ssl, nint line)
 
 if (kernel)
 {
-    Ktls.EnableTx(conn.ClientFd, secret);
+    Ktls.EnableTx(conn.ClientFd, [.. secret]);
     conn.SendOpFlags = 0;                // clear MSG_WAITALL - kTLS rejects it (EOPNOTSUPP)
     session.MarkTxEnabled();
 }</code></pre>
@@ -196,6 +196,11 @@ if (kernel)
     <code>CloseNotifyMsg</code> is the <code>{warning, close_notify}</code> alert as a control
     message (a <code>SOL_TLS / TLS_SET_RECORD_TYPE = alert</code> cmsg), which the connection sends
     as a <code>SENDMSG</code> on the ring ahead of its FIN.</p>
+    <p><code>KeyUpdateMsg</code> is the server's <code>KeyUpdate</code> as one too, for a client that asks for new keys.
+    BoringSSL reads the client's and makes an answer, but nothing it makes is sent under kTLS, so a message callback on the
+    <code>SSL*</code> marks the session instead, and <code>SubmitFlush</code> sends <code>KeyUpdateMsg</code> ahead of the
+    next flush. Its completion calls <code>EnableTx</code> with the next secret, <code>NextSecret</code> of the last, which is
+    why the session keeps its server secret until <code>Dispose</code>, and submits the flush under the new key.</p>
 <p class="src"><b>Ktls.cs</b> · attach the ULP after the handshake; derive the AES-128-GCM key/iv and install the TX keys</p>
 <pre><code class="language-csharp">public static unsafe bool Attach(int fd)
 {

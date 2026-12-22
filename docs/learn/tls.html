@@ -278,6 +278,12 @@ if (tls.NegotiatedAlpn == "h2")
       behind it. An end made then (a close_notify, a faulted completion, an abort or the handler's
       return) can lose that record, up to 16 KiB, and the close_notify with it: the client sees a
       TLS error. It is a limit of the kernel's TLS; BoringSSL isn't affected.</li>
+      <li><b>Before Linux 6.14 a client can't renew the server's key.</b> A TLS 1.3 client may ask for
+      it at any time (a <code>KeyUpdate</code> with <code>update_requested</code>), and must be
+      answered before anything else is sent. The reactor sends the server's <code>KeyUpdate</code>
+      ahead of the next flush and gives the kernel the next key, which it only takes from 6.14 on.
+      On an older kernel that connection ends there instead, logged as <code>IOX-TLS-004</code>.
+      Few clients ask; BoringSSL answers them on any kernel.</li>
     </ul>
 
     <h2>Choosing a backend: kTLS, or BoringSSL both ways</h2>

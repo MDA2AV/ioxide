@@ -234,6 +234,10 @@ public sealed class TlsOptions
     /// and pushes the rest of it later, but doesn't hold the FIN behind it. An end made then (a close_notify, a
     /// faulted completion, an abort or the handler's return) can lose that record, up to 16 KiB, and the
     /// close_notify with it: the client sees a TLS error. It is a limit of the kernel's TLS; BoringSSL isn't affected.
+    ///
+    /// <b>Before Linux 6.14 a client can't renew the server's key.</b> The kernel takes one key a connection there, so one
+    /// whose client asks for the next (a TLS 1.3 KeyUpdate with <c>update_requested</c>) ends at the server's next flush,
+    /// logged as <c>IOX-TLS-004</c>. From 6.14 on, and with BoringSSL, the server answers with its own KeyUpdate.
     /// </summary>
     public bool KernelTx { get; init; }
 }

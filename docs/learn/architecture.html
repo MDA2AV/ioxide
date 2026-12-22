@@ -236,6 +236,7 @@
       <tr><td><code>IOX-TLS-001</code></td><td>under <code>TlsOptions.KernelRx</code>, the kernel refused a client record, with its error: EBADMSG for one that failed to decrypt (corrupted, tampered with, or a client bug), EMSGSIZE or EINVAL for a header no TLS record has. The connection is closed as after the client's FIN; no alert is sent</td></tr>
       <tr><td><code>IOX-TLS-002</code></td><td>the key-log callback threw</td></tr>
       <tr><td><code>IOX-TLS-003</code></td><td>the ALPN callback threw; the handshake goes on without ALPN</td></tr>
+      <tr><td><code>IOX-TLS-004</code></td><td>under <code>TlsOptions.KernelTx</code>, a client asked for new keys and the kernel didn't take the server's next one, with its error: EBUSY before Linux 6.14, which takes one key a connection. The connection is closed</td></tr>
       <tr><th colspan="2">UDP</th></tr>
       <tr><td><code>IOX-UDP-001</code></td><td>the kernel granted less socket buffer than asked (capped by <code>net.core.rmem_max</code>): expect drops under bursts</td></tr>
       <tr><td><code>IOX-UDP-002</code></td><td>a UDP receive failed, with the error</td></tr>
