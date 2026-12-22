@@ -6,9 +6,9 @@ namespace ioxide;
 /// <summary>
 /// Which reactor serves a new connection (<see cref="TcpOptions.AcceptBalance"/>). The kernel gives each one to a reactor's
 /// listener by a hash of its addresses, however busy that reactor is. That one looks at one other, each in turn, and hands
-/// the socket over if the other is less than half as far behind (<see cref="LoadCard"/>). The better of two reactors picked
-/// blindly is most of what the best of all would bring, and it never sends everyone to the same one. The socket goes before
-/// anything ties the connection to a reactor: no buffer, no recv, no handler.
+/// the socket over if the other, with it, is at most half as far behind (<see cref="LoadCard"/>). The better of two reactors
+/// picked blindly is most of what the best of all would bring, and it never sends everyone to the same one. The socket goes
+/// before anything ties the connection to a reactor: no buffer, no recv, no handler.
 /// </summary>
 public sealed unsafe partial class Reactor
 {
@@ -71,9 +71,9 @@ public sealed unsafe partial class Reactor
     private void PublishBacklog(uint ready)
         => Volatile.Write(ref _loadCard!.Backlog, HasRoom ? (int)ready + _lastPassMs : LoadCard.NoRoom);
 
-    // Not once it stops, nor with recvs waiting for a buffer, nor in incremental mode with less than an eighth of its group
-    // ids left, which are for what is on its way: a connection that finds none is closed.
-    private bool HasRoom => !_stopRequested && _recvStarved.Count == 0 && (!_incremental || _freeGids!.Count > _maxConnections / 8);
+    // Not once it stops, nor with recvs waiting for a buffer of the shared ring, nor in incremental mode with an eighth of
+    // its group ids left, which are for what is on its way: a connection that finds none is closed.
+    private bool HasRoom => !_stopRequested && (_incremental ? _freeGids!.Count > _maxConnections / 8 : _recvStarved.Count == 0);
 
     // False, and the socket stays. A stop there closes it, from the queue if need be (DrainStoppedPosts).
     private bool ForwardAccept(int fd, ushort port)

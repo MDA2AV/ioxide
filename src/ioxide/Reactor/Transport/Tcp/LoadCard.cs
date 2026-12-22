@@ -37,12 +37,12 @@ internal sealed class LoadCard
     internal LoadCard(Reactor? owner) => Owner = owner;
 
     /// <summary>
-    /// Whether the reactor of this card, which accepted a socket, hands it to the other's: if that one is less than half as
-    /// far behind. The socket then counts there, and here no more.
+    /// Whether the reactor of this card, which accepted a socket, hands it to the other's: if that one, with the socket, is
+    /// at most half as far behind. The socket then counts there, and here no more.
     /// </summary>
     internal bool HandsTo(LoadCard other)
     {
-        if (Volatile.Read(ref other.Backlog) * 2L >= Volatile.Read(ref Backlog))
+        if ((Volatile.Read(ref other.Backlog) + 1L) * 2 > Volatile.Read(ref Backlog))
         {
             return false;
         }

@@ -160,8 +160,8 @@ public sealed record TcpOptions
     public int SendTimeoutMs { get; init; } = 60_000;
 
     /// <summary>
-    /// Lets a reactor hand a socket it accepts to another made from the same <see cref="ServerConfig"/> object that is less
-    /// than half as far behind, which sets the connection up and runs its handler, a TLS handshake included, from the start.
+    /// Lets a reactor hand a socket it accepts to another made from the same <see cref="ServerConfig"/> object that is at most
+    /// half as far behind, which sets the connection up and runs its handler, a TLS handshake included, from the start.
     /// Off, the default, leaves every connection on the reactor the kernel gave it to. Reactors made from a copy of the
     /// config, even an equal one (<c>config with { ... }</c>), are another server, and balance only among themselves.
     ///
@@ -172,7 +172,7 @@ public sealed record TcpOptions
     /// </summary>
     /// <remarks>
     /// It places new connections only: one placed stays where it is, however busy it turns. A reactor that is stopping, that
-    /// has recvs waiting for a buffer, or in incremental mode less than an eighth of
+    /// has recvs waiting for a buffer of the shared ring, or in incremental mode an eighth or less of
     /// <see cref="IncrementalOptions.MaxConnections"/> left, is handed nothing, and hands on what it accepts to one with room.
     /// </remarks>
     public bool AcceptBalance { get; init; }
