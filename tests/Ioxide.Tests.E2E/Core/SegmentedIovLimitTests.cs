@@ -1,8 +1,6 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
-using System.Text;
 using ioxide;
 using ioxide.utils;
 
@@ -96,58 +94,13 @@ internal static class SegmentedIovLimitTests
             });
         }
 
-        // MoveSendTests' "big flush ... while it is given on", past UIO_MAXIOV: the SENDMSGs go on, one after another, on the
-        // reactor that has the connection while its move waits for them, and the move goes on once the last is done.
-        runner.Test("tcp writer: under Segmented, a flush past UIO_MAXIOV to a client not reading goes on through its SENDMSGs while its connection waits to move, arrives whole, and is told on the reactor it moves to", () =>
-        {
-            const int Big = 8 << 20;   // 2054 iovecs, and more than both sockets hold
-            using var fleet = new MoveFleet(2, ReadOnly, MoveFleet.Shared(Options()));
-            (Socket client, TcpConnection conn) = fleet.Connect();
-            Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn), 5_000), "the handler never got to wait");
-
-            byte[] bytes = Pattern(Big, 3);
-            Task<int> said = Task.Run(async () =>
-            {
-                conn.Write(bytes);
-                await conn.FlushAsync();
-                return Reactor.Current?.ShardIndex ?? -1;
-            });
-            Assert.True(SpinWait.SpinUntil(() => ArmedOf(conn) == 2 || said.IsCompleted, 5_000), "the reactor never took the flush");
-            Assert.True(!said.IsCompleted, "the flush was over with the client not reading: its send failed, and the connection was torn down");
-            Assert.True(Moves.Begin(conn, fleet.B, patient: true), "the move was refused");
-            Moves.WaitFor(conn, Moves.Waiting);
-            Thread.Sleep(20);
-            Assert.True(Moves.StateOf(conn) == Moves.Waiting && Moves.FlushOutstandingOf(conn),
-                $"it went, or the send ended, with the client not reading: {Moves.Describe(conn)}");
-
-            Assert.Equal($"{Big} bytes, as sent", Receive(client, bytes));
-            Assert.True(said.Wait(5_000), "whoever waits for the flush was never told");
-            Assert.Equal(1, said.Result);   // by the reactor it moved to, once the last SENDMSG was done
-            Assert.True(SpinWait.SpinUntil(() => Moves.IsOn(conn, fleet.B), 5_000), Moves.Describe(conn));
-
-            byte[] next = Pattern(Big, 4);
-            Task again = Task.Run(async () =>
-            {
-                conn.Write(next);
-                await conn.FlushAsync();
-            });
-            Assert.Equal($"{Big} bytes, as sent", Receive(client, next));
-            Assert.True(again.Wait(5_000), "whoever waits for the next flush was never told");
-        });
-
-        // Moves all the time (Moves.Shuffle, every ms over 3 reactors), while connections take responses of 1100 iovecs,
-        // round after round: from their handler, and pushed from the pool at connections whose handler only reads, where a
-        // move that waits for the SENDMSGs goes once the last is done and the flush is told on the reactor it goes to.
+        // Flushes asked for on the thread pool, at connections whose handler only reads: responses of 1100 iovecs, two
+        // SENDMSGs each, which the reactor sends one after the other for a flush another thread armed.
         foreach ((string name, TcpOptions tcp, _) in Ways().Take(2))
         {
-            runner.Test($"tcp writer: under Segmented, responses past UIO_MAXIOV on connections moved all the time arrive whole, round after round ({name})", () =>
+            runner.Test($"tcp writer: under Segmented, responses past UIO_MAXIOV pushed from the pool at connections whose handler only reads arrive whole and are told ({name})", () =>
             {
-                Assert.Equal("ok", Shuffled(tcp, name));
-            });
-
-            runner.Test($"tcp writer: under Segmented, responses past UIO_MAXIOV pushed from the pool at connections moved all the time, whose handler only reads, arrive whole and are told ({name})", () =>
-            {
-                Assert.Equal("ok", Pushed(tcp, name));
+                Assert.Equal("ok", Pushed(tcp));
             });
         }
     }
@@ -368,68 +321,19 @@ internal static class SegmentedIovLimitTests
         return "ok";
     }
 
-    // 4 clients, 5 rounds each of a response of 1100 iovecs (two SENDMSGs with MSG_WAITALL), flushed by the handler, while
-    // the connections are moved all the time.
-    private static string Shuffled(TcpOptions tcp, string name)
-    {
-        const int Clients = 4, Rounds = 5;
-        int size = BytesFor(1100, 100);
-
-        using var fleet = new MoveFleet(3, async conn =>
-        {
-            while (true)
-            {
-                string ask = await MoveFleet.ReadText(conn);
-                if (ask.Length == 0)
-                {
-                    return;
-                }
-                conn.Write(Pattern(size, int.Parse(ask)));
-                await conn.FlushAsync();
-            }
-        }, MoveFleet.Shared(tcp));
-
-        using var shuffle = new Moves.Shuffle(fleet.Reactors);
-        Task<string>[] clients = Enumerable.Range(0, Clients).Select(id => Task.Run(() =>
-        {
-            using Socket client = Moves.Connect(fleet.Port, 20_000);
-            for (int round = 0; round < Rounds; round++)
-            {
-                int seed = (id * 100) + round + 1;   // never 0, so the ask is never empty
-                client.Send(Encoding.ASCII.GetBytes($"{seed}"));
-                string seen = Receive(client, Pattern(size, seed));
-                if (seen != $"{size} bytes, as sent")
-                {
-                    return $"client {id}, round {round}: {seen}";
-                }
-            }
-            return "ok";
-        })).ToArray();
-
-        Assert.True(Task.WaitAll(clients, 90_000), $"{clients.Count(c => !c.IsCompleted)} clients never finished");
-        string[] bad = clients.Select(c => c.Result).Where(r => r != "ok").ToArray();
-        Assert.True(bad.Length == 0, string.Join("; ", bad));
-        Assert.True(shuffle.Made > 10, $"only {shuffle.Made} moves were made");
-        Console.WriteLine($"   shuffle ({name}): {shuffle.Made} moves, {Clients * Rounds} responses of {size} bytes");
-        return "ok";
-    }
-
-    // 4 connections, 6 rounds each of a response of 1100 iovecs pushed from the pool, while the handlers only read and the
-    // connections are moved all the time.
-    private static string Pushed(TcpOptions tcp, string name)
+    // 4 connections, 6 rounds each of a response of 1100 iovecs pushed from the pool, while the handlers only read.
+    private static string Pushed(TcpOptions tcp)
     {
         const int Rounds = 6;
         int size = BytesFor(1100, 100);
-        using var fleet = new MoveFleet(3, ReadOnly, MoveFleet.Shared(tcp));
+        using var fleet = new MoveFleet(1, ReadOnly, MoveFleet.Shared(tcp));
 
-        (Socket Client, TcpConnection Conn)[] all = Enumerable.Range(0, 4).Select(i => fleet.Connect(fleet.Reactors[i % 3])).ToArray();
+        (Socket Client, TcpConnection Conn)[] all = Enumerable.Range(0, 4).Select(_ => fleet.Connect()).ToArray();
         foreach ((_, TcpConnection conn) in all)
         {
             Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn), 5_000), "a handler never got to wait");
         }
 
-        using var shuffle = new Moves.Shuffle(fleet.Reactors);
-        var told = new ConcurrentDictionary<int, int>();
         var results = new string[all.Length];
 
         // Threads of their own, waiting without await: an await would go on inline on the reactor thread that told the
@@ -439,11 +343,10 @@ internal static class SegmentedIovLimitTests
             for (int round = 0; round < Rounds; round++)
             {
                 byte[] bytes = Pattern(size, (id * 10) + round);
-                Task<int> flush = Task.Run(async () =>
+                Task flush = Task.Run(async () =>
                 {
                     pair.Conn.Write(bytes);
                     await pair.Conn.FlushAsync();
-                    return Reactor.Current?.ShardIndex ?? -1;
                 });
                 string seen = Receive(pair.Client, bytes);
                 if (seen != $"{size} bytes, as sent")
@@ -456,7 +359,6 @@ internal static class SegmentedIovLimitTests
                     results[id] = $"connection {id}, round {round}: whoever waits for the flush was never told";
                     return;
                 }
-                told.AddOrUpdate(flush.Result, 1, (_, n) => n + 1);
             }
             results[id] = "ok";
         }) { IsBackground = true, Name = $"segmented-pusher-{id}" }).ToArray();
@@ -472,8 +374,6 @@ internal static class SegmentedIovLimitTests
 
         string[] bad = results.Where(r => r != "ok").ToArray();
         Assert.True(bad.Length == 0, string.Join("; ", bad));
-        Assert.True(shuffle.Made > 10, $"only {shuffle.Made} moves were made");
-        Console.WriteLine($"   push ({name}): {shuffle.Made} moves; flushes told on {string.Join(", ", told.OrderBy(kv => kv.Key).Select(kv => $"r{kv.Key} x{kv.Value}"))}");
         return "ok";
     }
 

@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.IO.Pipelines;
-using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -131,42 +130,6 @@ internal static class SessionEndTests
                 AssertDisposed(next.Session, "the second life");
             }, skip);
         }
-
-        runner.Test("lifetime (moved): a session its handler never disposes goes along with its connection, and the reactor it ends on disposes it", () =>
-        {
-            var lives = new BlockingCollection<Life>();
-            var services = new TlsService[2];
-            using var fleet = new MoveFleet(2, async conn =>
-            {
-                TlsSession session;
-                try
-                {
-                    session = await services[Reactor.Current!.ShardIndex].AcceptAsync(conn);
-                }
-                catch (IOException)
-                {
-                    return;   // one that came to the other reactor, and was dropped
-                }
-                var life = new Life(conn, session);
-                lives.Add(life);
-                await Raw(life);
-            }, null, (i, reactor) => services[i] = TlsService.Start(reactor, Options(kernelTx: false, kernelRx: false)));
-
-            (Socket socket, TcpConnection conn) = fleet.Connect();
-            using (RawTlsStream client = Handshake(RawTlsStream.Over(socket)))
-            {
-                Life life = Take(lives);
-                Assert.True(SpinWait.SpinUntil(() => Moves.ReadParkedOf(conn) && Moves.HoldsNothingOf(conn) && !conn.Pinned, 5_000),
-                    "the handler never got to wait");
-                Moves.To(conn, fleet.B);
-                Assert.Equal("ok\n", Exchange(client, "hi\n"));   // the session came along
-
-                client.Dispose();
-                MoveFleet.AwaitLive(fleet.B, 0);
-                MoveFleet.AwaitLive(fleet.A, 0);
-                AssertDisposed(life.Session, "the moved connection");
-            }
-        });
 
         // Its stop ends every connection, whose handler returns, and the connection is recycled before the reactor is down.
         runner.Test("lifetime (stop): the session of a connection the reactor's stop ends, which its handler never disposes, is disposed by the time the reactor has stopped", () =>

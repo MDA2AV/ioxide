@@ -109,7 +109,6 @@ public sealed unsafe partial class Reactor
             return false;
         }
 
-        EndMove(conn);   // one whose cancel this EIO beat is off: no read waits for it now, and the cancel finds nothing
         conn.EndInput();
         ParkUnlessPaused(conn, gen, ringEmpty: false);   // a pause's too, with nothing more queued
         return true;
@@ -157,23 +156,18 @@ public sealed unsafe partial class Reactor
         {
             // Transient buffer-group exhaustion, not a peer error (#93): the multishot terminated
             // (F_MORE clear), so park the connection; RearmStarvedRecvs resumes it when buffers
-            // return to the group.
-            OnStarvedRecv(conn, gen);
+            // return to the group. One the sweep closed parks too: CloseCondemnedStarved ends it there.
+            if (conn != null)
+            {
+                ParkUnlessPaused(conn, gen, ringEmpty: true);
+            }
             return;
         }
 
         if (res <= 0)
         {
-            // The recv a move cancelled, which is the move's to go on with, unless the sweep closed the connection
-            // meanwhile: then it ends here. One ended for its handler goes on with the move, which keeps it where it is.
-            if (res == -ECANCELED && conn is { MoveState: TcpConnection.MoveCancelling, SweepClosed: false })
-            {
-                RecvOver(conn);
-                return;
-            }
-
-            // So too the recv the pause cancelled, unless a teardown cancelled it as well: the sweep's, an overflow's or a
-            // failed send's.
+            // The recv the pause cancelled, which the pause goes on with, unless a teardown cancelled it as well: the
+            // sweep's, an overflow's or a failed send's.
             if (res == -ECANCELED
                 && conn is { PauseState: TcpConnection.PauseCancelling, SweepClosed: false, CloseAfterSend: false })
             {
@@ -234,9 +228,9 @@ public sealed unsafe partial class Reactor
     }
 
     // A multishot recv ended on its own, short of an error, as the kernel ends one on a full completion queue. Unless its
-    // connection waits for just that, or is over, it is parked: RearmStarvedRecvs arms it again past this batch, once the
-    // overflow is drained. Armed now, it would end again at once, and this batch may still close its descriptor, whose
-    // number another socket can take by the next enter. One the sweep closed is torn down: the sweep's cancel found nothing.
+    // connection is over, it is parked: RearmStarvedRecvs arms it again past this batch, once the overflow is drained.
+    // Armed now, it would end again at once, and this batch may still close its descriptor, whose number another socket
+    // can take by the next enter. One the sweep closed is torn down: the sweep's cancel found nothing.
     private void OnRecvEnded(TcpConnection conn, ushort gen)
     {
         if (conn.SweepClosed)
@@ -244,34 +238,16 @@ public sealed unsafe partial class Reactor
             CloseFromRecv(conn);
             return;
         }
-        if (conn.MoveState == TcpConnection.MoveCancelling)
-        {
-            RecvOver(conn);
-            return;
-        }
         ParkUnlessPaused(conn, gen, ringEmpty: false);
-    }
-
-    // A connection the sweep closed parks too: CloseCondemnedStarved ends it there.
-    private void OnStarvedRecv(TcpConnection? conn, ushort gen)
-    {
-        if (conn is { MoveState: TcpConnection.MoveCancelling, SweepClosed: false })
-        {
-            RecvOver(conn);
-        }
-        else if (conn != null)
-        {
-            ParkUnlessPaused(conn, gen, ringEmpty: true);
-        }
     }
 
     // Shared ring: once a completion leaves RecvQueuePauseAt deliveries queued the recv pauses: what the peer sends waits in
     // the kernel, and TCP slows the peer down. One still armed is cancelled, and what it brings until its last completion is
-    // queued too, in the entries left past the pause; one that ended with this completion is down already. Not one a move
-    // is cancelling, nor one ended for its handler, whose recv reads on to the peer's FIN.
+    // queued too, in the entries left past the pause; one that ended with this completion is down already. Not one ended
+    // for its handler, whose recv reads on to the peer's FIN.
     private void PauseRecv(TcpConnection conn, ushort gen, bool armed)
     {
-        if (conn.PauseState != TcpConnection.PauseNone || conn.MoveState != TcpConnection.MoveNone || conn.IsClosed)
+        if (conn.PauseState != TcpConnection.PauseNone || conn.IsClosed)
         {
             return;
         }
@@ -310,7 +286,7 @@ public sealed unsafe partial class Reactor
     // instead, and RearmStarvedRecvs arms it once the list is empty. Not one whose connection has left the table since.
     internal void ResumeRecv(TcpConnection conn)
     {
-        ushort gen = (ushort)conn.TagGen;
+        ushort gen = (ushort)conn.Generation;
         if (ConnAt(conn.Slot, gen) != conn)
         {
             return;
@@ -342,20 +318,15 @@ public sealed unsafe partial class Reactor
         {
             // Per-connection group drained - e.g. a body larger than the ring while the handler
             // still holds buffers (#93). Park; the loop re-arms once a buffer recycles.
-            OnStarvedRecv(conn, gen);
+            if (conn != null)
+            {
+                ParkUnlessPaused(conn, gen, ringEmpty: true);
+            }
             return;
         }
 
         if (res <= 0)
         {
-            // The recv a move cancelled, which is the move's to go on with, unless the sweep closed the connection
-            // meanwhile: then it ends here. One ended for its handler goes on with the move, which keeps it where it is.
-            if (res == -ECANCELED && conn is { MoveState: TcpConnection.MoveCancelling, SweepClosed: false })
-            {
-                RecvOver(conn);
-                return;
-            }
-
             // Peer EOF / recv error - the per-conn ring is freed in Recycle.
             if (conn != null && !(conn.KernelRx && KernelRxKeeps(conn, gen, res)))
             {
@@ -407,8 +378,9 @@ public sealed unsafe partial class Reactor
     }
 
     // Accept, both modes. The mode branch picks the buffer-ring wiring; _incremental is readonly
-    // for the reactor's lifetime, so it predicts perfectly.
-    private void OnTcpAcceptCompletion(int listenFd, int res, bool more)
+    // for the reactor's lifetime, so it predicts perfectly. res is the completion's own: the socket stays in it until it
+    // is closed or in the table, as the teardown closes what is left there (CloseQueuedAccepts).
+    private void OnTcpAcceptCompletion(int listenFd, ref int res, bool more)
     {
         // From the stop on nothing is accepted, nor a listener armed again: the stop closed them.
         if (_stopRequested)
@@ -416,6 +388,7 @@ public sealed unsafe partial class Reactor
             if (res >= 0)
             {
                 close(res);
+                res = -1;
             }
             return;
         }
@@ -440,6 +413,7 @@ public sealed unsafe partial class Reactor
                 {
                     _pool.Push(conn);   // never tracked nor handed out
                     close(clientFd);
+                    res = -1;
                     if (!more)
                     {
                         SubmitAcceptMultishot(listenFd);
@@ -455,10 +429,11 @@ public sealed unsafe partial class Reactor
 
             conn.UseZc = _zeroCopySend;   // config default; kTLS overrides to plain on handshake
             Track(conn);
+            res = -1;
             conn.InitRefs();
             conn.ListenerPort = PortOf(listenFd);
             conn.BindSendOpFlags(_sendOpFlags);   // TcpOptions.SendWaitAll; the kTLS handoff clears it
-            SubmitRecvMultishot(conn, (ushort)conn.TagGen, bgid);
+            SubmitRecvMultishot(conn, (ushort)conn.Generation, bgid);
 
             _ = RunHandlerAsync(conn);
         }
@@ -493,7 +468,6 @@ public sealed unsafe partial class Reactor
     // connection's until the kernel has it; its completion lets go (CloseNotifyOver).
     private void CloseFromRecv(TcpConnection conn)
     {
-        EndMove(conn);
         conn.SuppressWriteShutdown();
 
         if (conn.FlushSubmitted || conn.CloseNotifyInFlight)
@@ -801,33 +775,48 @@ public sealed unsafe partial class Reactor
         _acceptPaused.Clear();   // the sweep would arm them again on numbers the stop closed
     }
 
+    // Once the loop is over nothing else takes these sockets: the stop's own submit accepted them, or a dispatch threw
+    // before they were in the table. Left open, their clients would wait for good.
+    private void CloseQueuedAccepts()
+    {
+        if (_ring is null)
+        {
+            return;   // the kernel refused it
+        }
+
+        do
+        {
+            uint ready = _ring.CqReady();
+            for (uint i = 0; i < ready; i++)
+            {
+                ref readonly IoUringCqe cqe = ref _ring.CqeAt(i);
+                if ((byte)(cqe.user_data >> KindShift) == KindTcpAccept && cqe.res >= 0)
+                {
+                    close(cqe.res);
+                }
+            }
+            _ring.CqAdvance(ready);
+        }
+        while (_ring.CqOverflowed && _ring.FlushOverflow());
+    }
+
     // As the sweep ends one it condemns, then aborted: connect to AF_UNSPEC is tcp_disconnect, which resets the peer and
     // drops the send queue, so every send on it completes now, zero-copy notifications included. A kTLS socket refuses
     // the abort and ends by the shutdown alone, which is enough: it never sends zero-copy.
     private void CloseTcpConnections()
     {
+        sockaddr_in unspec = default;
         foreach (TcpConnection? conn in _slots.AsSpan(0, _slotsUsed))
         {
             if (conn is not null)
             {
-                AbortConnection(conn);
+                if (!conn.SweepClosed)
+                {
+                    TcpSweepClose(conn);
+                }
+                connect(conn.ClientFd, &unspec, (uint)sizeof(sockaddr_in));
             }
         }
-    }
-
-    private void AbortConnection(TcpConnection conn)
-    {
-        if (!conn.SweepClosed)
-        {
-            TcpSweepClose(conn);
-        }
-        ResetPeer(conn.ClientFd);
-    }
-
-    private static void ResetPeer(int fd)
-    {
-        sockaddr_in unspec = default;
-        connect(fd, &unspec, (uint)sizeof(sockaddr_in));
     }
 
     private static int OpenReusePortListener(ushort port, int backlog, IPAddress? address, bool dualStack, int userTimeoutMs)

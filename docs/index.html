@@ -1784,7 +1784,7 @@ for (int i = 0; i &lt; threads.Length; i++)
 
             // Off to the thread pool and back: everything after the switch runs on the reactor.
             await Task.Yield();
-            await new ReactorSwitch(conn.RingHost);
+            await new ReactorSwitch(conn.Reactor);
 
             while (conn.TryGetItem(snapshot, out SpscRecvRing.Item item))
             {
@@ -1875,10 +1875,10 @@ for (int i = 0; i &lt; threads.Length; i++)
 
             // Ordinary thread-pool work, awaited from a reactor handler, then home again.
             string json = await Task.Run(static () =&gt; JsonSerializer.Serialize(&quot;hello world&quot;));
-            await new ReactorSwitch(conn.RingHost);
+            await new ReactorSwitch(conn.Reactor);
 
             // We should be back on the reactor here. If not, say so once.
-            if (!conn.RingHost.OnReactorThread &amp;&amp; Interlocked.Exchange(ref offReactorSeen, 1) == 0)
+            if (!conn.Reactor.OnReactorThread &amp;&amp; Interlocked.Exchange(ref offReactorSeen, 1) == 0)
             {
                 Console.WriteLine(&quot;[taskrun] continuation resumed OFF the reactor&quot;);
             }
@@ -1901,7 +1901,7 @@ foreach (Thread thread in threads)
 {
     thread.Join();
 }</code></pre>
-    <p class="ex-foot">Proof that normal .NET async works inside a handler - <code>Task.Run</code>, <code>Task.Delay</code>, the thread pool - and how you come back to your reactor afterwards: <code>await new ReactorSwitch(conn.RingHost)</code>, which lands on the reactor serving the connection. Back there, connection and pool state stay single-threaded without a lock even when a handler wanders.</p>
+    <p class="ex-foot">Proof that normal .NET async works inside a handler - <code>Task.Run</code>, <code>Task.Delay</code>, the thread pool - and how you come back to your reactor afterwards: <code>await new ReactorSwitch(conn.Reactor)</code>, which lands on the reactor serving the connection. Back there, connection and pool state stay single-threaded without a lock even when a handler wanders.</p>
   </div>
   <div class="pane pane-h2cstls">
     <div class="pane-head">
@@ -7145,13 +7145,10 @@ for (int i = 0; i &lt; threads.Length; i++)
 
     reactor.TcpHandle = async conn =&gt;
     {
+        PgPool pg = PgPool.Current;
         while (true)
         {
             RecvSnapshot snapshot = await conn.ReadAsync();
-
-            // Taken after every read, not once for the connection: the reactor this runs on now, which with
-            // TcpOptions.Rebalance can be another one than before the read.
-            PgPool pg = PgPool.Current;
 
             // Drain the recv, pulling the request target out on the way past. The buffers must
             // go back to the ring, so read what you need before returning them.
@@ -7721,10 +7718,7 @@ static async Task SendSlabAsync(TcpConnection conn, TlsSession? tls, AssetCache.
 // Buffer path: read into a reader buffer, then move those bytes on. The copy into the slab stands in
 // for the transform a TLS connection does here instead - tls.Write(conn, reader.Buffer[..n]), which
 // encrypts into the slab. Files bigger than the buffer take several reads at advancing offsets,
-// one flush each.
-//
-// The reader is rented from the reactor this request runs on: with TcpOptions.Rebalance a
-// connection can change reactors at a read, and its next rent takes the readers of the one it is on.
+// one flush each. The reader is rented from the pool of the reactor this request runs on.
 static async Task SendBufferedAsync(TcpConnection conn, TlsSession? tls, AssetCache.Asset asset)
 {
     AssetReader reader = await RingPool&lt;AssetReader&gt;.RentAsync();

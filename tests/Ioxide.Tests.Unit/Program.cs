@@ -62,8 +62,6 @@ internal static class Program
         SendClockTests.Register(runner);
         ConnectionSlotTests.Register(runner);
         AbortedFlushDrainTests.Register(runner);
-        ConnectionMoveTests.Register(runner);
-        RebalanceTests.Register(runner);
         SpillSegmentTests.Register(runner);
         RecvQueueExtendTests.Register(runner);
         StoppedPostTests.Register(runner);
