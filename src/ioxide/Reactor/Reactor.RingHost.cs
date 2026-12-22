@@ -74,11 +74,9 @@ public sealed unsafe partial class Reactor : IRingHost
     /// accepted it.
     /// </summary>
     /// <remarks>
-    /// It is given the connection alone. Under <see cref="TcpOptions.Rebalance"/> the connection can change reactors at
-    /// a read, so the reactor a handler started on is not kept: what belongs to a reactor is taken where it is used,
-    /// from the connection (<see cref="TcpConnection.Reactor"/>, <see cref="TcpConnection.RingHost"/>) or from the
-    /// thread's reactor (<see cref="Current"/>, <c>PgPool.Current</c>, and <c>RingPool&lt;T&gt;.RentAsync()</c>, which rents
-    /// from its pool).
+    /// It is given the connection alone: what belongs to a reactor is taken where it is used, from the connection
+    /// (<see cref="TcpConnection.Reactor"/>) or from the thread's reactor
+    /// (<see cref="Current"/>, <c>PgPool.Current</c>, and <c>RingPool&lt;T&gt;.RentAsync()</c>, which rents from its pool).
     ///
     /// The returned task is the handler's hold on the connection. When it ends, returned or thrown, the reactor lets go
     /// of the connection for it: a FIN to a peer still connected, and the connection recycled once the peer closes. So
@@ -118,8 +116,8 @@ public sealed unsafe partial class Reactor : IRingHost
     /// <summary>
     /// The per-connection QUIC handler, invoked once per adopted connection (CID demux path).
     /// Null: no handler is launched (raw engine mode, e.g. a custom <see cref="QuicConnection"/>
-    /// subclass consuming its own events). It is given the connection alone, which stays on its reactor for its
-    /// life (<see cref="QuicConnection.Reactor"/>).
+    /// subclass consuming its own events). It is given the connection alone; its reactor is
+    /// <see cref="QuicConnection.Reactor"/>.
     /// </summary>
     /// <remarks>
     /// The returned task is the handler's hold on the connection: when it ends, returned or thrown, the reactor lets go

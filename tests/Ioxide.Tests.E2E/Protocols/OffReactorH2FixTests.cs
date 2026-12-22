@@ -22,6 +22,14 @@ internal static class OffReactorH2FixTests
     // The RFC's initial 65,535: these test where calls run, and a 256 KiB window outruns the receive queue behind a pool hop.
     private static readonly Http2Options RfcWindow = new() { InitialWindowSize = 65535 };
 
+    // A receive queue of 64 whose recv pauses at 32 deliveries queued and resumes at 16, as the echo control ran with.
+    private static readonly ServerConfig PausingQueue = new()
+    {
+        RecvBufferSize = 4096,
+        RecvSlots = 256,
+        Tcp = new TcpOptions { WriteSlabSize = 16 * 1024, PoolMax = 64, RecvQueueEntries = 64, RecvQueuePauseAt = 32, RecvQueueResumeAt = 16 },
+    };
+
     public static void Register(Runner runner)
     {
         // A response's memories may be pooled or static: the caller reuses them once WriteHeaders returns.
@@ -53,6 +61,11 @@ internal static class OffReactorH2FixTests
             AssertLateStart((pipe, calls) => new Http2Connection(pipe, calls.Host!, RfcWindow).RunAsync((_, body, writer) =>
                 Echo(calls, body.ReadAsync, () => writer.WriteHeaders(new Http2Response { Status = 200 }), writer, writer.FlushAsync)),
                 fromSettingsFlush: true));
+
+        // Given no host, the stack is served on the reactor RunAsync is called on: the connection's.
+        runner.Test("h2 over a pipe of another kind (http2): uploads from four callers at once, echoed from the pool, come back whole, the transport used on the reactor", () =>
+            AssertConcurrentEchoes((pipe, calls) => new Http2Connection(pipe, RfcWindow).RunAsync((_, body, writer) =>
+                Echo(calls, body.ReadAsync, () => writer.WriteHeaders(new Http2Response { Status = 200 }), writer, writer.FlushAsync))));
     }
 
     // Headers from the pool, their memory overwritten the moment WriteHeaders returns, then a body.
@@ -137,6 +150,27 @@ internal static class OffReactorH2FixTests
         transport.AssertPrefaceFirst();
     }
 
+    // Four callers, six uploads each, on one connection's streams.
+    private static void AssertConcurrentEchoes(Func<IDuplexPipe, Calls, Task> serve)
+    {
+        (int port, Calls calls, Transport transport) = StartH2(serve, config: PausingQueue);
+
+        using HttpClient client = H2Client();
+        Task[] callers = Enumerable.Range(0, 4).Select(caller => Task.Run(async () =>
+        {
+            for (int n = 0; n < 6; n++)
+            {
+                byte[] upload = Pattern(200_000 + (n * 50_000) + caller);
+                byte[] back = await PostAsync(client, port, upload);
+                Assert.True(back.AsSpan().SequenceEqual(upload),
+                    $"caller {caller}, upload {n}: {back.Length} of {upload.Length} bytes came back, first difference at {FirstDifference(upload, back)}");
+            }
+        })).ToArray();
+        Assert.True(Task.WaitAll(callers, 90_000), "a caller never finished");
+        calls.AssertAllOff();
+        transport.AssertOnReactor();
+    }
+
     // Reads the first chunk, then parks for the next until the teardown wakes it: where that ran is the verdict.
     private static async ValueTask ParkThenReport(Calls calls, Func<ValueTask<ReadOnlyMemory<byte>>> read,
         TaskCompletionSource parked, TaskCompletionSource<string> verdict)
@@ -205,24 +239,25 @@ internal static class OffReactorH2FixTests
     }
 
     private static (int Port, Calls Calls, Transport Transport) StartH2(Func<IDuplexPipe, Calls, Task> serve,
-        bool viaPool = false, bool startOffReactor = false, bool fromSettingsFlush = false)
+        bool viaPool = false, bool startOffReactor = false, bool fromSettingsFlush = false, ServerConfig? config = null)
     {
         var calls = new Calls();
         var transport = new Transport(viaPool, fromReactorRead: startOffReactor && !fromSettingsFlush, fromSettingsFlush);
 
-        int port = TestServer.Start(async conn =>
+        async Task Handle(TcpConnection conn)
         {
             Reactor reactor = conn.Reactor;
             calls.Reactor = reactor;
-            calls.Host = conn.RingHost;
+            calls.Host = conn.Reactor;
             IDuplexPipe pipe = transport.Wrap(new TcpConnectionDualPipe(conn), reactor);
             if (startOffReactor)
             {
                 await LeaveReactor();
             }
             await serve(pipe, calls);
-        });
+        }
 
+        int port = config is null ? TestServer.Start(Handle) : TestServer.StartConfigured(Handle, config).Port;
         return (port, calls, transport);
     }
 

@@ -28,8 +28,8 @@ public sealed unsafe partial class Reactor
     internal long NowMs = Native.MonotonicMs;
 
     // Connections whose write shutdown waits for a flush (TcpConnection.ShutdownWrite), (gen << 32) | slot.
-    // Added on the reactor thread by ShutdownWrite and by Adopt; nearly always empty, as a handler that awaits its
-    // last flush never defers one.
+    // Added on the reactor thread by ShutdownWrite; nearly always empty, as a handler that awaits its last flush never
+    // defers one.
     private readonly ConcurrentQueue<ulong> _deferredWriteShutdowns = new();
 
     internal void DeferWriteShutdown(int slot, int gen)
@@ -206,7 +206,7 @@ public sealed unsafe partial class Reactor
         // that faulted on a full ring would have the cancel's SQE throw there, and skip the rest of the teardown.
         if (_ring is not null && !_loopOver)
         {
-            SubmitCancel(Tag(KindTcpRecv, (ushort)conn.TagGen, conn.Slot));
+            SubmitCancel(Tag(KindTcpRecv, (ushort)conn.Generation, conn.Slot));
         }
     }
 
@@ -214,7 +214,7 @@ public sealed unsafe partial class Reactor
     /// <see cref="TcpConnection.Abort()"/> on the reactor serving the connection: the FIN after the sends still out, as for
     /// a let-go connection, then the end for its handler. A TLS pipe's cancel passes its session, whose close_notify goes
     /// ahead of the FIN; TCP's own drops one still queued. A connection whose end is decided already, in another life, or
-    /// not this reactor's, is left alone.
+    /// out of the table, is left alone.
     /// </summary>
     internal void TcpAbort(TcpConnection conn, int generation, ioxide.tls.TlsSession? tls = null)
     {

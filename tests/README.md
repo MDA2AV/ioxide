@@ -117,8 +117,8 @@ not `TestExpiredCert`. The name is what a failure prints, so it should say what 
 | `H3TestClient` | A native ngtcp2 + nghttp3 driver. `Alpn` and `ServerName` are settable, for the negative cases |
 | `Handlers` | Generic connection handlers, so a test does not hand-roll one to answer 200 |
 | `Externals` | Docker sidecars, `curl`, `curl-h3`. Each reports absence rather than failing |
-| `MoveFleet` | A few reactors on one port, with clients whose server-side connection is at hand, for connections that change reactors |
-| `Moves` | Moves connections on request, holds a reactor, shuffles connections all the time, and reads a move's state |
+| `MoveFleet` | A few reactors on one port, with clients whose server-side connection is at hand |
+| `Moves` | Runs code on a reactor, holds one, connects clients, and reads what a reactor or a connection keeps to itself |
 | `LockedMemory` | Runs a body with no locked memory left (`RLIMIT_MEMLOCK` 0), where the process can run out of it |
 
 Module-specific handlers live with their suite - `PgHandlers` in the Pg project, not here - so the
