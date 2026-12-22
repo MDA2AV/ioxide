@@ -1,4 +1,5 @@
 using System.Net;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using static ioxide.Native;
@@ -184,7 +185,7 @@ public sealed unsafe partial class Reactor
     // msghdr template. Mirrors the TCP shared-ring setup.
     private void InitUdpBufRing()
     {
-        int depth = RoundUpPow2(_udp.RecvSlots);
+        int depth = (int)BitOperations.RoundUpToPowerOf2((uint)_udp.RecvSlots);
         byte*   ring     = null;
         byte*   slab     = null;
         msghdr* template = null;
@@ -270,16 +271,6 @@ public sealed unsafe partial class Reactor
             $"[ioxide] IOX-UDP-001 udp: asked for {requested / 1024} KiB of socket buffer, the kernel granted "
             + $"{granted / 1024} KiB (capped by net.core.rmem_max). Expect datagrams to be dropped "
             + "under load; raising the cap trades those drops for queueing delay, so measure it.");
-    }
-
-    private static int RoundUpPow2(int n)
-    {
-        int p = 1;
-        while (p < n)
-        {
-            p <<= 1;
-        }
-        return p;
     }
 
     private void ReturnUdpBuffer(ushort bid)
