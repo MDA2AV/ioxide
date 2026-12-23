@@ -45,7 +45,7 @@ Env.OverrideTlsCert(ref certOverride, ref keyOverride);
 
 // Hand OUTBOUND encryption to the kernel: the handler writes plaintext and the kernel makes the
 // records. Off by default - BoringSSL both ways is the portable path, and on loopback the kernel
-// is not faster. Its real payoff is sendfile and NIC offload, which a benchmark here cannot see.
+// is not faster. Its real payoff is sendfile, which a benchmark here cannot see.
 bool kernelTx = false;
 
 // Hand INBOUND decryption to the kernel as well. Requires kernelTx - the RX handoff happens at

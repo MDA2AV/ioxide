@@ -1928,7 +1928,7 @@ int    bodyBytes = 2;                           // &quot;ok&quot; - this sample 
 
 // Hand OUTBOUND encryption to the kernel: the handler writes plaintext and the kernel makes the
 // records. Off by default - BoringSSL both ways is the portable path, and on loopback the kernel
-// is not faster. Its real payoff is sendfile and NIC offload, which a benchmark here cannot see.
+// is not faster. Its real payoff is sendfile, which a benchmark here cannot see.
 bool kernelTx = false;
 
 // Hand INBOUND decryption to the kernel as well. Requires kernelTx - the RX handoff happens at
@@ -4577,7 +4577,7 @@ sealed class Carry
         _len -= count;
     }
 }</code></pre>
-    <p class="ex-foot">The deployable kernel mode: <b>kernel TX, BoringSSL RX</b>. The handler still writes plaintext - the kernel makes the records on send, which is what keeps <code>sendfile</code> and NIC offload reachable - while receive takes the well-trodden userspace path instead of kernel RX's experimental one. <label for="tab-tls" class="ex-jump">ktls &middot; raw</label> is this plus kernel receive; <label for="tab-tlsossl" class="ex-jump">openssl &middot; raw</label> is the default, with the kernel in neither direction.</p>
+    <p class="ex-foot">The deployable kernel mode: <b>kernel TX, BoringSSL RX</b>. The handler still writes plaintext - the kernel makes the records on send, which is what keeps <code>sendfile</code> reachable - while receive takes the well-trodden userspace path instead of kernel RX's experimental one. <label for="tab-tls" class="ex-jump">ktls &middot; raw</label> is this plus kernel receive; <label for="tab-tlsossl" class="ex-jump">openssl &middot; raw</label> is the default, with the kernel in neither direction.</p>
   </div>
   <div class="pane pane-tlsossl">
     <div class="pane-head">
@@ -4795,7 +4795,7 @@ sealed class Carry
         _len -= count;
     }
 }</code></pre>
-    <p class="ex-foot"><b>The default.</b> No TLS ULP is attached at all - BoringSSL encrypts and decrypts, and the response goes through <code>TlsSession.Write</code>, which is correct whichever backend the session ended up with. That drops every constraint kTLS imposes: no kernel module, TLS 1.2, any ciphersuite, session resumption back, no handshake-alignment problem. What it gives up is <code>sendfile</code> and NIC offload. <b>It is cheaper than kTLS here</b> - against the plaintext baseline, 4 reactors, <code>wrk -t4 -c64</code>: 0.75&times; kTLS TX vs 0.78&times; BoringSSL at a 64-byte response, 0.39&times; vs 0.45&times; at 64 KiB. Which backend you pick matters far less than the cost of TLS.</p>
+    <p class="ex-foot"><b>The default.</b> No TLS ULP is attached at all - BoringSSL encrypts and decrypts, and the response goes through <code>TlsSession.Write</code>, which is correct whichever backend the session ended up with. That drops every constraint kTLS imposes: no kernel module, TLS 1.2, any ciphersuite, session resumption back, no handshake-alignment problem. What it gives up is <code>sendfile</code>. <b>It is cheaper than kTLS here</b> - against the plaintext baseline, 4 reactors, <code>wrk -t4 -c64</code>: 0.75&times; kTLS TX vs 0.78&times; BoringSSL at a 64-byte response, 0.39&times; vs 0.45&times; at 64 KiB. Which backend you pick matters far less than the cost of TLS.</p>
   </div>
 
   <div class="pane pane-tlsosslpipe">

@@ -100,7 +100,7 @@ PANES = {
          "curl -k https://127.0.0.1:8443/"],
         "The deployable kernel mode: <b>kernel TX, BoringSSL RX</b>. The handler still writes "
         "plaintext - the kernel makes the records on send, which is what keeps <code>sendfile</code> "
-        "and NIC offload reachable - while receive takes the well-trodden userspace path instead of "
+        "reachable - while receive takes the well-trodden userspace path instead of "
         "kernel RX's experimental one. "
         "<label for=\"tab-tls\" class=\"ex-jump\">ktls &middot; raw</label> is this plus kernel "
         "receive; <label for=\"tab-tlsossl\" class=\"ex-jump\">openssl &middot; raw</label> is the "
@@ -112,7 +112,7 @@ PANES = {
         "response goes through <code>TlsSession.Write</code>, which is correct whichever backend the "
         "session ended up with. That drops every constraint kTLS imposes: no kernel module, TLS 1.2, any "
         "ciphersuite, session resumption back, no handshake-alignment problem. What it gives up is "
-        "<code>sendfile</code> and NIC offload. "
+        "<code>sendfile</code>. "
         "<b>It is cheaper than kTLS here</b> - against the plaintext baseline, 4 reactors, "
         "<code>wrk -t4 -c64</code>: 0.75&times; kTLS TX vs 0.78&times; BoringSSL at a 64-byte "
         "response, 0.39&times; vs 0.45&times; at 64 KiB. Which backend you pick matters far less than "

@@ -214,8 +214,9 @@ public sealed class TlsOptions
     /// ciphersuite, and session resumption is disabled because a ticket would consume a record
     /// sequence number and desynchronise the handoff.
     ///
-    /// Turn it on for what it is actually for - <c>sendfile</c> and NICs that offload TLS - neither
-    /// of which those measurements exercise.
+    /// Turn it on for what it is actually for, <c>sendfile</c>, which those measurements do not
+    /// exercise. A network card that encrypts is no reason to: as of 7.0, Linux lets one do that for
+    /// TLS 1.2 only.
     ///
     /// <b>It is asked for here and granted per connection.</b> The kernel's TLS attaches only to an
     /// established socket, so a client whose FIN came in with its Finished - one that sent its

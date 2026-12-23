@@ -43,7 +43,7 @@
     in both directions by default: the handshake runs over memory BIOs, inbound records decrypt in
     userspace, and responses are encrypted before they reach the write slab. Kernel TLS is a per-direction
     opt-in (<code>TlsOptions.KernelTx</code> / <code>KernelRx</code>) for the deployments where
-    <code>sendfile</code> or NIC offload pays for its constraints.</p>
+    <code>sendfile</code> pays for its constraints.</p>
 
     <h2>TlsService &middot; <span class="dim">TlsService.cs</span></h2>
     <p>Per-reactor TLS termination, holding one <code>SSL_CTX</code> shared across that reactor's
