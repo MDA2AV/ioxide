@@ -49,8 +49,8 @@ public sealed partial class Nghttp3Connection
         });
     }
 
-    // Fields past MaxHeaderListSize, an assembled body past MaxRequestBytes or a request past MaxUnanswered, from the
-    // callbacks: the request is reset and never dispatched, and the rest of it is dropped as it arrives. Only the QUIC
+    // A malformed request, fields past MaxHeaderListSize, an assembled body past MaxRequestBytes or a request past
+    // MaxUnanswered, from the callbacks: it is reset and never dispatched, and the rest of it is dropped as it arrives. Only the QUIC
     // stream is reset - this runs inside nghttp3, which must not be re-entered - and nghttp3 lets the stream go when
     // the transport reports it closed.
     private void Refuse(Nghttp3Request request, ulong code)

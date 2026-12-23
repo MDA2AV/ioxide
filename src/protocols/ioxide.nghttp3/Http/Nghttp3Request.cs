@@ -99,7 +99,7 @@ public sealed class Nghttp3Request
     internal bool Dispatched;     // handler invoked (streaming: request may outlive the dict entry)
     internal bool HandlerDone;    // streaming: the handler's ValueTask completed
     internal bool Detached;       // streaming: the stream closed while the handler was still running
-    internal bool Refused;        // reset, never dispatched: past MaxHeaderListSize, MaxRequestBytes or MaxUnanswered
+    internal bool Refused;        // reset, never dispatched: malformed, or past a limit
     internal bool AnsweredEarly;  // streaming: the handler finished with its body still arriving
     internal bool Pooled;         // recycled - guards double-release
 
