@@ -139,6 +139,13 @@ public abstract class QuicConnection : IValueTaskSource<QuicRecvSnapshot>
     public virtual void ConsumeStreamData(long streamId, long bytes) { }
 
     /// <summary>
+    /// Mark a request's stream as in use while the app works on the answer. In use, it counts as open for the number of
+    /// streams the peer may have, even once the peer has cancelled it: a peer that keeps cancelling has to wait for the
+    /// app. Unmark every stream you mark, closed or not, or its place is lost. Reactor thread only.
+    /// </summary>
+    public virtual void SetStreamInUse(long streamId, bool inUse) { }
+
+    /// <summary>
     /// Close the connection from the application side: a CONNECTION_CLOSE carrying
     /// <paramref name="applicationErrorCode"/> goes to the peer and the connection tears down
     /// (parked reads resume with a closed snapshot). The graceful path for h3 is

@@ -7,18 +7,13 @@ using static Ioxide.Tests.H3FieldSectionTests;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// How many requests of one connection may wait for their answer. The transport bounds the streams a client has open,
-/// but it closes one the client cancels while the request's handler runs on, or its answer waits to be sent.
+/// Requests that wait for their answer. When a client cancels one, its stream closes and its handler runs on, so the stack
+/// tells the transport which streams are in use: from a request's dispatch until its answer ends or its handler does.
+/// QuicStreamsInUseTests has what the transport makes of it.
 /// </summary>
 internal static class H3UnansweredTests
 {
-    private const ulong H3RequestRejected = 0x010b;
     private const ulong H3RequestCancelled = 0x010c;
-
-    // The request streams the transport lets a client have open, and the requests that may wait for an answer: a client
-    // that cancels all of its streams can ask for as many again.
-    private const int Streams = 100;
-    private const int Limit = 2 * Streams;
 
     public static void Register(Runner runner)
     {
@@ -29,92 +24,91 @@ internal static class H3UnansweredTests
             bool reader = withReader, writer = withWriter;
             string form = $"{stack}/unanswered ({(reader ? "a body reader" : "the whole request")}, {(writer ? "a response writer" : "a whole response")})";
 
-            runner.Test($"{form}: a request its client cancels counts until its handler ends: behind 200 of them a new one is reset with H3_REQUEST_REJECTED, and once one ends the next is served", () =>
+            runner.Test($"{form}: a request's stream is in use until its answer ends or its handler does, cancelled or not", () =>
             {
                 var rig = new Rig(stack, reader, writer);
-                string[] endings = !writer ? ["returns", "throws", "answers null"]
+                long other = rig.Ask();   // each end gives back its own stream and no other
+                string[] endings = !writer ? ["returns", "returns a large body", "throws", "answers null"]
                     : ["returns", "throws", "throws past its headers", "completes", "completes and throws", .. stack == "nghttp3" ? (string[])["resets"] : []];
-                foreach (string how in endings.SelectMany(how => new[] { how, how }))   // each lets go of its own count, and of no other's
+                foreach (string how in endings)
+                foreach (bool cancelled in how == "resets" ? [true] : new[] { false, true })   // a reset its client still has to learn of needs a reactor
                 {
-                    long ended = rig.Ask(), cancelled = rig.Ask();
-                    rig.End(ended, how);
-                    rig.Close(ended);
-                    rig.Cancel(cancelled);
-                    rig.End(cancelled, how);
-                    if (how == "completes")
+                    string what = $"a handler that {how}, its request {(cancelled ? "" : "not ")}cancelled";
+                    long stream = rig.Ask();
+                    AssertInUse(rig.Quic, $"{what}: while it runs", other, stream);
+                    if (cancelled)
                     {
-                        rig.End(ended, "");   // it ran on
-                        rig.End(cancelled, "");
+                        rig.Cancel(stream);
+                        AssertInUse(rig.Quic, $"{what}: once it is cancelled", other, stream);
                     }
+                    rig.End(stream, how);
+                    AssertInUse(rig.Quic, $"{what}: at its end", other);
+                    if (!cancelled)
+                    {
+                        rig.Close(stream);
+                    }
+                    if (how is "completes" or "resets")
+                    {
+                        rig.End(stream, "");   // it ran on
+                    }
+                    AssertInUse(rig.Quic, $"{what}: after it", other);
                 }
-                Assert.Equal(0, rig.Running.Count);
-                rig.Quic.Resets.Clear();
-
-                long first = rig.Ask();
-                rig.Cancel(first);
-                for (int i = 1; i < Limit; i++)
-                {
-                    rig.Cancel(rig.Ask());
-                }
-                Assert.Equal(Limit, rig.Running.Count);
-                Assert.True(rig.Quic.Resets.Count == 0, $"control: {rig.Quic.Resets.Count} of the first {Limit} were reset, the first with 0x{rig.Quic.Resets.FirstOrDefault().Code:x}");
-
-                long refused = rig.Ask();
-                Assert.Equal(Limit, rig.Running.Count);
-                Assert.True(rig.Quic.Resets.SequenceEqual([(refused, H3RequestRejected)]), $"expected stream {refused} alone reset with H3_REQUEST_REJECTED, got [{string.Join(", ", rig.Quic.Resets)}]");
-                rig.Close(refused);
-
-                rig.End(first, "returns");
-                long served = rig.Ask();
-                Assert.True(rig.Running.ContainsKey(served) && rig.Quic.Resets.Count == 1, "a handler ended, and the next request was still refused");
+                rig.End(other, "returns");
+                AssertInUse(rig.Quic, "after the last one");
                 rig.AssertOpen();
             });
 
-            runner.Test($"{form}: control: a client that keeps to the 100 streams it may have open is served{(writer ? ", though the handlers that answered it run on" : "")}", () =>
+            runner.Test($"{form}: a handler that answers at once leaves no stream in use", () =>
             {
-                var rig = new Rig(stack, reader, writer);
-                for (int round = 0; round < 3; round++)
+                var rig = new Rig(stack, reader, writer) { AtOnce = true };
+                for (int i = 0; i < 3; i++)
                 {
-                    long[] streams = [.. Enumerable.Range(0, Streams).Select(_ => rig.Ask())];
-                    Assert.True(streams.All(rig.Running.ContainsKey), $"round {round}: only {streams.Count(rig.Running.ContainsKey)} of {Streams} reached the handler");
-                    foreach (long stream in streams)
-                    {
-                        rig.End(stream, writer ? "completes" : "returns");
-                        rig.Close(stream);
-                    }
+                    long stream = rig.Ask();
+                    AssertInUse(rig.Quic, $"request {i}");
+                    Assert.True(rig.Quic.Sent.Any(s => s.StreamId == stream && s.Fin), $"control: request {i} was not answered");
                 }
-                Assert.Equal(writer ? 3 * Streams : 0, rig.Running.Count);
-                Assert.True(rig.Quic.Resets.Count == 0, $"{rig.Quic.Resets.Count} streams were reset, the first with 0x{rig.Quic.Resets.FirstOrDefault().Code:x}");
                 rig.AssertOpen();
             });
         }
 
-        foreach (string form in new[] { "a handler that returns", "a handler that may await", "a body reader" })
+        foreach (string form in new[] { "a handler that returns", "a handler that answers at once", "a handler that awaits", "a body reader" })
         {
-            runner.Test($"http3/unanswered ({form}): answers that wait for the connection to drain count, their requests cancelled or not", () =>
+            runner.Test($"http3/unanswered ({form}): a stream is in use while its answer waits for the connection to drain, cancelled or not", () =>
             {
                 var quic = new RecordingQuic { Full = true };
-                int served = 0;
-                Http3Response Answer() { served++; return new Http3Response { Status = 200, Body = new byte[5000] }; }
+                var ready = new List<TaskCompletionSource>();
+                static Http3Response Answer() => new() { Status = 200, Body = new byte[5000] };
+                async ValueTask<Http3Response> AwaitAndAnswer()
+                {
+                    var own = new TaskCompletionSource();
+                    ready.Add(own);
+                    await own.Task;
+                    return Answer();
+                }
                 var connection = new Http3Connection(quic);
                 Task run = form switch
                 {
-                    "a handler that returns" => connection.RunAsync(_ => Answer()),
-                    "a handler that may await" => connection.RunAsync(_ => ValueTask.FromResult(Answer())),
-                    _ => connection.RunAsync((_, _) => ValueTask.FromResult(Answer())),
+                    "a handler that returns" => connection.RunAsync(static _ => Answer()),
+                    "a handler that answers at once" => connection.RunAsync(static _ => ValueTask.FromResult(Answer())),
+                    "a handler that awaits" => connection.RunAsync(_ => AwaitAndAnswer()),
+                    _ => connection.RunAsync((_, _) => AwaitAndAnswer()),
                 };
-                for (long i = 0; i <= Limit; i++)
+                foreach (long stream in new long[] { 0, 4, 8 })
                 {
-                    Feed(quic, i * 4, Headers(Get), fin: true);
-                    Cancel(quic, i * 4, whole: true);
+                    Feed(quic, stream, Headers(Get), fin: true);
                 }
-                Assert.Equal(Limit, served);
-                Assert.True(quic.Resets.SequenceEqual([(Limit * 4L, H3RequestRejected)]), $"expected the last stream alone reset with H3_REQUEST_REJECTED, got [{string.Join(", ", quic.Resets)}]");
+                AssertInUse(quic, "all three asked for", 0, 4, 8);
+                ready.ForEach(static own => own.SetResult());
+                Assert.Equal(3, quic.Sent.Count(static s => s.StreamId % 4 == 0));   // control: the head of each, and no body
+                AssertInUse(quic, "all three answered, and no body sent", 0, 4, 8);
+                Cancel(quic, 4, whole: true);
+                AssertInUse(quic, "the second one cancelled", 0, 4, 8);
 
                 quic.Full = false;
                 quic.OnSendCapacityAvailable!();
-                Feed(quic, (Limit + 1) * 4, Headers(Get), fin: true);
-                Assert.Equal(Limit + 1, served);
+                AssertInUse(quic, "the connection drained");
+                Assert.Equal("0, 4, 8", string.Join(", ", quic.DoneWith));   // each once: a cancelled one can't be taken back
+                Assert.True(new long[] { 0, 8 }.All(stream => quic.Sent.Any(s => s.StreamId == stream && s.Fin)), "an answer was not sent");
                 Assert.True(!run.IsCompleted && quic.ClosedWith is null, $"the connection ended: {run.Status}, 0x{quic.ClosedWith:x}");
             });
         }
@@ -131,8 +125,10 @@ internal static class H3UnansweredTests
             });
             Feed(quic, 0, Headers(Get), fin: true);
             Assert.True(!ended, "control: the end did not wait, so this proves nothing");
+            AssertInUse(quic, "the end waits", 0);
             Cancel(quic, 0, whole: true);
             Assert.True(ended, "the client cancelled, and the handler still waits to send it an end");
+            AssertInUse(quic, "the handler ended");
         });
 
         runner.Test("http3/unanswered: a flush behind the end of its answer sends nothing and reports IsCompleted", () =>
@@ -155,6 +151,9 @@ internal static class H3UnansweredTests
         });
     }
 
+    private static void AssertInUse(RecordingQuic quic, string when, params long[] streams)
+        => Assert.True(quic.InUse.SetEquals(streams), $"{when}: expected streams [{string.Join(", ", streams)}] in use, got [{string.Join(", ", quic.InUse)}]");
+
     // What the transport reports of a request its client cancels: no reset of one that had arrived whole.
     private static void Cancel(RecordingQuic quic, long stream, bool whole)
     {
@@ -165,11 +164,12 @@ internal static class H3UnansweredTests
         quic.SignalDataArrived();
     }
 
-    /// <summary>A connection whose handlers wait until the test tells each how to end.</summary>
+    /// <summary>A connection whose handlers wait until the test tells each how to end, or answer at once.</summary>
     private sealed class Rig
     {
         public readonly RecordingQuic Quic = new();
-        public readonly Dictionary<long, TaskCompletionSource<string>> Running = [];
+        public bool AtOnce;
+        private readonly Dictionary<long, TaskCompletionSource<string>> _running = [];
         private readonly Task _run;
         private readonly bool _withReader;
         private long _next;
@@ -181,12 +181,12 @@ internal static class H3UnansweredTests
             var nghttp3 = new Nghttp3Connection(Quic, new Nghttp3Options { OnHandlerFault = static (_, _) => { } });
             _run = (stack, withReader, withWriter) switch
             {
-                ("http3", false, false) => http3.RunAsync(request => Whole(request.StreamId, Http3Response.Text("ok"))),
-                ("http3", true, false) => http3.RunAsync((Http3Request request, Http3BodyReader _) => Whole(request.StreamId, Http3Response.Text("ok"))),
+                ("http3", false, false) => http3.RunAsync(request => Whole(request.StreamId, static body => new Http3Response { Status = 200, Body = body })),
+                ("http3", true, false) => http3.RunAsync((Http3Request request, Http3BodyReader _) => Whole(request.StreamId, static body => new Http3Response { Status = 200, Body = body })),
                 ("http3", false, true) => http3.RunAsync((Http3Request _, Http3ResponseWriter writer) => Managed(writer)),
                 ("http3", true, true) => http3.RunAsync((_, _, writer) => Managed(writer)),
-                (_, false, false) => nghttp3.RunAsync(request => Whole(request.StreamId, Nghttp3Response.Text("ok"))),
-                (_, true, false) => nghttp3.RunAsync((Nghttp3Request request, Nghttp3BodyReader _) => Whole(request.StreamId, Nghttp3Response.Text("ok"))),
+                (_, false, false) => nghttp3.RunAsync(request => Whole(request.StreamId, static body => new Nghttp3Response { Status = 200, Body = body })),
+                (_, true, false) => nghttp3.RunAsync((Nghttp3Request request, Nghttp3BodyReader _) => Whole(request.StreamId, static body => new Nghttp3Response { Status = 200, Body = body })),
                 (_, false, true) => nghttp3.RunAsync((Nghttp3Request _, Nghttp3ResponseWriter writer) => Native(writer)),
                 _ => nghttp3.RunAsync((_, _, writer) => Native(writer)),
             };
@@ -211,19 +211,20 @@ internal static class H3UnansweredTests
 
         public void End(long stream, string how)
         {
-            Assert.True(Running.Remove(stream, out TaskCompletionSource<string>? handler), $"no handler runs for stream {stream}");
+            Assert.True(_running.Remove(stream, out TaskCompletionSource<string>? handler), $"no handler runs for stream {stream}");
             handler!.SetResult(how);
         }
 
         public void AssertOpen() => Assert.True(!_run.IsCompleted && Quic.ClosedWith is null, $"the connection ended: {_run.Status}, 0x{Quic.ClosedWith:x}");
 
-        private Task<string> Wait(long stream) => (Running[stream] = new TaskCompletionSource<string>()).Task;
+        private Task<string> Wait(long stream) => AtOnce ? Task.FromResult("") : (_running[stream] = new TaskCompletionSource<string>()).Task;
 
-        private async ValueTask<T> Whole<T>(long stream, T answer) => await Wait(stream) switch
+        private async ValueTask<T> Whole<T>(long stream, Func<byte[], T> answer) => await Wait(stream) switch
         {
             "throws" => throw new InvalidOperationException("the handler failed, for the test"),
             "answers null" => default!,
-            _ => answer,
+            "returns a large body" => answer(new byte[5000]),
+            _ => answer("ok"u8.ToArray()),
         };
 
         private ValueTask Managed(Http3ResponseWriter writer)
@@ -238,9 +239,8 @@ internal static class H3UnansweredTests
             if (how == "resets")
             {
                 await reset!();
-                return;
             }
-            if (how != "throws")
+            else if (how != "throws")
             {
                 writeHeaders();
             }
@@ -252,7 +252,7 @@ internal static class H3UnansweredTests
             {
                 throw new InvalidOperationException("the handler failed, for the test");
             }
-            if (how == "completes")
+            if (how is "completes" or "resets")
             {
                 await Wait(stream);
             }

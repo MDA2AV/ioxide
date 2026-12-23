@@ -121,11 +121,6 @@ public sealed partial class Nghttp3Connection
                 connection.Refuse(request, H3MessageError);
             }
 
-            if (connection._unanswered >= MaxUnanswered && !request.Refused)
-            {
-                connection.Refuse(request, Nghttp3ErrorCode.RequestRejected);
-            }
-
             if (!connection._streamBodies || request.Refused)
             {
                 return;   // buffered: body (if any) follows via CallbackData; dispatch at CallbackEndStream

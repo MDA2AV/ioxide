@@ -55,7 +55,7 @@ internal static class AffinityTests
         {
             AssertOnReactorAfter(static async r =>
             {
-                await Task.Delay(1);
+                await Task.Delay(1).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);   // off the reactor, even if the delay is already over
                 await new ReactorSwitch(r);
             });
         });
@@ -64,7 +64,7 @@ internal static class AffinityTests
         {
             AssertOnReactorAfter(static async r =>
             {
-                await Task.Run(static () => Thread.Sleep(1));
+                await Task.Run(static () => Thread.Sleep(1)).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
                 await new ReactorSwitch(r);
             });
         });

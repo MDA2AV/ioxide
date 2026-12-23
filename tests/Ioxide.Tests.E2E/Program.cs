@@ -33,6 +33,7 @@ internal static class Program
         SlotTests.Register(runner);
         PooledReturnTests.Register(runner);
         HandlerRefTests.Register(runner);
+        AcceptBalanceTests.Register(runner);
         RingPoolTests.Register(runner);
         PipeReaderContractTests.Register(runner);
         WriteContractTests.Register(runner);
@@ -88,6 +89,7 @@ internal static class Program
         H3FieldValidityTests.Register(runner);
         H3UnansweredTests.Register(runner);
         H3CutShortTests.Register(runner);
+        QuicStreamsInUseTests.Register(runner);
         Nghttp3HeldBackTests.Register(runner);
         Nghttp3ManyFieldsTests.Register(runner);
         H3CriticalStreamTests.Register(runner);

@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Text;
 using ioxide;
 using ioxide.httpclient;
 using ioxide.timer;
@@ -68,15 +70,22 @@ internal static class HttpClientThreadTests
         {
             // A .test name fails in the resolver after the call has returned, where .invalid fails before it does, so
             // the failure comes back on the resolver's thread while the other requests wait on the same pool. The
-            // trailing dot makes it absolute, so no search domain is looked up too, and the acquire budget leaves a
-            // slow resolver room to answer before it runs out.
+            // trailing dot makes it absolute, so no search domain is looked up too.
             const string Name = "ioxide-unresolvable.test.";
             const int Requests = 512;
             string outcome = OnReactor.Run(async reactor =>
             {
+                await TestServer.LaterPass();   // the harness gives OnStart 10 s, and the resolver may take longer
+                using var reports = new FailedOpenReports();
+                // One connection, as .NET looks a name up one call after another: a slow resolver would take minutes over 64.
                 RingHttpClient http = RingHttpClient.Start(reactor, new RingHttpClientOptions
-                    { Pool = new HttpClientOptions { PoolSize = 64, AcquireTimeoutMs = 5_000 } });
+                    { Pool = new HttpClientOptions { PoolSize = 1, AcquireTimeoutMs = 1_000 } });
                 Task<string>[] failures = [.. Enumerable.Range(0, Requests).Select(_ => FailureOf(http, $"http://{Name}/"))];
+
+                // Held here until the first lookup is over, its failure posted or already reported, the reactor fails no request
+                // before the pool has the reason, however slow the resolver.
+                Assert.True(SpinWait.SpinUntil(() => OnReactor.PostsQueued(reactor) > 0 || !reports.MadeOnReactor.IsEmpty, 60_000),
+                    "the lookup took over 60 s");
 
                 var timer = new RingTimer(reactor);
                 long deadline = Native.MonotonicMs + 40_000;
@@ -87,11 +96,13 @@ internal static class HttpClientThreadTests
 
                 string[] ended = [.. failures.Where(f => f.IsCompleted).Select(f => f.Result)];
                 string[] others = [.. ended.Where(failure => !failure.Contains($"could not resolve {Name}"))];
-                return $"{ended.Length - others.Length} failed with the reason, {Requests - ended.Length} never ended, "
-                     + $"origins {http.OriginCount}{(others.Length == 0 ? "" : $"; {others.Length} ended otherwise, first: {others[0]}")}";
-            }, timeoutMs: 80_000);
+                bool onReactor = !reports.MadeOnReactor.IsEmpty && reports.MadeOnReactor.All(on => on);
+                return $"failed lookups handled on the reactor: {onReactor}, {ended.Length - others.Length} requests failed with the reason, "
+                     + $"{Requests - ended.Length} never ended, origins {http.OriginCount}"
+                     + (others.Length == 0 ? "" : $"; {others.Length} ended otherwise, first: {others[0]}");
+            }, timeoutMs: 110_000);
 
-            Assert.Equal($"{Requests} failed with the reason, 0 never ended, origins 0", outcome);
+            Assert.Equal($"failed lookups handled on the reactor: True, {Requests} requests failed with the reason, 0 never ended, origins 0", outcome);
         });
     }
 
@@ -107,5 +118,31 @@ internal static class HttpClientThreadTests
         {
             return $"{e.GetType().Name}: {e.Message}";
         }
+    }
+
+    /// <summary>Stderr while it is held, passed on. A pool says there that an open failed, on the thread that handled the failure.</summary>
+    private sealed class FailedOpenReports : TextWriter
+    {
+        private readonly TextWriter _stderr = Console.Error;
+
+        /// <summary>For each failed open, whether it was reported on a reactor's thread.</summary>
+        public readonly ConcurrentQueue<bool> MadeOnReactor = new();
+
+        public FailedOpenReports() => Console.SetError(this);
+
+        public override Encoding Encoding => _stderr.Encoding;
+
+        public override void Write(char value) => _stderr.Write(value);
+
+        public override void WriteLine(string? line)
+        {
+            if (line?.Contains("IOX-HTTPC-001") == true)
+            {
+                MadeOnReactor.Enqueue(Reactor.Current is not null);
+            }
+            _stderr.WriteLine(line);
+        }
+
+        protected override void Dispose(bool disposing) => Console.SetError(_stderr);
     }
 }

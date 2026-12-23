@@ -56,8 +56,9 @@ static ptls_key_exchange_algorithm_t *iq_client_key_exchanges[] = {
  *   6 - iq_conn_writev added
  *   7 - iq_conn_peer_certificate added
  *   8 - iq_conn_shutdown_stream_read added
- *   9 - iq_check_initial added */
-#define IQ_ABI 9
+ *   9 - iq_conn_extend_max_streams_bidi added, which a closed bidirectional stream now needs
+ *  10 - iq_check_initial added */
+#define IQ_ABI 10
 
 /* How long a Retry token is good for: the round trip it costs, and the retransmissions of the Initial
  * that brings it back. */
@@ -789,10 +790,10 @@ static int iq_cb_stream_close(ngtcp2_conn *conn, uint32_t flags, int64_t stream_
     }
 
     /* Replenish the peer's stream allowance: initial_max_streams_* is a WINDOW, not a lifetime
-     * cap - without this a connection stalls for good after its first 100 requests. */
-    if ((stream_id & 0x3) == 0x0) {
-        ngtcp2_conn_extend_max_streams_bidi(conn, 1);
-    } else if ((stream_id & 0x3) == 0x2) {
+     * cap - without this a connection stalls for good after its first 100 streams. The bidirectional
+     * ones are the app's to replenish, with iq_conn_extend_max_streams_bidi: it may still be at work on
+     * one that the peer cancelled. */
+    if ((stream_id & 0x3) == 0x2) {
         ngtcp2_conn_extend_max_streams_uni(conn, 1);
     }
 
@@ -2272,6 +2273,13 @@ int iq_conn_shutdown_stream_read(iq_conn *c, int64_t stream_id, uint64_t app_err
         return -1;
     }
     return ngtcp2_conn_shutdown_stream_read(c->conn, 0, stream_id, app_error_code);
+}
+
+/* Let the peer open n more bidirectional streams, which the next packet tells it. Reactor thread only,
+ * also from inside a callback. */
+void iq_conn_extend_max_streams_bidi(iq_conn *c, uint64_t n)
+{
+    ngtcp2_conn_extend_max_streams_bidi(c->conn, (size_t)n);
 }
 
 /* ---- app-paced receive windows ----------------------------------------------------------- */

@@ -46,6 +46,9 @@ internal static class RecvPauseTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ReadParkedMs")]
     private static extern ref long ReadParkedMsOf(TcpConnection conn);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_nextCheckMs")]
+    private static extern ref long[] NextCheckMsOf(Reactor reactor);
+
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "SweepClosed")]
     private static extern ref bool SweepClosedOf(TcpConnection conn);
 
@@ -224,6 +227,7 @@ internal static class RecvPauseTests
             Moves.On(server.A, () =>
             {
                 ReadParkedMsOf(peer.Conn) = 0;
+                Array.Clear(NextCheckMsOf(server.A));   // due, as it would be by then
                 TcpSweep(server.A);
             });
             Assert.True(!SweepClosedOf(peer.Conn) && !peer.Conn.IsClosed, "the sweep closed the paused connection");
