@@ -67,12 +67,16 @@ public sealed class Http3Request
     // What the fields may still come to, of MaxHeaderListSize: below 0 the request is refused.
     internal long FieldsLeft = Http3Options.Default.MaxHeaderListSize;
 
-    private bool _hasHost;
+    private (int Off, int Len) _hostR = (0, -1);
 
     // The QPACK decoder lands every decoded field here; pseudo-headers route by byte compare.
     internal void AddField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
         bool pseudo = name.Length > 0 && name[0] == (byte)':';
+        if (!pseudo)
+        {
+            value = value.Trim(" \t"u8);   // RFC 9110 5.5: what is around a value is no part of it
+        }
         if (HeadersDone)
         {
             Malformed |= pseudo || IsMalformedField(name, value);   // RFC 9114 4.3: no pseudo-header in trailers
@@ -102,8 +106,8 @@ public sealed class Http3Request
 
         if (name.SequenceEqual("host"u8))
         {
-            Malformed |= _hasHost || value.IsEmpty || value.IndexOfAnyExcept(AuthorityBytes) >= 0;
-            _hasHost = true;
+            Malformed |= _hostR.Len >= 0 || value.IsEmpty || value.IndexOfAnyExcept(AuthorityBytes) >= 0;
+            _hostR = vr;
         }
         else if (name.SequenceEqual("content-length"u8))
         {
@@ -126,28 +130,29 @@ public sealed class Http3Request
 
     /// <summary>
     /// The section that opens the request is in, and has to have held what RFC 9114 4.3.1 requires: a :method, a :scheme,
-    /// a :path from its first slash, or "*" for OPTIONS, and an :authority or a host. A CONNECT has a :method and an
-    /// :authority alone (4.4).
+    /// a :path from its first slash, or "*" for OPTIONS, and an :authority or a host, the same in both if it has the two.
+    /// A CONNECT has a :method and an :authority alone (4.4).
     /// </summary>
     internal void EndHeaders()
     {
         HeadersDone = true;
         ReadOnlySpan<byte> method = Slice(MethodR).Span, path = Slice(PathR).Span;
+        Malformed |= _hostR.Len >= 0 && AuthorityR.Len >= 0 && !Slice(_hostR).Span.SequenceEqual(Slice(AuthorityR).Span);
         if (method.SequenceEqual("CONNECT"u8))
         {
             Malformed |= AuthorityR.Len <= 0 || SchemeR.Len >= 0 || PathR.Len >= 0;
             return;
         }
-        Malformed |= method.IsEmpty || SchemeR.Len <= 0 || (AuthorityR.Len < 0 ? !_hasHost : AuthorityR.Len == 0)
+        Malformed |= method.IsEmpty || SchemeR.Len <= 0 || (AuthorityR.Len < 0 ? _hostR.Len < 0 : AuthorityR.Len == 0)
             || !(path.StartsWith((byte)'/') || (path.SequenceEqual("*"u8) && method.SequenceEqual("OPTIONS"u8)));
     }
 
     // What nghttp3 takes in each: a method is a token (RFC 9110 9.1), a scheme and an authority are RFC 3986's, but for the
-    // userinfo RFC 9114 4.3.1 rules out. Browsers send more in a path than RFC 3986 has: all but what ends it in a request line.
+    // userinfo RFC 9114 4.3.1 rules out. Browsers send more in a path than RFC 3986 has, but no "#": a path and its query end at one.
     private static readonly SearchValues<byte> MethodBytes = SearchValues.Create("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
     private static readonly SearchValues<byte> SchemeBytes = SearchValues.Create("+-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
     private static readonly SearchValues<byte> AuthorityBytes = SearchValues.Create("!$%&'()*+,-.:;=[]_~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
-    private static readonly SearchValues<byte> PathBytes = SearchValues.Create([.. Enumerable.Range(0x21, 0xDF).Where(b => b != 0x7F).Select(b => (byte)b)]);
+    private static readonly SearchValues<byte> PathBytes = SearchValues.Create([.. Enumerable.Range(0x21, 0xDF).Where(b => b is not ('#' or 0x7F)).Select(b => (byte)b)]);
 
     // RFC 9110 5.6.2, in the lowercase HTTP/3 has names in.
     private static readonly SearchValues<byte> NameBytes = SearchValues.Create("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyz"u8);
@@ -161,8 +166,7 @@ public sealed class Http3Request
     /// </summary>
     private static bool IsMalformedField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
-        if (name.IsEmpty || name.IndexOfAnyExcept(NameBytes) >= 0 || value.IndexOfAny(NotInValue) >= 0
-            || (value.Length > 0 && (value[0] is (byte)' ' or (byte)'\t' || value[^1] is (byte)' ' or (byte)'\t')))
+        if (name.IsEmpty || name.IndexOfAnyExcept(NameBytes) >= 0 || value.IndexOfAny(NotInValue) >= 0)
         {
             return true;
         }
@@ -242,7 +246,8 @@ public sealed class Http3Request
         HeaderRanges.Clear();
         BodyBuffer = null;
         ContentLengthLeft = -1;
-        HeadersDone = _hasHost = false;
+        HeadersDone = false;
+        _hostR = (0, -1);
     }
 }
 

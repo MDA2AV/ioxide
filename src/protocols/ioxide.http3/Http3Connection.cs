@@ -422,8 +422,8 @@ public sealed partial class Http3Connection
                     {
                         if (len > _options.MaxHeaderListSize)
                         {
-                            Fatal("header section too large", H3ExcessiveLoad);
-                            return;
+                            Refuse(sid, rs, H3ExcessiveLoad, "a HEADERS frame is longer than MaxHeaderListSize");
+                            break;
                         }
                         rs.State = ParseState.HeadersPayload;
                         rs.Remaining = len;

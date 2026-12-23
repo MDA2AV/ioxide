@@ -58,6 +58,9 @@ public sealed partial class Nghttp3Connection : IDisposable
     // RFC 9114 H3_EXCESSIVE_LOAD: what a request whose fields or assembled body passed their limit is reset with.
     private const ulong H3ExcessiveLoad = 0x107;
 
+    // RFC 9114 H3_MESSAGE_ERROR: what a malformed request that nghttp3 lets through is reset with.
+    private const ulong H3MessageError = 0x10e;
+
     // What the peer must be told, or null when there is nothing to tell it. Deliberately NOT
     // _protocolFailed: that flag also means "stop looping", and one site sets it on a perfectly
     // clean streamed response purely to unpark waiters - closing on it would send an error code to
@@ -138,8 +141,9 @@ public sealed partial class Nghttp3Connection : IDisposable
     private readonly Dictionary<long, Nghttp3BodyReader> _sinks = new();
     private readonly List<Nghttp3BodyReader> _bodyWakes = [];
 
-    // The streams nghttp3 held bytes back of, each with how many it still holds. They are paced, and credited as it reads.
-    private readonly Dictionary<long, long> _held = new();
+    // The streams nghttp3 held bytes back of, paced from there on: what it still holds, and how much of the stream the
+    // transport had credited on arrival by then, which is not to be credited again as it is read.
+    private readonly Dictionary<long, (long Held, long Advance)> _held = new();
     private long _bodyBytes;   // what the read in hand gave CallbackData
 
     // Retired Nghttp3Request instances, reused verbatim (arena array, list capacities). A bound, not

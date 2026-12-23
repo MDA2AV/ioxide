@@ -17,7 +17,7 @@ public sealed record Http3Options
     /// Ceiling on one request's fields, measured as RFC 9114 4.2.2 does: each one's name and value plus 32
     /// bytes. A single byte can stand for a whole entry of the QPACK static table, so the size a section
     /// arrives at says little about what it costs. Past it the stream is reset with H3_EXCESSIVE_LOAD and the
-    /// handler does not run. A HEADERS frame longer than this closes the connection with the same code.
+    /// handler does not run. So is one with a HEADERS frame longer than this, before the frame is in.
     /// </summary>
     public int MaxHeaderListSize { get; init; } = 64 * 1024;
 }

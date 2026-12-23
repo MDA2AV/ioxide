@@ -95,9 +95,9 @@ internal static class Qpack
             return false;
         }
         input = input[c1..];
-        if (!TryReadInt(input, 7, out _, out int c2))
+        if (!TryReadInt(input, 7, out _, out int c2) || (input[0] & 0x80) != 0)
         {
-            return false;
+            return false;   // cut short, or a sign bit: Base would be negative (RFC 9204 4.5.1.2)
         }
         input = input[c2..];
 
@@ -179,15 +179,11 @@ internal static class Qpack
         }
 
         bool huffman = (input[0] & (1 << prefixBits)) != 0;
-        if (!TryReadInt(input, prefixBits, out long len, out int consumed) || len > 256 * 1024)
+        if (!TryReadInt(input, prefixBits, out long len, out int consumed) || len > input.Length - consumed)
         {
             return false;
         }
         input = input[consumed..];
-        if (input.Length < len)
-        {
-            return false;
-        }
 
         ReadOnlySpan<byte> raw = input[..(int)len];
         input = input[(int)len..];

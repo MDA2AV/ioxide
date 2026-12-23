@@ -32,8 +32,6 @@ internal static class H3FieldValidityTests
             ("a NUL in a value", [.. Get, .. Field("x-a", "b\0c")]),
             ("a control character in a value", [.. Get, .. Field("x-a", "b\u0001c")]),
             ("a DEL in a value", [.. Get, .. Field("x-a", "b\u007fc")]),
-            ("a space ahead of a value", [.. Get, .. Field("x-a", " b")]),
-            ("a tab behind a value", [.. Get, .. Field("x-a", "b\t")]),
 
             ("a connection field", [.. Get, .. Field("connection", "close")]),
             ("a keep-alive field", [.. Get, .. Field("keep-alive", "timeout=5")]),
@@ -57,6 +55,7 @@ internal static class H3FieldValidityTests
             ("LF in :path", [Method, Scheme, .. PathName, 3, .. "/\na"u8, .. Authority]),
             ("a DEL in :path", [Method, Scheme, .. PathName, 3, .. "/\u007fa"u8, .. Authority]),
             ("a space in :path", [Method, Scheme, .. PathName, 10, .. "/ HTTP/1.1"u8, .. Authority]),
+            ("a fragment in :path", [Method, Scheme, .. PathName, 4, .. "/a#b"u8, .. Authority]),
             ("a :path that starts with no slash", [Method, Scheme, .. PathName, 7, .. "@evil/a"u8, .. Authority]),
             ("a :path of * for a GET", [Method, Scheme, .. PathName, 1, (byte)'*', .. Authority]),
             ("a tab in :method", [.. MethodName, 5, .. "GET\t/"u8, Scheme, Path, .. Authority]),
@@ -66,11 +65,14 @@ internal static class H3FieldValidityTests
             ("a userinfo in :authority", [Method, Scheme, Path, 0x50, 3, .. "u@h"u8]),
             ("a space in host", [.. Get, .. Field("host", "a b")]),
             ("a repeated host", [.. Get, .. Field("host", "localhost"), .. Field("host", "localhost")]),
+            ("a host that is not the :authority", [.. Get, .. Field("host", "evil")]),
+            ("a host that is only the start of the :authority", [.. Get, .. Field("host", "local")]),
 
             ("a CONNECT with a :scheme", [.. Connect, Scheme, .. Authority]),
             ("a CONNECT with a :path", [.. Connect, Path, .. Authority]),
             ("a CONNECT without :authority", [.. Connect, .. Field("host", "localhost")]),
             ("a CONNECT with an empty :authority", [.. Connect, 0xC0]),
+            ("a CONNECT with a host that is not its :authority", [.. Connect, .. Authority, .. Field("host", "evil")]),
             ("a :protocol, which nothing here takes", [.. Connect, Scheme, Path, .. Authority, .. Field(":protocol", "websocket")]),
         })
         {
@@ -88,6 +90,32 @@ internal static class H3FieldValidityTests
 
                     AssertRefused(quic, run);
                     Assert.True(served.SequenceEqual(["4 GET https / localhost"]), $"the handler was handed: {string.Join(" | ", served)}");
+                });
+            }
+        }
+
+        // nghttp3 itself takes these.
+        foreach ((string what, byte[] section) in new[]
+        {
+            ("a fragment in :path", (byte[])[Method, Scheme, .. PathName, 4, .. "/a#b"u8, .. Authority]),
+            ("a host that is not the :authority", [.. Get, .. Field("host", "evil")]),
+            ("a CONNECT with a host that is not its :authority", [.. Connect, .. Authority, .. Field("host", "evil")]),
+        })
+        {
+            foreach (bool withReader in new[] { false, true })
+            {
+                bool reader = withReader;
+                runner.Test($"nghttp3/validity ({(reader ? "a body reader" : "the whole request")}): {what} resets the stream with H3_MESSAGE_ERROR ahead of the handler, and the connection serves on", () =>
+                {
+                    var quic = new RecordingQuic();
+                    List<string> served = Serve(quic, reader, out Task run, native: true);
+                    Feed(quic, 0, Headers(section), fin: true);
+                    Feed(quic, 4, Headers([.. Get, .. Field("host", "localhost")]), fin: true);
+                    Feed(quic, 8, Headers([Method, Scheme, Path, 0x50, 9, .. "[::1]:443"u8]), fin: true);   // the host before it is not its own
+                    quic.MarkClosed();
+
+                    AssertRefused(quic, run);
+                    Assert.True(served.SequenceEqual(["4", "8"]), $"the handler was handed streams {string.Join(", ", served)}");
                 });
             }
         }
@@ -121,11 +149,12 @@ internal static class H3FieldValidityTests
             ("a name of every punctuation mark it may have", [.. Get, .. Field("x-!#$%&'*+.^_`|~0", "1")], "GET https / localhost x-!#$%&'*+.^_`|~0=1"),
             ("spaces, a tab and bytes past ASCII inside a value", [.. Get, .. Field("x-a", "b c\td\u00e9 \u0080\u00ff")], "GET https / localhost x-a=b c\td\u00e9 \u0080\u00ff"),
             ("an empty value", [.. Get, .. Field("x-a", "")], "GET https / localhost x-a="),
+            ("a value with spaces and tabs around it, which are no part of it (RFC 9110 5.5),", [.. Get, .. Field("x-a", " \tb c\t "), .. Field("x-b", " "), .. Field("host", "localhost "), .. Field("content-length", " 0")], "GET https / localhost x-a=b c x-b= host=localhost content-length=0"),
             ("a host and no :authority", [Method, Scheme, Path, .. Field("host", "localhost")], "GET https /  host=localhost"),
             ("a CONNECT with an :authority alone", [.. Connect, .. Authority], "CONNECT   localhost"),
             ("OPTIONS *", [0xD3, Scheme, .. PathName, 1, (byte)'*', .. Authority], "OPTIONS https * localhost"),
             ("a method of lowercase and punctuation", [.. MethodName, 5, .. "m-x!y"u8, Scheme, Path, .. Authority], "m-x!y https / localhost"),
-            ("a :path of more than RFC 3986 has", [Method, Scheme, .. PathName, 12, .. "/[a]{b}|\\\"#"u8, 0xE9, .. Authority], "GET https /[a]{b}|\\\"#\u00e9 localhost"),
+            ("a :path of more than RFC 3986 has", [Method, Scheme, .. PathName, 11, .. "/[a]{b}|\\\""u8, 0xE9, .. Authority], "GET https /[a]{b}|\\\"\u00e9 localhost"),
             ("an address and a port in :authority", [Method, Scheme, Path, 0x50, 9, .. "[::1]:443"u8], "GET https / [::1]:443"),
             ("a name with an underscore and a host like it", [Method, Scheme, Path, 0x50, 9, .. "my_app:80"u8, .. Field("host", "my_app:80")], "GET https / my_app:80 host=my_app:80"),
         })
@@ -202,7 +231,7 @@ internal static class H3FieldValidityTests
             {
                 var quic = new RecordingQuic();
                 List<string> served = Serve(quic, reader, out Task run, Describe);
-                Feed(quic, 0, [.. opening, .. Headers([.. Field("x-checksum", "1"), .. Field("te", "trailers")])], fin: true);
+                Feed(quic, 0, [.. opening, .. Headers([.. Field("x-checksum", " 1 "), .. Field("te", "trailers")])], fin: true);
                 quic.MarkClosed();
 
                 Assert.True(run.IsCompletedSuccessfully && quic.ClosedWith is null && quic.Resets.Count == 0, $"refused: {string.Join(", ", quic.Resets)}, closed with 0x{quic.ClosedWith:x}");

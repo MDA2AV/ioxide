@@ -39,7 +39,8 @@ public sealed record Nghttp3Options
     /// Ceiling on one request's fields, measured as RFC 9114 4.2.2 does: each one's name and value plus 32
     /// bytes. A single byte can stand for a whole entry of a QPACK table, so the size a section arrives at
     /// says little about what it costs. Past it the stream is reset with H3_EXCESSIVE_LOAD and the handler
-    /// does not run.
+    /// does not run. nghttp3 has a limit of its own for one field, whatever this is set to: a name of more than
+    /// 256 bytes or a value of more than 64 KiB closes the connection with H3_INTERNAL_ERROR.
     /// </summary>
     public int MaxHeaderListSize { get; init; } = 64 * 1024;
 
