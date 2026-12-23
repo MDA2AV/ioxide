@@ -215,6 +215,11 @@ public sealed unsafe partial class Reactor
     // response, or the plain contiguous SEND for everything else (incl. the fast path and Grow mode).
     private void SubmitFlush(TcpConnection conn, ushort gen)
     {
+        if (conn.CountedQuiet)
+        {
+            NoLongerQuiet(conn);
+        }
+
         if (!conn.TryClaimFlush())
         {
             return;   // released before it reached the kernel

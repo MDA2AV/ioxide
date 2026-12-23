@@ -101,12 +101,6 @@
     <Project Path="Playground/Clients/Timer/Playground.Clients.Timer.csproj" />
   </Folder>
 
-
-  <!-- Research scratch - kept out of the main apps listing. -->
-  <Folder Name="/apps/research/">
-    <Project Path="Research/Examples/Examples.csproj" />
-  </Folder>
-
   <Folder Name="/tests/">
     <Project Path="tests/Ioxide.Tests.Harness/Ioxide.Tests.Harness.csproj" />
     <Project Path="tests/Ioxide.Tests.Unit/Ioxide.Tests.Unit.csproj" />

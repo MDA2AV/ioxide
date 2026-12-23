@@ -197,6 +197,11 @@ public sealed unsafe partial class Reactor
             return;
         }
 
+        if (conn.CountedQuiet)
+        {
+            NoLongerQuiet(conn);
+        }
+
         if (conn.IsClosed || conn.InputEnded)
         {
             // Nobody reads a connection that has ended for its handler, or whose peer ended its input: what its peer sends
@@ -351,6 +356,11 @@ public sealed unsafe partial class Reactor
             conn.KernelDone![bid] = true;
         }
 
+        if (conn.CountedQuiet)
+        {
+            NoLongerQuiet(conn);
+        }
+
         if (conn.IsClosed || conn.InputEnded)
         {
             // Nobody reads a connection that has ended for its handler, as in shared mode: the slice is not queued, and its
@@ -377,9 +387,9 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    // Accept, both modes. The mode branch picks the buffer-ring wiring; _incremental is readonly
-    // for the reactor's lifetime, so it predicts perfectly. res is the completion's own: the socket stays in it until it
-    // is closed or in the table, as the teardown closes what is left there (CloseQueuedAccepts).
+    // Accept, both modes. The socket may go to a reactor less far behind (TcpOptions.AcceptBalance). res is the completion's
+    // own: the socket stays in it until it is closed, in the table or that reactor's, as the teardown closes what is left
+    // there (CloseQueuedAccepts).
     private void OnTcpAcceptCompletion(int listenFd, ref int res, bool more)
     {
         // From the stop on nothing is accepted, nor a listener armed again: the stop closed them.
@@ -395,47 +405,13 @@ public sealed unsafe partial class Reactor
 
         if (res >= 0)
         {
-            int clientFd = res;
             _acceptPauseReported = false;
-
-            // A ring per connection holds a delivery per buffer at most in its queue (TryExtendRecv), sized for them.
-            TcpConnection conn = _pool.TryPop(out var pooled)
-                ? pooled.SetFd(clientFd)
-                : new TcpConnection(this, clientFd, _tcp.WriteSlabSize,
-                                 _incremental ? _connBufRingEntries : _tcp.RecvQueueEntries,
-                                 _incremental ? WriteOverflowStrategy.Grow : _tcp.WriteOverflow);
-
-            ushort bgid;
-            if (_incremental)
+            ushort port = PortOf(listenFd);
+            if (_acceptFleet is null || !ForwardAccept(res, port))
             {
-                // No ring at the gid cap or short of locked memory: shed this connection, not the reactor.
-                if (!SetupConnectionBufRing(conn))
-                {
-                    _pool.Push(conn);   // never tracked nor handed out
-                    close(clientFd);
-                    res = -1;
-                    if (!more)
-                    {
-                        SubmitAcceptMultishot(listenFd);
-                    }
-                    return;
-                }
-                bgid = conn.Bgid;
+                StartConnection(ref res, port);
             }
-            else
-            {
-                bgid = BgId;
-            }
-
-            conn.UseZc = _zeroCopySend;   // config default; kTLS overrides to plain on handshake
-            Track(conn);
             res = -1;
-            conn.InitRefs();
-            conn.ListenerPort = PortOf(listenFd);
-            conn.BindSendOpFlags(_sendOpFlags);   // TcpOptions.SendWaitAll; the kTLS handoff clears it
-            SubmitRecvMultishot(conn, (ushort)conn.Generation, bgid);
-
-            _ = RunHandlerAsync(conn);
         }
         else if (res is -EMFILE or -ENFILE or -ENOBUFS or -ENOMEM)
         {
@@ -460,6 +436,54 @@ public sealed unsafe partial class Reactor
         {
             SubmitAcceptMultishot(listenFd);
         }
+    }
+
+    // A socket accepted here, or by a reactor further behind that handed it here (ForwardAccept), becomes a connection of
+    // this reactor's, and its handler starts. The mode branch picks the buffer-ring wiring; _incremental is readonly for the
+    // reactor's lifetime, so it predicts perfectly. accepted is -1 once the socket is closed or in the table.
+    private void StartConnection(ref int accepted, ushort port, bool handedOver = false)
+    {
+        int clientFd = accepted;
+
+        // A ring per connection holds a delivery per buffer at most in its queue (TryExtendRecv), sized for them.
+        TcpConnection conn = _pool.TryPop(out var pooled)
+            ? pooled.SetFd(clientFd)
+            : new TcpConnection(this, clientFd, _tcp.WriteSlabSize,
+                             _incremental ? _connBufRingEntries : _tcp.RecvQueueEntries,
+                             _incremental ? WriteOverflowStrategy.Grow : _tcp.WriteOverflow);
+
+        ushort bgid;
+        if (_incremental)
+        {
+            // No ring at the gid cap or short of locked memory: shed this connection, not the reactor.
+            if (!SetupConnectionBufRing(conn))
+            {
+                _pool.Push(conn);   // never tracked nor handed out
+                close(clientFd);
+                accepted = -1;
+                if (handedOver)
+                {
+                    Interlocked.Decrement(ref _handedLately);
+                }
+                return;
+            }
+            bgid = conn.Bgid;
+        }
+        else
+        {
+            bgid = BgId;
+        }
+
+        conn.UseZc = _zeroCopySend;   // config default; kTLS overrides to plain on handshake
+        Track(conn);
+        accepted = -1;
+        conn.InitRefs();
+        conn.ListenerPort = port;
+        conn.HandedOverMs = handedOver ? NowMs : 0;
+        conn.BindSendOpFlags(_sendOpFlags);   // TcpOptions.SendWaitAll; the kTLS handoff clears it
+        SubmitRecvMultishot(conn, (ushort)conn.Generation, bgid);
+
+        _ = RunHandlerAsync(conn);
     }
 
     // Recv-side teardown, shared by both modes. With a send in the kernel the reactor keeps its ref

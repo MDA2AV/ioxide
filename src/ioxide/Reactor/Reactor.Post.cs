@@ -71,8 +71,8 @@ public sealed unsafe partial class Reactor
     internal void ScheduleContinuation(Action continuation) => ScheduleOnReactor(ReactorSwitch.Resume, continuation);
 
     // A switch waiting on a stopped reactor resumes on the thread pool, where its GetResult throws, instead of
-    // waiting forever, as does a continuation posted like one (ScheduleContinuation). Every other post is dropped:
-    // it would never have run.
+    // waiting forever, as does a continuation posted like one (ScheduleContinuation). A socket another reactor accepted
+    // for it is closed. Every other post is dropped: it would never have run.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void DrainStoppedPosts()
     {
@@ -85,6 +85,10 @@ public sealed unsafe partial class Reactor
             {
                 ThreadPool.UnsafeQueueUserWorkItem(static continuation => continuation(), (Action)item.State!, preferLocal: false);
             }
+            else if (item.Callback == StartAccepted)
+            {
+                Native.close(((Accepted)item.State!).Fd);
+            }
         }
     }
 
@@ -92,12 +96,13 @@ public sealed unsafe partial class Reactor
     {
         while (_postQ.TryDequeue(out PostItem item))
         {
-            // A callback that throws must not unwind the loop and kill the reactor.
+            // A callback that throws must not unwind the loop and kill the reactor; a socket handed here that fails to start
+            // does, as one it accepted itself does (StartAccepted).
             try
             {
                 item.Callback(item.State);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (item.Callback != StartAccepted)
             {
                 Console.Error.WriteLine($"[r{_id}] IOX-CORE-001 posted continuation threw: {ex}");
             }

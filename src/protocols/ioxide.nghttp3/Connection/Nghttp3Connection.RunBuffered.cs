@@ -49,10 +49,9 @@ public sealed partial class Nghttp3Connection
         });
     }
 
-    // A malformed request, fields past MaxHeaderListSize, an assembled body past MaxRequestBytes or a request past
-    // MaxUnanswered, from the callbacks: it is reset and never dispatched, and the rest of it is dropped as it arrives. Only the QUIC
-    // stream is reset - this runs inside nghttp3, which must not be re-entered - and nghttp3 lets the stream go when
-    // the transport reports it closed.
+    // A malformed request, fields past MaxHeaderListSize or an assembled body past MaxRequestBytes, from the callbacks: it
+    // is reset and never dispatched, and the rest of it is dropped as it arrives. Only the QUIC stream is reset - this runs
+    // inside nghttp3, which must not be re-entered - and nghttp3 lets the stream go when the transport reports it closed.
     private void Refuse(Nghttp3Request request, ulong code)
     {
         request.Refused = true;
@@ -122,7 +121,7 @@ public sealed partial class Nghttp3Connection
             }
             else
             {
-                _unanswered++;
+                _quicConnection.SetStreamInUse(streamId, true);
                 _ = CompleteBufferedAsync(pending, request);
             }
         }
@@ -146,7 +145,7 @@ public sealed partial class Nghttp3Connection
         }
 
         await new ReactorSwitch(Reactor);   // back on the reactor, wherever the handler finished
-        _unanswered--;
+        _quicConnection.SetStreamInUse(request.StreamId, false);
         request.HandlerDone = true;
         RetireBody(request);
 

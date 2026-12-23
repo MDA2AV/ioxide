@@ -37,8 +37,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource, IFlushListe
 
     /// <summary>
     /// The reactor's cached clock at the moment a flush was handed over. The sweep reads it against
-    /// <see cref="TcpOptions.SendTimeoutMs"/> while the flush is armed, and afterwards as the last time
-    /// the server sent, which restarts the read clock.
+    /// <see cref="TcpOptions.SendTimeoutMs"/> while the flush is armed.
     ///
     /// Written before every arm and never cleared, because clearing it would put a store on
     /// CompleteFlush, which is the hottest path in the server.
