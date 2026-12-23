@@ -365,10 +365,23 @@ public sealed partial class Http2Connection
 
     // RFC 9113 6.8's graceful shutdown, whose 2^31-1 leaves out no request already on its way. The second GOAWAY it allows,
     // and a close of ours, would lose some: clients number requests before they read this one and send them after it.
-    private void GoAwayAtLimit()
+    // It goes out behind an answer: some clients fail every request in flight at a GOAWAY, and one that makes them one at a
+    // time then has none.
+    private void GoAwayIfAtLimit()
     {
+        if (_limitReached || IsBroken || !AtLimit())
+        {
+            return;
+        }
+
         _limitReached = true;
         StageGoAway(int.MaxValue, Http2Error.NoError);
+
+        // Outside a pass nothing else would write it.
+        if (!_passFlushPending && !_flushing)
+        {
+            _ = FlushDetachedAsync();
+        }
     }
 
     private void StageGoAway(int lastStream, uint errorCode)
@@ -531,6 +544,7 @@ public sealed partial class Http2Connection
             _responseWindows.Remove(writer.StreamId);
             _writerPool.Push(writer);
 
+            GoAwayIfAtLimit();
             if (_peerGoingAway)
             {
                 CloseIfDrained();   // the rest went out once credited, which may come long after its stream was retired

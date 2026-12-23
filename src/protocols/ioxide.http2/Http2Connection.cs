@@ -105,7 +105,7 @@ public sealed partial class Http2Connection : IDisposable
     private bool _disposed;
     private bool _failed;
 
-    // The keep-alive limit is reached and its GOAWAY sent (GoAwayAtLimit). Closing is left to the client.
+    // The keep-alive limit is reached and its GOAWAY sent (GoAwayIfAtLimit). Closing is left to the client.
     private bool _limitReached;
 
     // MaxConnectionAgeMs runs from here.
@@ -601,7 +601,8 @@ public sealed partial class Http2Connection : IDisposable
         bool live = _streams.Remove(pending.StreamId) && !IsBroken;
 
         // A buffered rest parked on credit keeps its window: its END_STREAM is still to go.
-        bool reset = live && !pending.RequestEnded && !_responseWindows.ContainsKey(pending.StreamId);
+        bool parked = _responseWindows.ContainsKey(pending.StreamId);
+        bool reset = live && !pending.RequestEnded && !parked;
 
         if (reset)
         {
@@ -619,6 +620,11 @@ public sealed partial class Http2Connection : IDisposable
         if (reset && !_passFlushPending && !_flushing)
         {
             _ = FlushDetachedAsync();
+        }
+
+        if (!parked)
+        {
+            GoAwayIfAtLimit();
         }
 
         if (_peerGoingAway)

@@ -263,11 +263,6 @@ public sealed partial class Http2Connection
             // Only the block that opens a stream can say there is no body. An END_STREAM on a later
             // one ends trailers, which come after a body, empty or not.
             pending.HasBody = (header.Flags & FrameFlags.EndStream) == 0;
-
-            if (!_limitReached && AtLimit())
-            {
-                GoAwayAtLimit();
-            }
         }
         else if (pending!.RequestEnded)
         {

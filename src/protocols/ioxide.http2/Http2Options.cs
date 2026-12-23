@@ -60,29 +60,30 @@ public sealed record Http2Options
     public int MaxHeaderListSize { get; init; } = 64 * 1024;
 
     /// <summary>
-    /// Requests after which a client is asked to come back on a new connection; 0, the default, for no limit. The last
-    /// one draws a GOAWAY(NO_ERROR), and the client opens its next requests elsewhere.
+    /// Requests after which a client is asked to come back on a new connection; 0, the default, for no limit. A
+    /// GOAWAY(NO_ERROR) follows the next answer then, and the client opens its next requests elsewhere.
     ///
     /// A connection stays on the reactor that accepted it, so a client that keeps one busy keeps that reactor busy. A new
     /// one is placed afresh, for a reconnect, and over TLS a handshake, each time.
     /// </summary>
     /// <remarks>
-    /// Set it high: some clients fail requests at a GOAWAY, whichever server sends it. Chrome 150 and Node.js 18 fail those
-    /// they were about to send, and Java's HttpClient before 17.0.17, 21.0.8 and 24 every one in flight.
+    /// Set it far above the number of requests a client has going at once, as some clients fail requests at a GOAWAY,
+    /// whichever server sends it. Python's httpx, and Java's HttpClient before 17.0.17, 21.0.8 and 24, fail those in flight;
+    /// Go's net/http those with a body it can't send twice; Node.js 18, Chrome 150 and Rust's hyper-util some they were
+    /// about to send. Go and Java also open a connection for each request that waits for one then, not one for all.
     ///
     /// The server does not close the connection for it: requests the client sent before it read the GOAWAY are served, and
     /// so is a client that ignores it. Most clients close it once they have their answers. Some leave it open and unused, as
     /// Java 21's and 25's do, until <c>TcpOptions.ReadTimeoutMs</c> ends it like any quiet connection. With that at 0 those
-    /// pile up; with it on, a last answer that takes longer is cut.
+    /// pile up; with it on, a last answer that is silent for longer is cut.
     ///
     /// Requests are counted by stream id, so a client whose first is not stream 1 draws the GOAWAY a few requests early.
     /// </remarks>
     public int MaxRequestsPerConnection { get; init; }
 
     /// <summary>
-    /// Age in milliseconds past which a connection's next request draws that same GOAWAY; 0, the default, for no limit.
-    /// It is looked at only as a request arrives, so an idle connection draws none. See
-    /// <see cref="MaxRequestsPerConnection"/>.
+    /// Age in milliseconds past which the same GOAWAY follows a connection's next answer; 0, the default, for no limit.
+    /// An idle connection draws none. See <see cref="MaxRequestsPerConnection"/>.
     /// </summary>
     public int MaxConnectionAgeMs { get; init; }
 
