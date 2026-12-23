@@ -46,7 +46,15 @@ public sealed class RingTimer
     public ValueTask<int> DelayNanosecondsAsync(long nanoseconds)
     {
         ValueTask<int> pending = _source.Prepare();
-        _host.SubmitTimeout(nanoseconds < 1 ? 1 : nanoseconds, _source);
+        try
+        {
+            _host.SubmitTimeout(nanoseconds < 1 ? 1 : nanoseconds, _source);
+        }
+        catch
+        {
+            _source.Abandon();
+            throw;
+        }
         return pending;
     }
 

@@ -89,21 +89,45 @@ public sealed unsafe class RingSocket : IDisposable
         }
 
         ValueTask<int> pending = _rx.Prepare();
-        _host.SubmitConnect(Fd, (nint)_connectAddr, length, _rx);
+        try
+        {
+            _host.SubmitConnect(Fd, (nint)_connectAddr, length, _rx);
+        }
+        catch
+        {
+            _rx.Abandon();
+            throw;
+        }
         return pending;
     }
 
     public ValueTask<int> SendAsync(nint buffer, int length)
     {
         ValueTask<int> pending = _tx.Prepare();
-        _host.SubmitSend(Fd, buffer, length, _tx);
+        try
+        {
+            _host.SubmitSend(Fd, buffer, length, _tx);
+        }
+        catch
+        {
+            _tx.Abandon();
+            throw;
+        }
         return pending;
     }
 
     public ValueTask<int> RecvAsync(nint buffer, int length)
     {
         ValueTask<int> pending = _rx.Prepare();
-        _host.SubmitRecv(Fd, buffer, length, _rx);
+        try
+        {
+            _host.SubmitRecv(Fd, buffer, length, _rx);
+        }
+        catch
+        {
+            _rx.Abandon();
+            throw;
+        }
         return pending;
     }
 

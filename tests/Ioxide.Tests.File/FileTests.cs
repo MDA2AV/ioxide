@@ -112,6 +112,32 @@ internal static class FileTests
             Assert.Equal("ObjectDisposedException", rent);
         });
 
+        runner.Test("file: a refused submit frees RingFile and AssetReader for the next read", () =>
+        {
+            string path = Path.Combine(SampleAssets(), "hello.txt");
+            var fileHost = new RefusingHost { RefusalsLeft = 1 };
+            using var file = RingFile.Open(fileHost, path);
+            var readerHost = new RefusingHost { RefusalsLeft = 1 };
+            using var reader = new AssetReader(readerHost, 8);
+            nint buffer = Marshal.AllocHGlobal(8);
+            int fd = open(path, 0, 0);
+            try
+            {
+                Assert.Throws<ObjectDisposedException>(() => file.ReadAsync(buffer, 8, 0));
+                Assert.Equal(8, file.ReadAsync(buffer, 8, 0).AsTask().GetAwaiter().GetResult());
+                Assert.Equal("read,read", string.Join(",", fileHost.Calls));
+
+                Assert.Throws<ObjectDisposedException>(() => reader.ReadAsync(fd, 0));
+                Assert.Equal(8, reader.ReadAsync(fd, 0).AsTask().GetAwaiter().GetResult());
+                Assert.Equal("read,read", string.Join(",", readerHost.Calls));
+            }
+            finally
+            {
+                close(fd);
+                Marshal.FreeHGlobal(buffer);
+            }
+        });
+
         runner.Test("file: a child process does not inherit a RingFile's descriptor", () =>
         {
             string dir = SampleAssets();
@@ -175,6 +201,46 @@ internal static class FileTests
         finally
         {
             lease.Dispose();
+        }
+    }
+
+    private sealed class RefusingHost : IRingHost
+    {
+        public int RefusalsLeft;
+        public List<string> Calls { get; } = [];
+
+        public bool OnReactorThread => true;
+
+        public void ScheduleOnReactor(Action<object?> callback, object? state) => callback(state);
+
+        public void SubmitConnect(int fd, nint sockaddr, int sockaddrLen, IRingCompletion completion)
+            => Submit("connect", completion, 0);
+
+        public void SubmitSend(int fd, nint buffer, int length, IRingCompletion completion)
+            => Submit("send", completion, length);
+
+        public void SubmitRecv(int fd, nint buffer, int length, IRingCompletion completion)
+            => Submit("recv", completion, length);
+
+        public void SubmitRead(int fd, nint buffer, int length, long offset, IRingCompletion completion)
+            => Submit("read", completion, length);
+
+        public void SubmitWrite(int fd, nint buffer, int length, long offset, IRingCompletion completion)
+            => Submit("write", completion, length);
+
+        public void SubmitTimeout(long nanoseconds, IRingCompletion completion)
+            => Submit("timeout", completion, 0);
+
+        private void Submit(string call, IRingCompletion completion, int result)
+        {
+            Calls.Add(call);
+            if (RefusalsLeft > 0)
+            {
+                RefusalsLeft--;
+                throw new ObjectDisposedException(nameof(RefusingHost));
+            }
+
+            completion.Complete(result);
         }
     }
 

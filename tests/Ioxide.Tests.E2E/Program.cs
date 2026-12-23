@@ -50,6 +50,7 @@ internal static class Program
         PostTests.Register(runner);
         GcTests.Register(runner);
         RingTimerTests.Register(runner);
+        RingTimerSubmitTests.Register(runner);
         StopParkedTests.Register(runner);
         StopDrainTests.Register(runner);
         ReactorStartTests.Register(runner);

@@ -34,7 +34,15 @@ public sealed unsafe class AssetReader : IDisposable
     public ValueTask<int> ReadAsync(int fd, long offset)
     {
         ValueTask<int> pending = _read.Prepare();
-        _host.SubmitRead(fd, Buffer, Capacity, offset, _read);
+        try
+        {
+            _host.SubmitRead(fd, Buffer, Capacity, offset, _read);
+        }
+        catch
+        {
+            _read.Abandon();
+            throw;
+        }
         return pending;
     }
 
