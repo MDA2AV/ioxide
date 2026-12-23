@@ -26,7 +26,7 @@ public sealed unsafe partial class TcpConnection
     /// <remarks>
     /// Hand every buffer back before the handler ends. One handed back after its connection's life is dropped, but in
     /// incremental mode it is told from a later life only by a 16-bit tag: one that comes back 65,536 connections later
-    /// can count for the connection in its slot then, and release a buffer that connection still reads (#668).
+    /// can count for the connection in its slot then, and release a buffer that connection still reads.
     /// </remarks>
     public void ReturnBuffer(in SpscRecvRing.Item item)
     {

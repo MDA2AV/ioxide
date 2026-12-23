@@ -347,14 +347,7 @@ public sealed unsafe partial class TcpConnection : IValueTaskSource<RecvSnapshot
     {
         foreach (UnmanagedMemoryManager memory in memories)
         {
-            if (_reactor.Incremental)   // the reactor's mode, as ReturnBuffer routes by (#714)
-            {
-                _reactor.EnqueueReturnQIncremental(Slot, memory.Gen, memory.BufferId);
-            }
-            else
-            {
-                _reactor.EnqueueReturnQ(memory.BufferId);
-            }
+            ReturnBuffer(new SpscRecvRing.Item { Bid = memory.BufferId, Gen = memory.Gen });
         }
     }
 
