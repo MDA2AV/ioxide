@@ -2171,7 +2171,7 @@ int iq_conn_shutdown_stream_read(iq_conn *c, int64_t stream_id, uint64_t app_err
  * here, so every stream a peer opens can carry one. Reactor thread only. */
 void iq_conn_set_stream_paced(iq_conn *c, int64_t stream_id, int on)
 {
-    ngtcp2_conn_set_stream_user_data(c->conn, stream_id, on ? c : NULL);   /* fails only on a stream already gone */
+    ngtcp2_conn_set_stream_user_data(c->conn, stream_id, on ? c : NULL);   /* fails on a stream that has yet to start, or is gone */
 }
 
 /* Open the peer's flow-control window (stream + connection) for bytes the app consumed on a
