@@ -140,12 +140,15 @@ internal static class H3BodyTruncationTests
             // Each with a ten-byte body, so only the header is wrong. A repeated content-length is
             // refused even when the values agree, as nghttp3 refuses it. long.TryParse lets a trailing
             // NUL through.
-            foreach (string[] fields in new string[][] { ["ten"], ["-10"], ["+10"], ["10 "], ["10\0"], ["10", "10"] })
+            foreach (string[] fields in new string[][] { ["ten"], ["-10"], ["+10"], ["1 0"], ["10\0"], ["10", "10"] })
             {
                 string outcome = BufferedOutcome("0123456789"u8.ToArray(), fields);
                 Assert.True(outcome == "reset 0x10e",
                     $"content-length {string.Join(" + ", fields.Select(f => $"'{f.Replace("\0", "\\0")}'"))}: expected reset 0x10e, got {outcome}");
             }
+
+            // RFC 9110 5.5: what is around a value is no part of it, so this is the ten bytes' own.
+            Assert.Equal("served", BufferedOutcome("0123456789"u8.ToArray(), " 10\t"));
         });
 
         foreach (bool native in new[] { false, true })
