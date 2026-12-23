@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using ioxide;
 using ioxide.nghttp3;
@@ -56,6 +57,45 @@ internal static class Nghttp3HeldBackTests
                 Event(quic, QuicStreamEvent.Closed);
                 AssertCreditedOnce(quic);
                 AssertOpen(quic, run);
+            });
+
+            runner.Test($"{form}: HEADERS that wait and a body behind them are credited once, however two packets bring them and wherever the entry comes", () =>
+            {
+                byte[][] frames = [Headers(Waiting, prefixed: true), [0x00], [.. Varint(4 * Piece), .. new byte[Piece]], new byte[Piece], new byte[Piece]];
+                for (int first = 1; first <= frames.Length; first++)   // how many the first packet brings
+                {
+                    for (int ahead = 1; ahead <= frames.Length; ahead++)   // how many come ahead of the entry
+                    {
+                        var quic = new RecordingQuic();
+                        List<string> served = Serve(quic, reader, out Task run);
+                        Feed(quic, EncoderStream, Table, fin: false);
+                        for (int i = 0; i < frames.Length; i++)
+                        {
+                            if (i == first)
+                            {
+                                quic.SignalDataArrived();
+                            }
+                            if (i == ahead)
+                            {
+                                quic.Deliver(EncoderStream, Entry, fin: false);
+                            }
+                            quic.Deliver(0, frames[i], fin: false);
+                        }
+                        quic.SignalDataArrived();
+                        if (ahead == frames.Length)
+                        {
+                            Feed(quic, EncoderStream, Entry, fin: false);
+                        }
+
+                        string how = $"{first} of {frames.Length} in the first packet and {ahead} ahead of the entry";
+                        Assert.True(first < frames.Length || !quic.Credited.ContainsKey(0), $"{how}: what was credited on arrival was credited again");
+                        Feed(quic, 0, new byte[Piece], fin: false);
+                        Feed(quic, 0, More, fin: true);
+                        Assert.True(served.SequenceEqual([$"0 x-a=v {4 * Piece + 3}"]), $"{how}: the handler was handed: {string.Join(" / ", served)}");
+                        Assert.True(Credited(quic) == quic.Arrived[0].Bytes, $"{how}: {Credited(quic)} bytes were credited of {quic.Arrived[0].Bytes}");
+                        AssertOpen(quic, run);
+                    }
+                }
             });
 
             runner.Test($"{form}: a client that cancels while its HEADERS wait has what was held credited, once", () =>
@@ -118,8 +158,8 @@ internal static class Nghttp3HeldBackTests
         runner.Test("nghttp3/held back: an upload that waited and whose handler returned without reading is credited once, what still arrives of it too", () =>
         {
             var quic = new RecordingQuic();
-            Task run = new Nghttp3Connection(quic, new Nghttp3Options { QpackDynamicTableCapacity = 4096, QpackBlockedStreams = 100 })
-                .RunAsync(static (_, _) => new ValueTask<Nghttp3Response>(Nghttp3Response.Text("ok")));
+            var connection = new Nghttp3Connection(quic, new Nghttp3Options { QpackDynamicTableCapacity = 4096, QpackBlockedStreams = 100 });
+            Task run = connection.RunAsync(static (_, _) => new ValueTask<Nghttp3Response>(Nghttp3Response.Text("ok")));
             Feed(quic, EncoderStream, Table, fin: false);
             Feed(quic, 0, Headers(Waiting, prefixed: true), fin: false);
             Feed(quic, 0, [0x00, .. Varint(3 * Piece), .. new byte[Piece]], fin: false);
@@ -129,6 +169,9 @@ internal static class Nghttp3HeldBackTests
             Feed(quic, 0, More, fin: true);
 
             AssertCreditedOnce(quic);
+            Assert.Equal(1, StreamsPacedToTheirEnd(connection).Count);
+            Event(quic, QuicStreamEvent.Closed);
+            Assert.Equal(0, StreamsPacedToTheirEnd(connection).Count);
             AssertOpen(quic, run);
         });
 
@@ -153,7 +196,8 @@ internal static class Nghttp3HeldBackTests
 
         runner.Test("nghttp3/held back: a request that waits a second time, for its trailers, is credited what was read in between, and the rest at its end", () =>
         {
-            foreach ((bool atOnce, bool secondComes) in new[] { (true, true), (true, false), (false, true), (false, false) })
+            // How many of its three parts come ahead of the first entry, and whether all of them come in one packet.
+            foreach ((int ahead, bool atOnce, bool secondComes) in new[] { (3, true, true), (3, true, false), (3, false, true), (3, false, false), (1, false, true), (1, false, false) })
             {
                 var quic = new RecordingQuic();
                 List<string> served = Serve(quic, withReader: false, out Task run);
@@ -161,16 +205,21 @@ internal static class Nghttp3HeldBackTests
                 byte[] trailers = [.. Headers([0x03, 0x00, 0x80], prefixed: true), 0x21, 0x40, 0xC8, .. new byte[200]];   // for the next entry, and a reserved frame
                 const int BehindTrailers = 1 + 203;   // their last byte, and that frame
                 Feed(quic, EncoderStream, Table, fin: false);
-                Feed(quic, 0, atOnce ? [.. headers, .. body, .. trailers] : headers, fin: false);
-                Assert.Equal(0L, quic.Credited.GetValueOrDefault(0));
-                Feed(quic, EncoderStream, Entry, fin: false);
-                if (!atOnce)
+                byte[][] parts = atOnce ? [[.. headers, .. body, .. trailers]] : [headers, body, trailers];
+                for (int i = 0; i <= parts.Length; i++)
                 {
-                    Feed(quic, 0, body, fin: false);
-                    Feed(quic, 0, trailers, fin: false);
+                    if (i == Math.Min(ahead, parts.Length))
+                    {
+                        Assert.Equal(0L, quic.Credited.GetValueOrDefault(0));
+                        Feed(quic, EncoderStream, Entry, fin: false);
+                    }
+                    if (i < parts.Length)
+                    {
+                        Feed(quic, 0, parts[i], fin: false);
+                    }
                 }
 
-                // All that came at once was credited on arrival.
+                // The first packet was credited on arrival.
                 Assert.Equal(atOnce ? 0L : body.Length + trailers.Length - BehindTrailers, quic.Credited.GetValueOrDefault(0));
                 if (secondComes)
                 {
@@ -240,8 +289,12 @@ internal static class Nghttp3HeldBackTests
         return served;
     }
 
-    private static void AssertCreditedOnce(RecordingQuic quic)
-        => Assert.Equal(quic.Arrived[0].Bytes, quic.Arrived[0].Credited + quic.Credited.GetValueOrDefault(0));
+    private static void AssertCreditedOnce(RecordingQuic quic) => Assert.Equal(quic.Arrived[0].Bytes, Credited(quic));
+
+    private static long Credited(RecordingQuic quic) => quic.Arrived[0].Credited + quic.Credited.GetValueOrDefault(0);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_held")]
+    private static extern ref Dictionary<long, (long Held, long Credited)> StreamsPacedToTheirEnd(Nghttp3Connection connection);
 
     private static void AssertOpen(RecordingQuic quic, Task run)
         => Assert.True(!run.IsCompleted && quic.ClosedWith is null, $"the connection ended: {run.Status}, 0x{quic.ClosedWith:x}");

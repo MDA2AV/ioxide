@@ -549,6 +549,9 @@ internal sealed unsafe class CreditProbeClient : IDisposable
 
     public long TryOpenUni() => iq_conn_open_uni(_conn);
 
+    /// <summary>The bytes the server lets this client send now, on all of its streams together.</summary>
+    public ulong Window => ngtcp2_conn_get_max_data_left(*(nint*)_conn);
+
     /// <summary>As a client that no longer wants the answer: RESET_STREAM and STOP_SENDING, at the next <see cref="Pump"/>.</summary>
     public void Cancel(long sid) => iq_conn_shutdown_stream(_conn, sid, 0x10c);
 
@@ -747,6 +750,7 @@ internal sealed unsafe class CreditProbeClient : IDisposable
 
     private const string Lib = "ioxide_ngtcp2";
     [DllImport(Lib)] private static extern int iq_conn_shutdown_stream(nint conn, long streamId, ulong appErrorCode);
+    [DllImport(Lib)] private static extern ulong ngtcp2_conn_get_max_data_left(nint conn);
     [DllImport(Lib)] private static extern int ngtcp2_conn_shutdown_stream_write(nint conn, uint flags, long streamId, ulong appErrorCode);
     [DllImport(Lib)] private static extern nint iq_client_engine_new_mtls(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string alpn,

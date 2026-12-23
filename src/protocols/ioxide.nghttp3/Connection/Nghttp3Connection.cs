@@ -137,9 +137,11 @@ public sealed partial class Nghttp3Connection : IDisposable
     private readonly Dictionary<long, Nghttp3BodyReader> _sinks = new();
     private readonly List<Nghttp3BodyReader> _bodyWakes = [];
 
-    // The streams nghttp3 held bytes back of, paced from there on: what it still holds, and how much of the stream the
-    // transport had credited on arrival by then, which is not to be credited again as it is read.
-    private readonly Dictionary<long, (long Held, long Advance)> _held = new();
+    // The streams that are paced with no sink of their own, or before they have one: nghttp3 held bytes back of them, or
+    // their handler is done with the body. How many bytes it still holds, and how many of those, the oldest, were credited on arrival.
+    private readonly Dictionary<long, (long Held, long Credited)> _held = new();
+    private readonly List<long> _pacedThisPass = [];   // the rest of what this pass has of these was credited on arrival
+    private bool _credited;    // whether what the read in hand brings was credited on arrival
     private long _bodyBytes;   // what the read in hand gave CallbackData
 
     // Retired Nghttp3Request instances, reused verbatim (arena array, list capacities). A bound, not
@@ -193,6 +195,7 @@ public sealed partial class Nghttp3Connection : IDisposable
                     }
                     _quicConnection.ReturnBuffer(in item);
                 }
+                _pacedThisPass.Clear();
 
                 if (!_protocolFailed)
                 {

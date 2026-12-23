@@ -10,17 +10,34 @@ namespace ioxide.nghttp3;
 /// </summary>
 public sealed partial class Nghttp3Connection
 {
-    // Credit consumed bytes of a paced request stream back to the peer's flow-control window, but for those that were
-    // credited on arrival, before nghttp3 held the stream back.
+    // Credit consumed bytes of a paced request stream back to the peer's flow-control window.
     internal void CreditBody(long streamId, long bytes)
     {
-        if (_held.Count > 0 && _held.TryGetValue(streamId, out (long Held, long Advance) held))
+        if (bytes > 0)
         {
-            long advance = Math.Min(held.Advance, bytes);
-            _held[streamId] = held with { Advance = held.Advance - advance };
-            bytes -= advance;
+            _quicConnection.ConsumeStreamData(streamId, bytes);
         }
-        _quicConnection.ConsumeStreamData(streamId, bytes);
+    }
+
+    // From here on the transport credits nothing of this stream on arrival. What came in before, it has.
+    private void Pace(long streamId)
+    {
+        _quicConnection.SetStreamPaced(streamId, true);
+        _pacedThisPass.Add(streamId);
+    }
+
+    // How many of these bytes, which nghttp3 has now read, were not credited on arrival.
+    private long Owed(long streamId, long bytes)
+    {
+        if (_held.Count == 0 || !_held.TryGetValue(streamId, out (long Held, long Credited) held) || held.Held == 0)
+        {
+            return _credited ? 0 : bytes;
+        }
+
+        // They were held back until now: while nghttp3 holds some of a stream, it reads nothing newer of it.
+        long credited = Math.Min(held.Credited, bytes);
+        _held[streamId] = (held.Held - bytes, held.Credited - credited);
+        return bytes - credited;
     }
 
     internal Reactor Reactor => _quicConnection.Reactor;
@@ -28,7 +45,7 @@ public sealed partial class Nghttp3Connection
     // No reactor owns a connection its driver runs itself, so its caller is the only thread.
     internal bool OffReactor => Reactor is { OnReactorThread: false };
 
-    // The handler is done with the body: credit what it left unread and let the engine credit the rest.
+    // The handler is done with the body: what it left unread is credited here, and what still arrives as it is dropped.
     private void RetireBody(Nghttp3Request request)
     {
         if (request.BodyReader is null)
@@ -38,10 +55,7 @@ public sealed partial class Nghttp3Connection
         request.BodyReader.Drop();
         if (_sinks.Remove(request.StreamId))
         {
-            if (!_held.ContainsKey(request.StreamId))   // one that was held back is credited here to its end
-            {
-                _quicConnection.SetStreamPaced(request.StreamId, false);
-            }
+            _held.TryAdd(request.StreamId, default);   // still paced: some of it can be queued, not credited on arrival
             request.AnsweredEarly = true;
         }
     }

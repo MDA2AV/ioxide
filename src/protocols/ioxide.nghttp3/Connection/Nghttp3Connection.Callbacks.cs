@@ -142,7 +142,10 @@ public sealed partial class Nghttp3Connection
                 var sink = new Nghttp3BodyReader(connection, streamId, ended: false);
                 request.BodyReader = sink;
                 connection._sinks[streamId] = sink;
-                connection._quicConnection.SetStreamPaced(streamId, true);
+                if (!connection._held.ContainsKey(streamId))   // that one is paced already
+                {
+                    connection.Pace(streamId);
+                }
             }
 
             request.Complete = true;
@@ -161,12 +164,17 @@ public sealed partial class Nghttp3Connection
         {
             Nghttp3Connection connection = From(user);
             connection._bodyBytes += (long)dataLen;
-            connection._sinks.TryGetValue(streamId, out Nghttp3BodyReader? sink);
-            connection.CreditHeldBack(streamId, (long)dataLen, toReader: sink is not null);
+            long owed = connection.Owed(streamId, (long)dataLen);
+            if (connection._sinks.TryGetValue(streamId, out Nghttp3BodyReader? sink))
+            {
+                sink.Push(new ReadOnlySpan<byte>(data, (int)dataLen), (int)owed);   // credited as the handler reads it
+                return;
+            }
+
+            connection.CreditBody(streamId, owed);
             if (connection._streamBodies)
             {
-                sink?.Push(new ReadOnlySpan<byte>(data, (int)dataLen));
-                return;
+                return;   // its handler is done with the body: dropped
             }
 
             if (connection._requests.TryGetValue(streamId, out Nghttp3Request? request) && !request.Refused)
@@ -218,25 +226,12 @@ public sealed partial class Nghttp3Connection
     {
         try
         {
-            From(user).CreditHeldBack(streamId, (long)consumed);
+            Nghttp3Connection connection = From(user);
+            connection.CreditBody(streamId, connection.Owed(streamId, (long)consumed));
         }
         catch (Exception e)
         {
             Fault(user, e);
-        }
-    }
-
-    // nghttp3 read bytes of a stream: credited here if it ever held it back, but for what a body reader credits as it is read.
-    private void CreditHeldBack(long streamId, long bytes, bool toReader = false)
-    {
-        if (_held.Count == 0 || !_held.TryGetValue(streamId, out (long Held, long Advance) held))
-        {
-            return;
-        }
-        _held[streamId] = held with { Held = Math.Max(0, held.Held - bytes) };
-        if (!toReader)
-        {
-            CreditBody(streamId, bytes);
         }
     }
 
