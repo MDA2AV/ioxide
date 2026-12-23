@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
@@ -332,7 +334,8 @@ public sealed unsafe class TlsSession : IDisposable
     internal void MarkTxEnabled() => KernelTx = true;
 
     /// <summary>
-    /// Feed one ciphertext slice and return everything that decrypts. The returned span is valid
+    /// Feed one ciphertext slice and return everything that decrypts, behind what the handshake
+    /// decrypted if nothing took that yet (<see cref="DrainPlaintext"/>). The returned span is valid
     /// until the next call. Empty spans are normal (partial record); check <see cref="Closed"/>.
     /// </summary>
     public ReadOnlySpan<byte> Decrypt(byte* ciphertext, int length)
@@ -343,12 +346,26 @@ public sealed unsafe class TlsSession : IDisposable
         // BoringSSL would be feeding plaintext to a record parser.
         if (KernelRx)
         {
-            return new ReadOnlySpan<byte>(ciphertext, length);
+            var plaintext = new ReadOnlySpan<byte>(ciphertext, length);
+            return _plainLen == 0 ? plaintext : BehindHandshake(plaintext);
         }
 
         BoringSsl.BIO_write(_rbio, ciphertext, length);
         DrainPending();
-        return DrainPlaintext();   // after what the handshake decrypted, if nothing took it
+        return DrainPlaintext();
+    }
+
+    // Once a connection at most, when nothing took what the handshake decrypted.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ReadOnlySpan<byte> BehindHandshake(ReadOnlySpan<byte> plaintext)
+    {
+        if (_plain.Length - _plainLen < plaintext.Length)
+        {
+            Array.Resize(ref _plain, _plainLen + plaintext.Length);
+        }
+        plaintext.CopyTo(_plain.AsSpan(_plainLen));
+        _plainLen += plaintext.Length;
+        return DrainPlaintext();
     }
 
     /// <summary>
@@ -376,16 +393,21 @@ public sealed unsafe class TlsSession : IDisposable
     /// </remarks>
     public int DecryptInto(byte* ciphertext, int length, PipeWriter writer)
     {
+        int total = _plainLen;
+        if (total > 0)
+        {
+            writer.Write(DrainPlaintext());   // what the handshake decrypted, if nothing took it
+        }
+
         if (KernelRx)
         {
             new ReadOnlySpan<byte>(ciphertext, length).CopyTo(writer.GetSpan(length));
             writer.Advance(length);
-            return length;
+            return total + length;
         }
 
         BoringSsl.BIO_write(_rbio, ciphertext, length);
 
-        int total = 0;
         while (true)
         {
             // Whatever the segment has left: asking for a whole record's 16 KiB started a new segment

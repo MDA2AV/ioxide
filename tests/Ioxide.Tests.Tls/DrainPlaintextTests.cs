@@ -36,17 +36,22 @@ internal static class DrainPlaintextTests
                 using RawTlsStream client = RawTlsStream.ConnectWithFinished(port, after: default, request: "first\n"u8);
                 Check(client, sendFirst: false);
             }, skip: kernelTx && !ktls);
-        }
 
-        runner.Test("tls plaintext once: Decrypt gives what came with the client's Finished to a handler that didn't drain it", () =>
-        {
-            int port = Start(DecryptOnly);
-            using RawTlsStream client = RawTlsStream.ConnectWithFinished(port, after: default, request: "first\n"u8);
-            client.Socket.ReceiveTimeout = 10_000;
-            Assert.Equal("ready\n", Read(client, lines: 1));   // or the second line could come in the handshake too
-            client.Write("second\n"u8);
-            Assert.Equal("raw first\nraw second\n", Read(client, lines: 2));
-        });
+            foreach (string through in new[] { "Decrypt", "DecryptInto" })
+            {
+                runner.Test($"tls plaintext once, {mode}: {through} gives what came with the client's Finished to a handler that didn't drain it, and a pipe made later has none of it", () =>
+                {
+                    int port = Start((connection, session) => UndrainedThenPipe(connection, session, through), kernelTx, kernelRx);
+                    using RawTlsStream client = RawTlsStream.ConnectWithFinished(port, after: default, request: "first\n"u8);
+                    client.Socket.ReceiveTimeout = 10_000;
+                    Assert.Equal("ready\n", Read(client, lines: 1));   // or the second line could come in the handshake too
+                    client.Write("second\n"u8);
+                    Assert.Equal("raw first\nraw second\n", Read(client, lines: 2));
+                    client.Write("third\n"u8);
+                    Assert.Equal("pipe third\n", Read(client, lines: 1));
+                }, skip: kernelTx && !ktls);
+            }
+        }
     }
 
     private static void Check(RawTlsStream client, bool sendFirst)
@@ -99,6 +104,35 @@ internal static class DrainPlaintextTests
         session.Write(connection, Encoding.ASCII.GetBytes($"raw {line}"));
         await connection.FlushAsync();
 
+        await RestThroughPipe(connection, session);
+    }
+
+    // What comes until the second line, taken through the session by a handler that never asks for what the handshake
+    // decrypted, and answered; the rest through a pipe.
+    private static async Task UndrainedThenPipe(TcpConnection connection, TlsSession session, string through)
+    {
+        session.Write(connection, "ready\n"u8);
+        await connection.FlushAsync();
+
+        var got = new StringBuilder();
+        var into = new Pipe();
+        while (!got.ToString().EndsWith("second\n"))
+        {
+            if (!await DecryptNext(connection, session, got, through == "DecryptInto" ? into : null))
+            {
+                return;
+            }
+        }
+        foreach (string line in got.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            session.Write(connection, Encoding.ASCII.GetBytes($"raw {line}\n"));
+        }
+        await connection.FlushAsync();
+        await RestThroughPipe(connection, session);
+    }
+
+    private static async Task RestThroughPipe(TcpConnection connection, TlsSession session)
+    {
         await using var pipe = new TlsConnectionDualPipe(connection, session, ownsSession: false);
         while (true)
         {
@@ -113,32 +147,15 @@ internal static class DrainPlaintextTests
         }
     }
 
-    // Every line through Decrypt, by a handler that never asks for what the handshake decrypted.
-    private static async Task DecryptOnly(TcpConnection connection, TlsSession session)
-    {
-        session.Write(connection, "ready\n"u8);
-        await connection.FlushAsync();
-
-        var got = new StringBuilder();
-        while (await DecryptNext(connection, session, got))
-        {
-            foreach (string line in got.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            {
-                session.Write(connection, Encoding.ASCII.GetBytes($"raw {line}\n"));
-            }
-            got.Clear();
-            await connection.FlushAsync();
-        }
-    }
-
-    private static async Task<bool> DecryptNext(TcpConnection connection, TlsSession session, StringBuilder into)
+    // Through DecryptInto where it is given a pipe for it, or else Decrypt.
+    private static async Task<bool> DecryptNext(TcpConnection connection, TlsSession session, StringBuilder into, Pipe? pipe = null)
     {
         RecvSnapshot snapshot = await connection.ReadAsync();
         while (connection.TryGetItem(snapshot, out SpscRecvRing.Item item))
         {
             if (item.HasBuffer)
             {
-                into.Append(Decrypt(session, item));
+                into.Append(pipe is null ? Decrypt(session, item) : DecryptInto(session, item, pipe));
                 connection.ReturnBuffer(in item);
             }
         }
@@ -147,6 +164,20 @@ internal static class DrainPlaintextTests
 
     private static unsafe string Decrypt(TlsSession session, in SpscRecvRing.Item item)
         => Encoding.ASCII.GetString(session.Decrypt(item.Ptr, item.Len));
+
+    private static unsafe string DecryptInto(TlsSession session, in SpscRecvRing.Item item, Pipe pipe)
+    {
+        int written = session.DecryptInto(item.Ptr, item.Len, pipe.Writer);
+        pipe.Writer.FlushAsync().GetAwaiter().GetResult();   // a few bytes, never made to wait
+        if (!pipe.Reader.TryRead(out ReadResult read))
+        {
+            return "";
+        }
+        string got = Encoding.ASCII.GetString(read.Buffer);
+        pipe.Reader.AdvanceTo(read.Buffer.End);
+        Assert.Equal(got.Length, written);
+        return got;
+    }
 
     private static string Read(RawTlsStream client, int lines)
     {
