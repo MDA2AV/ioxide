@@ -79,6 +79,9 @@ public sealed unsafe partial class Reactor
     private int[]  _udpSendFree   = [];
     private int    _udpSendFreeTop;
 
+    private long _udpSendFailuresUnlogged;   // since the last line about one
+    private long _udpSendLogDueMs;           // no line before this, in NowMs' frame
+
     private void OpenUdpSockets()
     {
         // Udp == null resolves to the defaults, whose Ports is empty: no RAW datagram sockets. QUIC
@@ -554,9 +557,24 @@ public sealed unsafe partial class Reactor
     {
         if (res < 0)
         {
-            Console.Error.WriteLine($"[r{_id}] IOX-UDP-005 udp send failed with {Native.Errno(res)}");
+            LogUdpSendFailure(res);
         }
         _udpSendFree[_udpSendFreeTop++] = slot;
+    }
+
+    // At most a line a second: with no route to a client, or a firewall in the way, every packet to it fails.
+    private void LogUdpSendFailure(int res)
+    {
+        if (NowMs < _udpSendLogDueMs)
+        {
+            _udpSendFailuresUnlogged++;
+            return;
+        }
+
+        string more = _udpSendFailuresUnlogged == 0 ? "" : $", and {_udpSendFailuresUnlogged} more since the last such line";
+        Console.Error.WriteLine($"[r{_id}] IOX-UDP-005 udp send failed with {Native.Errno(res)}{more}");
+        _udpSendFailuresUnlogged = 0;
+        _udpSendLogDueMs = NowMs + 1000;
     }
 
     private int AllocUdpSendSlot()
