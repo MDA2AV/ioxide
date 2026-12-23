@@ -215,16 +215,20 @@ internal static class UdpTests
             for (int second = 0; second < 3; second++)
             {
                 Thread.Sleep(second == 0 ? 0 : 1100);
-                foreach (string datagram in new[] { "fail", "then" })   // by the second answer, the reactor has seen the first one's sends fail
+                for (int pass = 0; pass < 2; pass++)
                 {
-                    client.Send(Encoding.ASCII.GetBytes(datagram));
-                    Assert.Equal(datagram, Encoding.ASCII.GetString(client.Receive(ref from)));
+                    Thread.Sleep(200 * pass);   // later in the same second, where nothing more is logged
+                    foreach (string datagram in new[] { "fail", "then" })   // by the second answer, the reactor has seen the first one's sends fail
+                    {
+                        client.Send(Encoding.ASCII.GetBytes(datagram));
+                        Assert.Equal(datagram, Encoding.ASCII.GetString(client.Receive(ref from)));
+                    }
                 }
 
                 string[] lines = stderr.Text.Split('\n').Where(line => line.Contains("IOX-UDP-005")).ToArray();
-                string since = second == 0 ? "" : $", and {failing - 1} more since the last such line";
+                string since = second == 0 ? "" : $"; {2 * failing - 1} other sends failed since the last such line";
                 Assert.True(lines.Length == second + 1 && lines[second].EndsWith($"(Invalid argument){since}"),
-                    $"in second {second}, {failing} failed sends logged: {string.Join(" / ", lines.Skip(second))}");
+                    $"in second {second}, {2 * failing} failed sends logged: {string.Join(" / ", lines.Skip(second))}");
             }
         });
 

@@ -571,7 +571,7 @@ public sealed unsafe partial class Reactor
             return;
         }
 
-        string more = _udpSendFailuresUnlogged == 0 ? "" : $", and {_udpSendFailuresUnlogged} more since the last such line";
+        string more = _udpSendFailuresUnlogged == 0 ? "" : $"; {_udpSendFailuresUnlogged} other sends failed since the last such line";
         Console.Error.WriteLine($"[r{_id}] IOX-UDP-005 udp send failed with {Native.Errno(res)}{more}");
         _udpSendFailuresUnlogged = 0;
         _udpSendLogDueMs = NowMs + 1000;
