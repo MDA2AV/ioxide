@@ -179,6 +179,9 @@ internal static unsafe class Ngtcp2
     [DllImport(Lib)] internal static extern nint iq_conn_close(
         nint conn, ulong appErrorCode, byte* dest, nuint destLen, ulong ts);
 
+    /// <summary>The alert this side's TLS refused the peer with (RFC 8446 6), or 0.</summary>
+    [DllImport(Lib)] internal static extern int iq_conn_tls_alert(nint conn);
+
     [DllImport(Lib)] internal static extern nint iq_conn_close_liberr(
         nint conn, int libError, byte* dest, nuint destLen, ulong ts);
 

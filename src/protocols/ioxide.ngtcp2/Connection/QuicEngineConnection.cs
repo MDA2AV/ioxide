@@ -364,11 +364,12 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     private void CloseFromEngine(int liberr)
     {
         // Draining and idle-close are normal lifecycle (the peer finished, or vanished and the
-        // idle timer reaped the connection); only genuine protocol/engine errors are worth a log line. A server writes
-        // none for a handshake that failed, as over TCP: any client can send one that does.
-        if (!IsQuietEnding(liberr) && (_handshakeDone || _engine is null))
+        // idle timer reaped the connection); only genuine protocol/engine errors are worth a log line. Of its handshakes
+        // a server writes one for those it refused, with why: a client can break off any number of them.
+        int alert = Ngtcp2.iq_conn_tls_alert(_conn);
+        if (!IsQuietEnding(liberr) && (_handshakeDone || _engine is null || alert != 0))
         {
-            Console.Error.WriteLine($"[ioxide.ngtcp2] IOX-NGTCP2-002 connection closed: {Ngtcp2.StrError(liberr)}");
+            Console.Error.WriteLine($"[ioxide.ngtcp2] IOX-NGTCP2-002 connection closed: {Ngtcp2.StrError(liberr)}{(alert == 0 ? "" : $" (TLS alert {alert})")}");
         }
 
         Teardown(WriteTransportFarewell(liberr));

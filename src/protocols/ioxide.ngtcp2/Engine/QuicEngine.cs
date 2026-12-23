@@ -398,7 +398,7 @@ public sealed unsafe class QuicEngine : IDisposable
             ReactorHandshakes handshakes = _handshakes.GetValue(reactor, static _ => new ReactorHandshakes());
 
             // Checked before the connection is built, which costs ~75 KB whether or not the packet is refused.
-            if (!StartsConnection(reactor, in datagram, handshakes))
+            if (!StartsConnection(reactor, in datagram, in dcid, handshakes))
             {
                 return null;
             }
@@ -422,11 +422,11 @@ public sealed unsafe class QuicEngine : IDisposable
     }
 
     // A client that has to prove its address, or that failed to, is answered here and has no connection.
-    private bool StartsConnection(Reactor reactor, in UdpDatagram datagram, ReactorHandshakes handshakes)
+    private bool StartsConnection(Reactor reactor, in UdpDatagram datagram, in QuicCid dcid, ReactorHandshakes handshakes)
     {
         Span<byte> answer = stackalloc byte[Ngtcp2.InitialAnswerLength];
         int length = CheckInitial(reactor, datagram.Payload, datagram.PeerAddr, datagram.PeerAddrLen,
-            requireToken: handshakes.Open >= OpenHandshakesBeforeRetry, answer);
+            requireToken: handshakes.Open >= OpenHandshakesBeforeRetry || dcid.Equals(handshakes.AskedOutOfOrder), answer);
 
         if (length > 0)
         {

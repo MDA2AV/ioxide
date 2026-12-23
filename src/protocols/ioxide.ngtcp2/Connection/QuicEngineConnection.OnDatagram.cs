@@ -42,6 +42,10 @@ public unsafe partial class QuicEngineConnection
         if (rv == Ngtcp2.NGTCP2_ERR_RETRY)
         {
             // A ClientHello in two packets whose second came first: ngtcp2 keeps it only for a client with a token.
+            if (_countedIn is not null)
+            {
+                _countedIn.AskedOutOfOrder = new QuicCid(payload.Slice(6, payload[5]));
+            }
             Teardown(WriteRetry(payload, peerAddr, peerAddrLen));
             return;
         }

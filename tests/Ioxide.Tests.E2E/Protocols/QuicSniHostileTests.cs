@@ -468,7 +468,7 @@ internal sealed class RawInitial : IDisposable
         KeyShare = [0x04, .. p.Q.X!, .. p.Q.Y!];
 
         _dcid = dcidLength == 0 ? [] : RandomNumberGenerator.GetBytes(dcidLength);
-        _token = tokenLength == 0 ? [] : RandomNumberGenerator.GetBytes(tokenLength);
+        _token = tokenLength == 0 ? [] : [0x36, .. RandomNumberGenerator.GetBytes(tokenLength - 1)];   // 0x36: ngtcp2's NEW_TOKEN
         DeriveKeys();
 
         _sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
@@ -547,13 +547,7 @@ internal sealed class RawInitial : IDisposable
                 return reply;
             }
 
-            // A datagram can coalesce several packets; only the Initial ones are readable here.
-            int off = 0;
-            while (off < n && TryOpen(buf.AsSpan(off, n - off), out byte[] payload, out int consumed))
-            {
-                Ingest(payload, reply, _crypto);
-                off += consumed;
-            }
+            ReadInitials(buf.AsSpan(0, n), reply);
 
             foreach ((byte type, byte[] body) in _crypto.TakeNew())
             {
@@ -578,6 +572,16 @@ internal sealed class RawInitial : IDisposable
         }
 
         return reply;
+    }
+
+    // A datagram can coalesce several packets; only the Initial ones are readable here.
+    internal void ReadInitials(ReadOnlySpan<byte> datagram, Reply reply)
+    {
+        while (!datagram.IsEmpty && TryOpen(datagram, out byte[] payload, out int consumed))
+        {
+            Ingest(payload, reply, _crypto);
+            datagram = datagram[consumed..];
+        }
     }
 
     private void Send(byte[] clientHello)
