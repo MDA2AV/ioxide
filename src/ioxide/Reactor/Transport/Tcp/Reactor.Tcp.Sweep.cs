@@ -18,12 +18,8 @@ public sealed unsafe partial class Reactor
     private readonly int _sendTimeoutMs;
 
     /// <summary>
-    /// Native.MonotonicMs, refreshed once per loop pass rather than read per completion.
-    ///
-    /// The stamps this feeds are read by a sweep that runs four times a second, so a clock good to
-    /// one batch of completions is far finer than anything that consumes it - while reading the
-    /// real one per CQE put a vDSO call on both the recv and the send hot path, three per request,
-    /// and measured as a 4-9% throughput cost on the small-response samples.
+    /// Native.MonotonicMs, refreshed once per loop pass rather than read per completion: the stamps this feeds are read
+    /// by a sweep that runs four times a second, while a read per CQE cost 4-9% of throughput on small responses.
     /// </summary>
     internal long NowMs = Native.MonotonicMs;
 
@@ -56,9 +52,11 @@ public sealed unsafe partial class Reactor
     /// </summary>
     /// <remarks>
     /// The pass is over this reactor's own connections, as many slots as it has held at once, and made
-    /// only when something on one needs it: one of the two clocks, or a parked recv waiting for the
-    /// buffers of the shared ring that connections their handler let go still hold. With a ring
-    /// per connection only those parked are looked at, as no other connection's buffers can serve them.
+    /// only when something on one needs it: one of the two clocks, accept balancing's count of the quiet
+    /// ones (CountQuiet), or a parked recv waiting for the buffers of the shared ring that connections
+    /// their handler let go still hold. With a ring per connection only those parked are looked at, as
+    /// no other connection's buffers can serve them. For the first two it reads a list of when each
+    /// connection next needs a check, and touches only those that are due.
     /// A write shutdown deferred behind a flush is not a reason either: those are in a queue of their
     /// own, looked at on every tick.
     /// </remarks>
@@ -87,53 +85,68 @@ public sealed unsafe partial class Reactor
             starved = false;   // nothing another connection holds can serve them
         }
 
-        if (!starved && _readTimeoutMs <= 0 && _sendTimeoutMs <= 0)
+        if (!starved && _readTimeoutMs <= 0 && _sendTimeoutMs <= 0 && _acceptFleet is null)
         {
             CloseCondemnedStarved();
             return;
         }
 
-        long now = Native.MonotonicMs;
+        CheckConnections(Native.MonotonicMs, starved);
+        CloseCondemnedStarved();
+    }
 
-        foreach (TcpConnection? conn in _slots.AsSpan(0, _slotsUsed))
+    // Those due for a check. All of them while a recv waits for a buffer: any may hold some for nobody.
+    private void CheckConnections(long now, bool starved)
+    {
+        Span<long> nextCheckMs = _nextCheckMs.AsSpan(0, _slotsUsed);
+        for (int slot = 0; slot < nextCheckMs.Length; slot++)
         {
-            if (conn is null)
+            if (now < nextCheckMs[slot] && !starved)
             {
                 continue;
             }
 
-            // A recv is waiting for a buffer, maybe its own, and this connection holds some for nobody.
-            if (starved && conn.HandlerReleased)
+            TcpConnection? conn = _slots[slot];
+            if (starved && conn is { HandlerReleased: true })
             {
                 ReturnReleasedBuffers(conn);
             }
-
-            if (conn.SweepClosed)
-            {
-                continue;
-            }
-
-            // Sending, so not waiting on the peer: only the send clock applies, and the read clock
-            // restarts once the flush is done. A flush call off the reactor can be caught here before it
-            // has armed, with the last flush's time still on the clock: it is not judged by that.
-            if (conn.FlushOutstanding)
-            {
-                conn.FlushSeenMs = now;
-                if (_sendTimeoutMs > 0 && conn.FlushArmed && now - Volatile.Read(ref conn.FlushArmedMs) > _sendTimeoutMs)
-                {
-                    TcpSweepClose(conn);
-                }
-                continue;
-            }
-
-            if (_readTimeoutMs > 0 && conn.WaitingOnPeer(out long sinceMs) && now - sinceMs > _readTimeoutMs)
-            {
-                TcpSweepClose(conn);
-            }
+            nextCheckMs[slot] = conn is null || conn.SweepClosed ? long.MaxValue : CheckConnection(conn, now);
         }
 
-        CloseCondemnedStarved();
+        if (_acceptFleet is not null)
+        {
+            PublishQuiet();
+        }
     }
+
+    // Closes the connection if one of its clocks has run out. Returns when it next needs a check: no sooner can one run out,
+    // as whatever happens until then restarts them, and one that is not running starts at NowMs at the soonest.
+    private long CheckConnection(TcpConnection conn, long now)
+    {
+        // Sending, so not waiting on the peer: only the send clock applies, and the read clock
+        // restarts once the flush is done. A flush call off the reactor can be caught here before it
+        // has armed, with the last flush's time still on the clock: it is not judged by that. Nor may
+        // it have anything to send, and then the read clock goes on as if it had not been.
+        bool sending = conn.FlushOutstanding;
+        bool armed = conn.FlushArmed;
+        bool waiting = conn.WaitingOnPeer(out long waitingSinceMs);
+
+        long sendEndsMs = EndsMs(armed ? Volatile.Read(ref conn.FlushArmedMs) : NowMs, _sendTimeoutMs);
+        long readEndsMs = EndsMs(waiting ? waitingSinceMs : NowMs, _readTimeoutMs);
+        if (sending ? armed && now > sendEndsMs : waiting && now > readEndsMs)
+        {
+            TcpSweepClose(conn);
+            return long.MaxValue;
+        }
+
+        // A handler can have ended the writing and read on: when it ends, the read clock counts from back then (WaitingOnPeer).
+        long nextMs = Math.Min(Math.Min(sendEndsMs, readEndsMs), EndsMs(conn.WriteShutdownMs, _readTimeoutMs));
+        return _acceptFleet is null ? nextMs : Math.Min(nextMs, CountQuiet(conn, now));
+    }
+
+    // Never, with the timeout off or before the clock has a start (0).
+    private static long EndsMs(long fromMs, int timeoutMs) => timeoutMs > 0 && fromMs > 0 ? fromMs + timeoutMs : long.MaxValue;
 
     // Incremental mode: a recv parked on a ring its handler filled and then let go of, which nobody will empty.
     private void ReturnStarvedBuffers()
@@ -165,33 +178,21 @@ public sealed unsafe partial class Reactor
     /// End one connection the sweep has condemned - and nothing more than that.
     /// </summary>
     /// <remarks>
-    /// shutdown() is what the PEER sees, and it is also what releases the connection: a
-    /// TcpConnection is held by two refs, the handler's and the reactor's, and the reactor's is
-    /// given up only when its outstanding operation completes. For an idle connection that is a
-    /// multishot recv against a peer saying nothing, which otherwise never completes; for a stalled
-    /// one it is a SEND the peer's closed window is holding, which otherwise never completes
-    /// either. Shutting the socket down ends both.
+    /// shutdown() is what the PEER sees, and it is also what releases the connection: the reactor's ref is given up only
+    /// when its outstanding operation completes, a multishot recv against a peer saying nothing or a SEND the peer's
+    /// closed window is holding, and shutting the socket down ends both. MarkClosed wakes a handler parked on a read or a
+    /// flush NOW, rather than one io_uring round trip later.
     ///
-    /// MarkClosed is what wakes a handler parked on a read or a flush NOW, with the closed state its
-    /// loop already knows how to handle, rather than one io_uring round trip later. The send being
-    /// timed out ends when shutdown() fails it: the slab is the kernel's until then.
+    /// It also cancels the connection's recv, because the shutdown alone doesn't always end it: a peer still sending
+    /// when the shutdown lands gets a reset, and the kernel can then leave a busy multishot recv uncompleted for good
+    /// (seen on 6.14, under a flood), holding the connection until the reactor stops. The cancel's -ECANCELED runs
+    /// CloseFromRecv, the same teardown the recv's own end runs. A recv that ended first leaves the cancel nothing to
+    /// find, and a recv that ends on its own afterwards is torn down instead of armed again (OnRecvEnded).
     ///
-    /// It also cancels the connection's recv, because the shutdown alone doesn't always end it. A peer still
-    /// sending when the shutdown lands gets a reset, and the kernel can then leave a multishot recv that was
-    /// busy at that moment uncompleted for good (seen on 6.14, under a flood). That holds the connection, its
-    /// descriptor and its slot until the reactor stops. The cancel's -ECANCELED runs CloseFromRecv, the same
-    /// teardown the recv's own end runs. A recv that ended first leaves the cancel nothing to find, and a recv
-    /// that ends on its own afterwards is torn down instead of armed again (OnRecvEnded).
-    ///
-    /// What this deliberately does NOT do is clear the table slot or release a ref. The teardown
-    /// those completions already run (CloseFromRecv, and the send path's res &lt;= 0 branch) is the
-    /// one that gets the refcount right, and it only runs once the kernel has finished with the
-    /// connection's slab. Releasing the reactor's ref here instead would let the connection reach
-    /// zero - and be recycled, with its slab freed or resized - while a SEND the kernel has not
-    /// given back still points into it.
-    ///
-    /// A parked recv (RearmStarvedRecvs) has no completion to wait for, and nothing to cancel, so
-    /// <see cref="TcpSweep"/> runs that teardown itself.
+    /// What this deliberately does NOT do is clear the table slot or release a ref: the teardown those completions run
+    /// (CloseFromRecv, and the send path's res &lt;= 0 branch) waits until the kernel has finished with the connection's
+    /// slab, which a release here could have recycled under a SEND still pointing into it. A parked recv has no
+    /// completion to wait for, so <see cref="TcpSweep"/> runs that teardown itself.
     /// </remarks>
     private void TcpSweepClose(TcpConnection conn)
     {

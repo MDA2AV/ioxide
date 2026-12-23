@@ -30,9 +30,7 @@ public sealed partial class Nghttp3Connection
             }
 
             // The stream is going away, so its streamed-response writer is done: hand it back to
-            // the pool. Without this the writer and its native staging block lived until the
-            // CONNECTION closed - one per response, which is what made a streamed response cost
-            // several times the memory of a buffered one.
+            // the pool, rather than keep it and its native staging block until the CONNECTION closes.
             if (item.Kind == QuicStreamEvent.StopSending && _writers.TryGetValue(item.StreamId, out Nghttp3ResponseWriter? stopped))
             {
                 stopped.OnPeerGone();   // never pulled again; a parked flush learns on this pass's drain

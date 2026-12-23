@@ -1,8 +1,8 @@
 <Project>
 
   <!--
-    Every shipped package under src/. Nothing else in the repo inherits this - tests, Playground,
-    bench and Research sit outside it on purpose.
+    Every shipped package under src/. Nothing else in the repo inherits this - tests, Playground
+    and bench sit outside it on purpose.
   -->
   <PropertyGroup>
     <!--

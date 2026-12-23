@@ -18,7 +18,7 @@ public sealed unsafe partial class Reactor
     private readonly bool _incremental;
 
     // Whether its connections have rings of their own (ServerConfig.Incremental), for as long as it lives: a connection
-    // routes what it hands back by this, not by its own IncrementalMode, which its recycle clears (#714).
+    // routes what it hands back by this, not by its own IncrementalMode, which its recycle clears.
     internal bool Incremental => _incremental;
 
     // Set by the first Run: a reactor runs once.
@@ -45,14 +45,14 @@ public sealed unsafe partial class Reactor
         // Set once the loop is entered, so Teardown can tell a failed start from a stop.
         bool ranLoop = false;
 
-        // Covers setup, not just the loop: OnStart is user code, and a throw from it used to leak
+        // Covers setup, not just the loop: OnStart is user code, and a throw from it would leak
         // the listener, the eventfd and both ring mappings.
         try
         {
 
-        // A kernel that refuses the ring is a fault the host must hear of too (#270), and the start it
+        // A kernel that refuses the ring is a fault the host must hear of too, and the start it
         // fails is torn down as any other: the thread is bound by now, and only the teardown unbinds it
-        // and closes the post queue, so that what is handed to the reactor ends as on a stopped one (#669).
+        // and closes the post queue, so that what is handed to the reactor ends as on a stopped one.
         _ring = Ring.Create(_ringEntries);
 
         // Transports, each a no-op unless configured: TCP listeners, UDP sockets, the QUIC demux.
@@ -76,11 +76,12 @@ public sealed unsafe partial class Reactor
 
         // After OnStart, so a reactor that serves no TCP registers nothing. Whenever TCP is on, clocks
         // or not: the sweep re-arms accepts paused on a lack of descriptors and makes the write shutdowns
-        // deferred behind a flush, and walks the table only when a clock is set or a recv is starved of the
-        // shared ring's buffers.
-        if (_tcpEnabled)
+        // deferred behind a flush, and walks the table only when a clock is set, accepts are balanced, or a recv
+        // is starved of the shared ring's buffers.
+        if (_config.Tcp is not null)
         {
             AddTicker(TcpSweep);
+            JoinAcceptFleet();
         }
 
         StartTicker();
@@ -90,6 +91,8 @@ public sealed unsafe partial class Reactor
         }
         catch (Exception e) when (OnFault is not null)
         {
+            LeaveAcceptFleet();   // first: no socket is handed to it while OnFault runs
+
             // A refused ring takes no op from here on, from OnFault on this thread either, where one would reach no ring.
             if (_ring is null)
             {
@@ -166,6 +169,10 @@ public sealed unsafe partial class Reactor
     {
         RunStoppers();
         CloseTcpListeners();
+        if (_loopOver)
+        {
+            CloseQueuedAccepts();   // until then the loop dispatches them
+        }
         CloseTcpConnections();
         TeardownQuic();
         CloseUdpFds();
@@ -195,6 +202,7 @@ public sealed unsafe partial class Reactor
         // A faulted loop never set it: UdpSendTo sends directly from here, as the ring may never be submitted again.
         _stopRequested = true;
         _loopOver = true;   // nor does TcpSweepClose cancel a recv: the ring may take no more SQEs
+        LeaveAcceptFleet();
         CloseAll();
 
         // Taken away before it is closed, and its writers waited out: closing under one would
@@ -223,10 +231,10 @@ public sealed unsafe partial class Reactor
         UnregisterSharedBufRings();
 
         // The ring goes either way, its memory with it. When the start failed its number does not: releasing that
-        // mid-run kills an unrelated live connection - #242, whose bisect found the damage is the number being handed
-        // out again, not the ring teardown. So /dev/null takes the ring's place at the number, and a host that retries
-        // a failed start is left a /dev/null descriptor per attempt rather than a ring (#573). A ring the kernel refused
-        // was never made: there is nothing to free and no number to keep.
+        // mid-run kills an unrelated live connection, the damage being the number handed out again, not the ring
+        // teardown. So /dev/null takes the ring's place at the number, and a host that retries a failed start is left a
+        // /dev/null descriptor per attempt rather than a ring. A ring the kernel refused was never made: there is nothing
+        // to free and no number to keep.
         if (startFailed)
         {
             _ring?.DisposeKeepingNumber();
@@ -236,7 +244,7 @@ public sealed unsafe partial class Reactor
             _ring.Dispose();
         }
 
-        // Pooled connections are past their last send (#250) and their incremental ring is unregistered.
+        // Pooled connections are past their last send and their incremental ring is unregistered.
         while (_pool.TryPop(out TcpConnection? pooled))
         {
             pooled.Dispose();
@@ -263,7 +271,7 @@ public sealed unsafe partial class Reactor
         DrainStoppedPosts();
         DrainStoppedOps();
 
-        // After all that could still run here, since until then a handshake may read a TLS service's contexts (#543).
+        // After all that could still run here, since until then a handshake may read a TLS service's contexts.
         foreach (TlsService service in _tlsServices ?? [])
         {
             service.Free();

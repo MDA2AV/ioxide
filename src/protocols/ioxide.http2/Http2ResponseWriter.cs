@@ -12,12 +12,9 @@ namespace ioxide.http2;
 /// copy or a framework's response sink already writes into, so streaming through it needs no
 /// adapter.
 ///
-/// The difference from the HTTP/3 writer is flow control. QUIC gives each stream its own
-/// transport-level credit; HTTP/2 multiplexes every stream onto one TCP connection and tracks
-/// TWO windows - one per stream, one for the connection - so a flush can be blocked by either.
+/// A flush can be held back by two flow-control windows, the stream's and the connection's:
 /// <see cref="FlushAsync"/> waits for a WINDOW_UPDATE rather than failing, which is what makes a
-/// response longer than the peer's window possible at all. The buffered path hands whatever its
-/// windows cannot take yet to one of these, so it waits the same way.
+/// response longer than the peer's window possible at all.
 /// </summary>
 /// <remarks>One caller at a time, on any thread, though <see cref="ResetStreamAsync"/> may cut in: what reaches the connection runs on its reactor.</remarks>
 public sealed class Http2ResponseWriter : IBufferWriter<byte>

@@ -25,8 +25,7 @@ public sealed unsafe partial class Reactor
 
             // The transient three, which the loop carries on from: a signal, the kernel short of
             // resources, and overflow entries it could not flush - the CQ drain below is what EBUSY
-            // wants anyway. Until #220 this could never match (the wrapper returned -1 for every
-            // failure), so the first signal delivered to a reactor thread ended it.
+            // wants anyway.
             //
             // Anything else is a lifecycle or programming error. Throwing rather than breaking,
             // because a reactor that vanishes while the process reports healthy is the worst of
@@ -44,6 +43,10 @@ public sealed unsafe partial class Reactor
 
             // Picked once a batch, not per CQE, so no completion pays for the mode test.
             uint ready = _ring.CqReady();
+            if (_acceptFleet is not null)
+            {
+                PublishBehind(ready);
+            }
             if (_incremental)
             {
                 for (uint i = 0; i < ready; i++)

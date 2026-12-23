@@ -16,7 +16,6 @@ internal sealed class PgScram
     private readonly string _password;
     private readonly string _clientNonce;
     private string _clientFirstBare = "";
-    private string _serverFirst = "";
     private byte[] _saltedPassword = [];
 
     public PgScram(string password)
@@ -35,8 +34,6 @@ internal sealed class PgScram
     /// <summary>Consume server-first-message, produce client-final-message (with proof).</summary>
     public string ClientFinal(string serverFirst)
     {
-        _serverFirst = serverFirst;
-
         string? serverNonce = null, saltB64 = null;
         int iterations = 0;
         foreach (string part in serverFirst.Split(','))
@@ -61,7 +58,7 @@ internal sealed class PgScram
             32);
 
         string clientFinalNoProof = $"c=biws,r={serverNonce}";   // biws = base64("n,,")
-        string authMessage = $"{_clientFirstBare},{_serverFirst},{clientFinalNoProof}";
+        string authMessage = $"{_clientFirstBare},{serverFirst},{clientFinalNoProof}";
 
         byte[] clientKey = HMACSHA256.HashData(_saltedPassword, "Client Key"u8.ToArray());
         byte[] storedKey = SHA256.HashData(clientKey);

@@ -15,11 +15,8 @@ public sealed partial class Http3Connection
     private readonly List<TaskCompletionSource> _capacityWaiters = [];
 
     /// <summary>True once the connection can no longer make progress; a parked writer gives up.</summary>
-    // Includes the connection going away, not just an h3 protocol error. A streamed response
-    // parks on this when the peer stops reading - and _fatal alone is never set by a teardown, so
-    // after the connection died CanQueueSend was permanently false, IsBroken permanently false, and
-    // the writer re-added a capacity waiter nothing would ever release. One leaked handler task,
-    // writer, staging buffer and connection graph per abandoned download.
+    // Includes the connection going away, not just an h3 protocol error: a writer parked on send
+    // capacity is released by nothing else.
     internal bool IsBroken => _fatal || _peerGone;
 
     /// <summary>

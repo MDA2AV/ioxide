@@ -33,6 +33,7 @@ internal static class Program
         SlotTests.Register(runner);
         PooledReturnTests.Register(runner);
         HandlerRefTests.Register(runner);
+        AcceptBalanceTests.Register(runner);
         RingPoolTests.Register(runner);
         PipeReaderContractTests.Register(runner);
         WriteContractTests.Register(runner);
@@ -43,6 +44,7 @@ internal static class Program
         PipeValidityTests.Register(runner);
         TcpTimeoutTests.Register(runner);
         AcceptExhaustionTests.Register(runner);
+        AcceptedSocketTests.Register(runner);
         ExecInheritanceTests.Register(runner);
         ReactorSetupTeardownTests.Register(runner);
         PostTests.Register(runner);

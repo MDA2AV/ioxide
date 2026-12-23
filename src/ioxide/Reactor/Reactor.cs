@@ -33,6 +33,7 @@ public sealed unsafe partial class Reactor
     // across the process, so a table by descriptor is as long as the highest one open anywhere, on every
     // reactor, for the few that are its own. This one is as long as the most it has held at once.
     private TcpConnection?[] _slots = new TcpConnection?[1024];
+    private long[] _nextCheckMs = new long[1024];      // for each slot, until when the sweep need not check its connection
     private int _slotsUsed;                            // handed out at least once; the table is empty past it
     private readonly Stack<int> _freeSlots = new();    // the last one freed is the first one taken
 
@@ -43,7 +44,6 @@ public sealed unsafe partial class Reactor
     // TcpOptions.SendWaitAll as op_flags, bound per connection at accept (TcpConnection.SendOpFlags).
     private readonly uint _sendOpFlags;
 
-    private readonly ushort _port;
     private readonly uint _ringEntries;
     private readonly uint _recvBufferSize;
 
@@ -74,9 +74,8 @@ public sealed unsafe partial class Reactor
     private ushort _bufRingTail;
 
     // Transport settings resolved once. _tcp / _udp are always non-null so the sizing knobs stay
-    // readable; _tcpEnabled records whether the config actually asked for TCP.
+    // readable; _config.Tcp records whether the config actually asked for TCP.
     private readonly TcpOptions _tcp;
-    private readonly bool _tcpEnabled;
     private readonly UdpOptions _udp;
 
     // TcpConnection pool, reactor-thread-only. PoolMax × WriteSlabSize × ReactorCount bounds
@@ -96,7 +95,7 @@ public sealed unsafe partial class Reactor
     private readonly int _recvQueueResumeAt;
     internal int RecvQueueResumeAt => _recvQueueResumeAt;
 
-    // Incremental-mode sizing (see Reactor.Incremental.cs).
+    // Incremental-mode sizing (see Reactor.Loop.Incremental.cs).
     private readonly int  _maxConnections;       // one bgid per active connection
     private readonly int  _connBufRingEntries;
     private readonly uint _incRecvBufferSize;
@@ -119,16 +118,14 @@ public sealed unsafe partial class Reactor
         _id = id;
         _config = config;
 
-        _tcpEnabled = config.Tcp is not null;
         _tcp = config.Tcp ?? new TcpOptions();
         _udp = config.Udp ?? new UdpOptions();
 
-        _port = _tcp.Port;
         _ringEntries = config.RingEntries;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(config.OpSlots);
 
         // Here rather than at first use, which for most of these is the first accept, inside CQE
-        // dispatch, where a bad value ends or hangs the reactor (#102).
+        // dispatch, where a bad value ends or hangs the reactor.
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_tcp.WriteSlabSize, "config.Tcp.WriteSlabSize");
         if (config.Incremental is { } incremental)
         {
@@ -207,11 +204,13 @@ public sealed unsafe partial class Reactor
             if (_slotsUsed == _slots.Length)
             {
                 Array.Resize(ref _slots, _slotsUsed * 2);
+                Array.Resize(ref _nextCheckMs, _slotsUsed * 2);
             }
             slot = _slotsUsed++;
         }
         conn.Slot = slot;
         _slots[slot] = conn;
+        _nextCheckMs[slot] = 0;
     }
 
     // Out of the table, so no completion finds it. It keeps its slot until Recycle frees it.
@@ -241,7 +240,7 @@ public sealed unsafe partial class Reactor
     {
         WriteBufRingEntry(_bufRing, _bufRingTail & _bufRingMask, _bufSlab, _recvBufferSize, bid);
         _bufRingTail++;
-        _returnedBuffers++;   // lets the loop restart a recv parked on -ENOBUFS for it (#93)
+        _returnedBuffers++;   // lets the loop restart a recv parked on -ENOBUFS for it
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

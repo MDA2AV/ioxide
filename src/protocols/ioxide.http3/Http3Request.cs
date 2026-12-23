@@ -43,8 +43,8 @@ public sealed class Http3Request
     // The body as it arrives, for a handler that takes a body reader - which is how it is handed one.
     internal Http3BodyReader? BodyReader { get; set; }
 
-    // --- assembly (reactor thread; same arena/ranges design as the nghttp3 layer: only offsets
-    //     are recorded while the arena can still grow, memories materialize at Freeze) ---
+    // --- assembly, on the reactor: only offsets are recorded while the arena can still grow, and
+    //     the memories are made at Freeze ---
 
     internal byte[] Arena = [];
     internal int ArenaUsed;
