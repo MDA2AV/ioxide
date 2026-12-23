@@ -61,6 +61,8 @@ public sealed partial class Nghttp3Connection
             return;
         }
 
+        // Asked before the read: that one can end the body, and take its sink away.
+        bool paced = _sinks.ContainsKey(item.StreamId);
         long readResult;
         _bodyBytes = 0;
         ReadOnlySpan<byte> payload = item.AsSpan();   // covers arena-backed and pooled items alike
@@ -81,7 +83,7 @@ public sealed partial class Nghttp3Connection
 
         // Paced stream: readResult is nghttp3's creditable share of these bytes (framing/QPACK overhead,
         // excluding DATA payload - that credits as the handler consumes it from the sink).
-        if (readResult > 0 && _sinks.ContainsKey(item.StreamId))
+        if (readResult > 0 && paced)
         {
             _quicConnection.ConsumeStreamData(item.StreamId, readResult);
         }

@@ -97,6 +97,7 @@ internal static class Program
         EarlyAnswerTests.Register(runner);
         Http3EarlyAnswerTests.Register(runner);
         QuicStreamingCreditTests.Register(runner);
+        H3CreditTests.Register(runner);
         Http3BodyTests.Register(runner);
         Http3RequestReuseTests.Register(runner);
         H3BodyModeTests.Register(runner);
