@@ -175,6 +175,37 @@ internal static class Nghttp3HeldBackTests
             AssertOpen(quic, run);
         });
 
+        runner.Test("nghttp3/held back: a handler that ends while its upload's trailers wait has what they hold back credited once, whether their entry comes or not", () =>
+        {
+            foreach (bool entryComes in new[] { true, false })
+            {
+                var quic = new RecordingQuic();
+                var end = new TaskCompletionSource();
+                var connection = new Nghttp3Connection(quic, new Nghttp3Options { QpackDynamicTableCapacity = 4096, QpackBlockedStreams = 100 });
+                Task run = connection.RunAsync(async (_, reader) =>
+                {
+                    await reader.ReadAsync();
+                    await end.Task;
+                    return Nghttp3Response.Text("ok");
+                });
+                Feed(quic, EncoderStream, Table, fin: false);
+                Feed(quic, 0, [.. Headers(Get), .. More], fin: false);
+                Feed(quic, 0, Headers([0x02, 0x00, 0x80], prefixed: true), fin: false);
+                Feed(quic, 0, [0x21, .. Varint(Piece), .. new byte[Piece]], fin: false);   // a reserved frame, which may come anywhere
+                Assert.True(StreamsPacedToTheirEnd(connection)[0].Held >= Piece, "control: the trailers held nothing back");
+
+                end.SetResult();
+                Assert.True(quic.Sent.Any(s => s is { StreamId: 0, Fin: true }), "control: the handler did not end");
+                if (entryComes)
+                {
+                    Feed(quic, EncoderStream, Entry, fin: false);
+                }
+                Event(quic, QuicStreamEvent.Closed);
+                AssertCreditedOnce(quic);
+                AssertOpen(quic, run);
+            }
+        });
+
         runner.Test("nghttp3/held back: control: a request that waits for nothing is neither paced nor credited here, however it is cut", () =>
         {
             foreach (int size in new[] { 1, 7, 1200, 100_000 })
