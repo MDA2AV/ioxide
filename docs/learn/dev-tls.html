@@ -189,7 +189,7 @@ if (kernel)
     from the server traffic secret with RFC 8446 HKDF-Expand-Label (the 12-byte TLS 1.3 nonce is split
     into the kernel's salt[4] + iv[8]; the record sequence stays 0, valid because tickets are off),
     then <code>setsockopt(SOL_TLS, TLS_TX, &amp;cryptoInfo)</code> installs the keys. All key material -
-    the derived key/iv, the crypto-info struct, and the captured secret - is zeroed in a
+    the derived key/iv, the crypto-info struct, and the copy of the secret it is given - is zeroed in a
     <code>finally</code> with <code>CryptographicOperations.ZeroMemory</code> once programmed.
     <code>EnableRx</code> is the same dance for the receive keys, taking the record sequence the
     handshake already consumed (the sequence is part of the AEAD nonce, so it cannot be guessed).

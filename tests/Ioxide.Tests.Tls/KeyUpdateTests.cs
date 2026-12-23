@@ -140,6 +140,21 @@ internal static class KeyUpdateTests
                 }, skip: skip);
             }
 
+            // The socket takes our KeyUpdate and a part of the flush behind it: the rest goes on from there, under the next key.
+            runner.Test($"tls key update ({mode}): asked for ahead of one flush that the socket takes in parts, which arrives whole", () =>
+            {
+                const int Total = 6_000_000;
+                using RawTlsStream client = Connect(Start(Piped(pipe => Download(pipe, Total, Total, offReactor: false)), kernelTx), receiveBuffer: 32 * 1024);
+                client.KeyUpdate(requested: true);
+                client.Write("go"u8);
+                byte[] buffer = new byte[64 * 1024];
+                for (int got = 0; got < Total;)
+                {
+                    ReadPattern(client, buffer, ref got);
+                }
+                Assert.Equal(1, client.ServerKeyUpdates);
+            }, skip: skip);
+
             // Their key updates are cut short on the way, and the connection objects they leave serve the next clients.
             runner.Test($"tls key update ({mode}): clients that ask for new keys and vanish leave nothing to the next ones", () =>
             {
