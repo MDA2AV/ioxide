@@ -94,7 +94,7 @@ internal static class H3CreditTests
 
             // By a client that knows only what it may send, past a window of it: what is credited twice makes that more, and what
             // is never credited stops the uploads.
-            foreach ((bool reads, int body) in new[] { (true, 1000), (false, 5000) })
+            foreach ((bool reads, int body) in new[] { (true, 1000), (true, 5000), (false, 5000) })
             {
                 runner.Test($"h3 credit ({stack}): 1,200 uploads of {body} bytes, {(reads ? "read" : "answered unread")}, leave a connection's window as it was", () =>
                 {
@@ -106,7 +106,7 @@ internal static class H3CreditTests
                     Assert.True(client.CompleteHandshake(timeoutMs: 5000), "handshake did not complete");
 
                     byte[] upload = [.. Request, .. RawH3Client.DataFrameHeader(body), .. new byte[body]];
-                    ulong window = client.Window, widest = window;
+                    ulong window = client.Window, widest = window, widestLater = 0;
                     for (int sent = 0; sent < 1200; sent++)
                     {
                         long stream = client.TryOpenBidi();
@@ -119,8 +119,11 @@ internal static class H3CreditTests
                         }
                         Assert.True(answered, $"upload {sent} was not answered");
                         widest = Math.Max(widest, client.Window);
+                        widestLater = sent < 600 ? 0 : Math.Max(widestLater, client.Window);
                     }
                     Assert.Equal(window, widest);
+                    // Smaller by less than one upload, which can be on its way when the server opens the window.
+                    Assert.True(widestLater + (ulong)upload.Length > window, $"a window of {window} bytes was {widestLater} at most in the second half of the uploads");
                 });
             }
         }

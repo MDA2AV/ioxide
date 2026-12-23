@@ -17,7 +17,7 @@ namespace ioxide.http3;
 /// Backpressure is real, not buffered-and-prayed: the request stream is flow-control paced, and
 /// each chunk is credited back to the peer's window only as it is handed to the handler - a slow
 /// consumer freezes the window and the PEER stops sending, so the sink never holds more than a
-/// window's worth (256 KB by engine default).
+/// window's worth (256 KB by engine default) on top of what came with the request's fields.
 ///
 /// Contract: single consumer, on any thread (a read made off the reactor is served on it), and each
 /// ReadAsync invalidates the previous chunk's memory (its pooled buffer is recycled).

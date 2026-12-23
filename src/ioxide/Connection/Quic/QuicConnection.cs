@@ -126,8 +126,8 @@ public abstract class QuicConnection : IValueTaskSource<QuicRecvSnapshot>
     /// Pace a stream's receive window: the engine stops auto-crediting flow control for its bytes,
     /// so the peer can send at most a window's worth beyond what <see cref="ConsumeStreamData"/>
     /// has credited - real backpressure for slow consumers. It holds for what arrives after the call:
-    /// what is queued of the stream by then was credited on arrival. Before the stream's first byte
-    /// the call does nothing. Reactor thread only.
+    /// what is queued of the stream by then was credited on arrival. On a stream the peer has yet to
+    /// start, the call does nothing. Reactor thread only.
     /// </summary>
     public virtual void SetStreamPaced(long streamId, bool paced) { }
 
