@@ -21,8 +21,7 @@ using Playground.Shared;
 //  the opposite mechanism. nghttp3 owns the framing, so it PULLS body bytes when it is ready to
 //  emit DATA - a flush here means nghttp3 has taken the chunk, not that it is on the wire.
 //
-//  No "/feed" here, unlike the managed twin: an endless response does not work on this stack -
-//  nothing reaches the wire and the reactor stops serving. Every route below is bounded.
+//  Every route below is bounded. Playground/Http3/Nghttp3Response has an endless one, "/feed".
 //
 //      dotnet run -c Release --project Playground/Http3/Nghttp3StreamedBoth
 //      curl --http3-only -k https://127.0.0.1:8443/          # chunked download

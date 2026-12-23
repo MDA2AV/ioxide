@@ -132,8 +132,12 @@ public sealed partial class Nghttp3Connection
     // because no loop is running to do it.
     private bool _inStreamedDrain;
 
+    // A drain was asked for. While one is running, that makes it go round once more.
+    private bool _drainAsked;
+
     private void DrainStreamed()
     {
+        _drainAsked = true;
         if (_inStreamedDrain)
         {
             return;   // already draining; the loop below picks up whatever was just staged
@@ -152,13 +156,13 @@ public sealed partial class Nghttp3Connection
 
     /// <summary>
     /// Drive egress for a writer that resumed OUTSIDE the read pass - after a file read, a database
-    /// call, an upstream response. Inside the pass this does nothing, because the drain loop is
-    /// already running and will pump what was just staged; that path stays exactly as it was, which
-    /// is what keeps a one-chunk response from paying a reactor round trip it does not need.
+    /// call, an upstream response. Inside the pass the drain loop is already running, and goes round
+    /// once more to pump what was just staged, which is what keeps a one-chunk response from paying
+    /// a reactor round trip it does not need.
     /// </summary>
     internal void PumpIfOutsidePass()
     {
-        if (!_inStreamedDrain && !_protocolFailed)
+        if (!_protocolFailed)
         {
             DrainStreamed();
         }
@@ -166,31 +170,17 @@ public sealed partial class Nghttp3Connection
 
     private void DrainStreamedCore()
     {
-        while (!_protocolFailed)
+        while (_drainAsked && !_protocolFailed)
         {
+            _drainAsked = false;
             ApplyPendingResumes();
-            bool produced = PumpEgress();
+            PumpEgress();
 
-            bool parked = _passWaiters.Count > 0;
-
-            // Resumes the handlers inline: each runs on to its next flush, stages a chunk and
-            // parks again, all before this returns. So by the time the loop comes round there is
-            // either new work to pump or nothing left to do.
+            // Resumes the handlers inline: each runs on to its next flush, stages a chunk, which asks
+            // for another round, and parks again, all before this returns. With nothing new staged the
+            // next step needs the PEER - an ack to free send retention - so hand the reactor back:
+            // that ack wakes this again.
             ReleasePassWaiters();
-
-            if (!parked && _pendingResumes.Count == 0)
-            {
-                return;   // nothing streaming: back to waiting on the peer
-            }
-
-            // A pump that moved nothing means the next step needs the PEER - an ack to free send
-            // retention, or a window update. Spinning here would hold the reactor thread against a
-            // client that has gone away; hand it back, and the outer loop wakes this again on the
-            // next datagram.
-            if (!produced)
-            {
-                return;
-            }
         }
     }
 
@@ -450,6 +440,7 @@ public sealed partial class Nghttp3Connection
         }
 
         writer.OnPull(out byte* chunk, out nuint chunkLength, out bool finished);
+        _streamDeferred = chunkLength == 0 && !finished;
 
         *buffer = chunk;
         *length = chunkLength;
