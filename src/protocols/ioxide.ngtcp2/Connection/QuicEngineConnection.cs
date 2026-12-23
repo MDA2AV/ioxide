@@ -129,13 +129,17 @@ public unsafe partial class QuicEngineConnection : QuicConnection
     /// </summary>
     public Action? HandshakeCompleted { get; set; }
 
-    public QuicEngineConnection(QuicEngine engine)
+    // One packet can end all the streams a client may have open, 100 of each direction, and an end is up to three items:
+    // our reset of it, the client's, and the close. A connection whose queue overflows is closed.
+    private const int RecvQueueEntries = 512;
+
+    public QuicEngineConnection(QuicEngine engine) : base(RecvQueueEntries)
     {
         _engine = engine;
     }
 
     /// <summary>Client-side connection; <see cref="QuicClientEngine.Connect"/> builds these.</summary>
-    public QuicEngineConnection(QuicClientEngine clientEngine)
+    public QuicEngineConnection(QuicClientEngine clientEngine) : base(RecvQueueEntries)
     {
     }
 

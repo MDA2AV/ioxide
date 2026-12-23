@@ -15,8 +15,10 @@ internal static class H3UnansweredTests
     private const ulong H3RequestRejected = 0x010b;
     private const ulong H3RequestCancelled = 0x010c;
 
-    // The request streams the transport lets a client have open.
-    private const int Limit = 100;
+    // The request streams the transport lets a client have open, and the requests that may wait for an answer: a client
+    // that cancels all of its streams can ask for as many again.
+    private const int Streams = 100;
+    private const int Limit = 2 * Streams;
 
     public static void Register(Runner runner)
     {
@@ -27,7 +29,7 @@ internal static class H3UnansweredTests
             bool reader = withReader, writer = withWriter;
             string form = $"{stack}/unanswered ({(reader ? "a body reader" : "the whole request")}, {(writer ? "a response writer" : "a whole response")})";
 
-            runner.Test($"{form}: a request its client cancels counts until its handler ends: behind 100 of them a new one is reset with H3_REQUEST_REJECTED, and once one ends the next is served", () =>
+            runner.Test($"{form}: a request its client cancels counts until its handler ends: behind 200 of them a new one is reset with H3_REQUEST_REJECTED, and once one ends the next is served", () =>
             {
                 var rig = new Rig(stack, reader, writer);
                 string[] endings = !writer ? ["returns", "throws", "answers null"]
@@ -73,15 +75,15 @@ internal static class H3UnansweredTests
                 var rig = new Rig(stack, reader, writer);
                 for (int round = 0; round < 3; round++)
                 {
-                    long[] streams = [.. Enumerable.Range(0, Limit).Select(_ => rig.Ask())];
-                    Assert.True(streams.All(rig.Running.ContainsKey), $"round {round}: only {streams.Count(rig.Running.ContainsKey)} of {Limit} reached the handler");
+                    long[] streams = [.. Enumerable.Range(0, Streams).Select(_ => rig.Ask())];
+                    Assert.True(streams.All(rig.Running.ContainsKey), $"round {round}: only {streams.Count(rig.Running.ContainsKey)} of {Streams} reached the handler");
                     foreach (long stream in streams)
                     {
                         rig.End(stream, writer ? "completes" : "returns");
                         rig.Close(stream);
                     }
                 }
-                Assert.Equal(writer ? 3 * Limit : 0, rig.Running.Count);
+                Assert.Equal(writer ? 3 * Streams : 0, rig.Running.Count);
                 Assert.True(rig.Quic.Resets.Count == 0, $"{rig.Quic.Resets.Count} streams were reset, the first with 0x{rig.Quic.Resets.FirstOrDefault().Code:x}");
                 rig.AssertOpen();
             });
@@ -104,7 +106,7 @@ internal static class H3UnansweredTests
                 for (long i = 0; i <= Limit; i++)
                 {
                     Feed(quic, i * 4, Headers(Get), fin: true);
-                    Cancel(quic, i * 4);
+                    Cancel(quic, i * 4, whole: true);
                 }
                 Assert.Equal(Limit, served);
                 Assert.True(quic.Resets.SequenceEqual([(Limit * 4L, H3RequestRejected)]), $"expected the last stream alone reset with H3_REQUEST_REJECTED, got [{string.Join(", ", quic.Resets)}]");
@@ -129,7 +131,7 @@ internal static class H3UnansweredTests
             });
             Feed(quic, 0, Headers(Get), fin: true);
             Assert.True(!ended, "control: the end did not wait, so this proves nothing");
-            Cancel(quic, 0);
+            Cancel(quic, 0, whole: true);
             Assert.True(ended, "the client cancelled, and the handler still waits to send it an end");
         });
 
@@ -153,10 +155,10 @@ internal static class H3UnansweredTests
         });
     }
 
-    // What the transport reports of a request its client cancels.
-    private static void Cancel(RecordingQuic quic, long stream)
+    // What the transport reports of a request its client cancels: no reset of one that had arrived whole.
+    private static void Cancel(RecordingQuic quic, long stream, bool whole)
     {
-        foreach (QuicStreamEvent kind in new[] { QuicStreamEvent.Reset, QuicStreamEvent.StopSending, QuicStreamEvent.Closed })
+        foreach (QuicStreamEvent kind in (QuicStreamEvent[])[.. whole ? [] : new[] { QuicStreamEvent.Reset }, QuicStreamEvent.StopSending, QuicStreamEvent.Closed])
         {
             Assert.True(quic.EnqueueStreamEvent(stream, kind, H3RequestCancelled), "the recv ring rejected the item");
         }
@@ -199,7 +201,7 @@ internal static class H3UnansweredTests
             return stream;
         }
 
-        public void Cancel(long stream) => H3UnansweredTests.Cancel(Quic, stream);
+        public void Cancel(long stream) => H3UnansweredTests.Cancel(Quic, stream, whole: !_withReader);
 
         public void Close(long stream)
         {

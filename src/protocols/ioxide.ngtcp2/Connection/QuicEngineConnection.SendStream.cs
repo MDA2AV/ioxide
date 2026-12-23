@@ -20,13 +20,14 @@ public unsafe partial class QuicEngineConnection
         public long End;       // queued up to this offset
         public bool Fin;       // fin follows the last queued byte
         public bool FinSent;
+        public bool AnswersWhole;   // the peer's fin was in when ours was queued
         public bool Dead;      // reset/refused: stop feeding; chunks freed at stream close
         public bool Pending;   // in the replay list
 
         public void Reset()
         {
             Base = Sent = End = 0;
-            Fin = FinSent = Dead = Pending = false;
+            Fin = FinSent = AnswersWhole = Dead = Pending = false;
         }
     }
 
@@ -75,9 +76,10 @@ public unsafe partial class QuicEngineConnection
             return;
         }
 
+        bool answersWhole = false;
         if (fin)
         {
-            SettleResponse(streamId);
+            answersWhole = SettleResponse(streamId);
             if (!_inEngineCycle)
             {
                 ApplyKeepAlive();
@@ -103,6 +105,7 @@ public unsafe partial class QuicEngineConnection
             _outRetained += data.Length;
         }
         os.Fin |= fin;
+        os.AnswersWhole |= answersWhole;
 
         if (_outRetained >= _maxSendRetention)
         {

@@ -67,8 +67,9 @@ public sealed partial class Http3Connection
     private const int MaxPooledRequests = 32;
 
     // The transport lets a client have 100 requests open, but the stream of one it cancels closes while the handler
-    // runs on or the answer waits its turn. So these count too: past as many, a new request is refused.
-    private const int MaxUnanswered = 100;
+    // runs on or the answer waits its turn. So these count too, and a new request past this many is refused: twice the
+    // 100, as a client that cancels all it has open, a browser leaving a page, asks for as many again at once.
+    private const int MaxUnanswered = 200;
     private int _parked;   // handlers that have yet to return their answer; those that stream theirs are in _writers
 
     private readonly List<long> _ready = [];
@@ -100,6 +101,7 @@ public sealed partial class Http3Connection
         public int HeadersLen;
 
         public bool Finished;                           // fin seen and processed, or the stream reset by this side
+        public bool Dispatched;                         // a handler has it, with its body still arriving
 
         // The stream was paced, so the engine credited none of what arrived since: the parser
         // credits whatever it does not hand to the reader. That includes what it drops after
@@ -138,6 +140,7 @@ public sealed partial class Http3Connection
             CarryLen = 0;
             Remaining = 0;
             Finished = false;
+            Dispatched = false;
             Paced = false;
         }
     }
@@ -308,6 +311,13 @@ public sealed partial class Http3Connection
             if (_unis.Remove(item.StreamId, out UniStream? uni) && uni.IsCritical)
             {
                 Fatal("critical stream closed", H3ClosedCriticalStream);
+            }
+
+            // Cut short, or reset before anything of it arrived: with no handler to answer it, its stream would stay open
+            // for good (RFC 9114 4.1).
+            if (item.Kind == QuicStreamEvent.Reset && (item.StreamId & 0x3) == 0x0 && dead is not { Dispatched: true })
+            {
+                _quicConnection.ResetStream(item.StreamId, H3RequestIncomplete);
             }
 
             // A response in flight that nothing more of will be sent: its handler learns at the next
@@ -727,7 +737,18 @@ public sealed partial class Http3Connection
     // A streamed body is still arriving after dispatch, so its stream stays in _requests until it
     // ends; an assembled one already has, and leaves the table here as a synchronous dispatch does.
     private bool TakeReady(long sid, [NotNullWhen(true)] out ReqStream? rs)
-        => _streamBodies ? _requests.TryGetValue(sid, out rs) : _requests.Remove(sid, out rs);
+    {
+        if (!_streamBodies)
+        {
+            return _requests.Remove(sid, out rs);
+        }
+        if (!_requests.TryGetValue(sid, out rs))
+        {
+            return false;
+        }
+        rs.Dispatched = true;
+        return true;
+    }
 
     private void DispatchReadyAsync(Func<Http3Request, ValueTask<Http3Response>> handler)
     {

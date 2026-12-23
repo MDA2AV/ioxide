@@ -12,8 +12,10 @@ public sealed partial class Nghttp3Connection
         // state alive and can feed the peer a confusing half-open response).
         if (item.Kind != QuicStreamEvent.Data)
         {
+            bool dispatched = false;
             if (_requests.Remove(item.StreamId, out Nghttp3Request? gone))
             {
+                dispatched = gone.Dispatched;
                 if (!gone.Dispatched || gone.HandlerDone)
                 {
                     if (!gone.Dispatched && _held.ContainsKey(item.StreamId))
@@ -59,6 +61,13 @@ public sealed partial class Nghttp3Connection
             {
                 Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-011 stream {item.Kind} handling failed: {Nghttp3.StrError(eventResult)}");
                 FailProtocol(eventResult);
+            }
+
+            // Cut short, or reset before anything of it arrived: with no handler to answer it, its stream would stay open
+            // for good (RFC 9114 4.1).
+            if (item.Kind == QuicStreamEvent.Reset && (item.StreamId & 0x3) == 0x0 && !dispatched)
+            {
+                _quicConnection.ResetStream(item.StreamId, H3RequestIncomplete);
             }
 
             return;

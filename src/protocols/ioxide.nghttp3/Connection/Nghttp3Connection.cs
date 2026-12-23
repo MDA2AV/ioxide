@@ -57,6 +57,9 @@ public sealed partial class Nghttp3Connection : IDisposable
     // RFC 9114 H3_MESSAGE_ERROR: what a malformed request that nghttp3 lets through is reset with.
     private const ulong H3MessageError = 0x10e;
 
+    // RFC 9114 H3_REQUEST_INCOMPLETE: what a request the client cut short is reset with.
+    private const ulong H3RequestIncomplete = 0x10d;
+
     // What the peer must be told, or null when there is nothing to tell it. Deliberately NOT
     // _protocolFailed: that flag also means "stop looping", and TearDownStreamed sets it on a
     // perfectly clean streamed response purely to unpark waiters. A connection that dies without a
@@ -145,8 +148,9 @@ public sealed partial class Nghttp3Connection : IDisposable
     private const int RequestPoolMax = 64;
 
     // The transport lets a client have 100 requests open, but the stream of one it cancels closes while its handler
-    // runs on. So handlers whose answer has not ended count too: past as many, a new request is refused.
-    private const int MaxUnanswered = 100;
+    // runs on. So handlers whose answer has not ended count too, and a new request past this many is refused: twice the
+    // 100, as a client that cancels all it has open, a browser leaving a page, asks for as many again at once.
+    private const int MaxUnanswered = 200;
     private int _unanswered;
 
     private readonly Nghttp3Options _options;

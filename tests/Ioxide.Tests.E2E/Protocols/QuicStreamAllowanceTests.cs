@@ -67,11 +67,11 @@ internal static class QuicStreamAllowanceTests
 
         // One packet can end every stream that is open: an ACK of all their answers, or of the resets that end the ones the
         // client cancelled, or the client's own resets of the uploads the server answered early (two items a stream). Each
-        // is an item in the connection's recv queue, which holds 256 and closes a connection that overflows it.
+        // is an item in the connection's recv queue, and a connection that overflows it is closed. H3CutShortTests has more.
         foreach (string way in new[] { "answered", "cancelled", "answered early" })
         {
             string how = way;
-            runner.Test($"quic: every stream a client may have open can end in one packet, {how}, and it opens as many again", () =>
+            runner.Test($"quic: every stream a client may have open can end in one packet, {how}, and it opens as many again, which are served", () =>
             {
                 int streams = 0;
                 var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -96,7 +96,7 @@ internal static class QuicStreamAllowanceTests
                             }
                             if (requests.Count == Volatile.Read(ref streams))   // all are in: their answers go out together
                             {
-                                foreach (long stream in how == "cancelled" ? [] : requests)
+                                foreach (long stream in how == "cancelled" && !asked.Task.IsCompleted ? [] : requests)
                                 {
                                     conn.SendStream(stream, "a"u8, fin: true);
                                     if (how == "answered early")
@@ -150,6 +150,16 @@ internal static class QuicStreamAllowanceTests
                     }
                 }
                 Assert.Equal(open, again);
+
+                Volatile.Write(ref streams, 1);
+                Assert.True(client.TrySendAll(4L * open, "q"u8.ToArray(), timeoutMs: 10_000), "the first of the new streams took nothing");
+                bool answered = false;
+                for (var waited = Stopwatch.StartNew(); !answered && waited.Elapsed < TimeSpan.FromSeconds(10);)
+                {
+                    client.Pump(waitMs: 1);
+                    client.TryGetEcho(4L * open, out _, out _, out answered);
+                }
+                Assert.True(answered, "the first of the new streams was not answered");
             });
         }
 
@@ -162,7 +172,7 @@ internal static class QuicStreamAllowanceTests
             // the peer's cumulative limit locally, so reaching stream id 4 * 139 on ONE
             // connection is itself proof the server replenished at least 40 times.
             const int Streams = 140;       // 100 initial window + 40 that need returned credit
-            const int MaxInFlight = 32;    // bounded so the server's 256-entry recv ring never floods
+            const int MaxInFlight = 32;    // bounded so the server's recv queue never floods
 
             var obs = new ServerObservations();
             (string certPath, string keyPath) = TestCert.Ensure();
@@ -477,6 +487,9 @@ internal sealed unsafe class CreditProbeClient : IDisposable
     /// <summary>Streams whose echo has arrived complete (server fin seen).</summary>
     public int FinCount { get; private set; }
 
+    /// <summary>The streams the server reset, with the code it gave.</summary>
+    public Dictionary<long, ulong> Resets { get; } = [];
+
     /// <summary>This client's own streams that closed fully (everything sent and acked).</summary>
     public int ClosedCount { get; private set; }
 
@@ -491,15 +504,16 @@ internal sealed unsafe class CreditProbeClient : IDisposable
         _udp.Connect(_server);
     }
 
-    public void Connect()
+    public void Connect(string alpn = "echo")
     {
         var cbs = new IqCallbacks
         {
             StructSize = (nuint)sizeof(IqCallbacks),
             OnStreamData = &OnStreamData,
             OnStreamClose = &OnStreamClose,
+            OnStreamReset = &OnStreamReset,
         };
-        _clientEngine = iq_client_engine_new_mtls("echo", null, null, cbs);
+        _clientEngine = iq_client_engine_new_mtls(alpn, null, null, cbs);
         Assert.True(_clientEngine != 0, "client engine init failed");
 
         Span<byte> local = stackalloc byte[16];
@@ -511,7 +525,7 @@ internal sealed unsafe class CreditProbeClient : IDisposable
         fixed (byte* l = local)
         fixed (byte* r = remote)
         {
-            _conn = iq_client_connect(_clientEngine, l, 16, r, 16, "localhost", "echo",
+            _conn = iq_client_connect(_clientEngine, l, 16, r, 16, "localhost", alpn,
                                       16, NowNs(), (void*)GCHandle.ToIntPtr(_self), null);
         }
         Assert.True(_conn != 0, "client connect failed");
@@ -537,6 +551,9 @@ internal sealed unsafe class CreditProbeClient : IDisposable
 
     /// <summary>As a client that no longer wants the answer: RESET_STREAM and STOP_SENDING, at the next <see cref="Pump"/>.</summary>
     public void Cancel(long sid) => iq_conn_shutdown_stream(_conn, sid, 0x10c);
+
+    /// <summary>As a client whose upload failed: RESET_STREAM alone, at the next <see cref="Pump"/>. The shim has no call for it, and its connection starts with ngtcp2's.</summary>
+    public void Reset(long sid) => Assert.True(ngtcp2_conn_shutdown_stream_write(*(nint*)_conn, 0, sid, 0x10c) == 0, $"stream {sid} could not be reset");
 
     /// <summary>
     /// Write the whole payload, with FIN unless told otherwise, pumping while the engine is congestion- or
@@ -690,6 +707,10 @@ internal sealed unsafe class CreditProbeClient : IDisposable
         self.ClosedCount++;
     }
 
+    [UnmanagedCallersOnly]
+    private static void OnStreamReset(void* user, long streamId, ulong appErrorCode)
+        => ((CreditProbeClient)GCHandle.FromIntPtr((nint)user).Target!).Resets[streamId] = appErrorCode;
+
     public void Dispose()
     {
         if (_conn != 0)
@@ -726,6 +747,7 @@ internal sealed unsafe class CreditProbeClient : IDisposable
 
     private const string Lib = "ioxide_ngtcp2";
     [DllImport(Lib)] private static extern int iq_conn_shutdown_stream(nint conn, long streamId, ulong appErrorCode);
+    [DllImport(Lib)] private static extern int ngtcp2_conn_shutdown_stream_write(nint conn, uint flags, long streamId, ulong appErrorCode);
     [DllImport(Lib)] private static extern nint iq_client_engine_new_mtls(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string alpn,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? certPath,

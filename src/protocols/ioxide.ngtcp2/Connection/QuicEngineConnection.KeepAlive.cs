@@ -24,7 +24,11 @@ public unsafe partial class QuicEngineConnection
         }
     }
 
-    private void SettleResponse(long streamId) => _owedStreams.Remove(streamId);
+    private bool SettleResponse(long streamId) => _owedStreams.Remove(streamId);
+
+    // The peer's FIN is in: a response is owed for it, or was when ours was queued.
+    private bool ArrivedWhole(long streamId)
+        => _owedStreams.Contains(streamId) || (_outStreams.TryGetValue(streamId, out OutStream? os) && os.AnswersWhole);
 
     // Outside ngtcp2's callbacks: at every engine cycle's end, and after a SendStream or ResetStream made outside one.
     private void ApplyKeepAlive()
