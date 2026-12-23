@@ -455,6 +455,7 @@ internal sealed unsafe class RawH3Client : IDisposable
     private bool _peerClosed;
     private ulong? _resetCode;
     private readonly List<byte> _received = [];
+    private readonly List<byte> _control = [];
     private bool _fin;
 
     /// <summary>Whether the peer ended the connection - the engine reports every terminal state.</summary>
@@ -462,6 +463,9 @@ internal sealed unsafe class RawH3Client : IDisposable
 
     /// <summary>The h3 frames the server has sent on the request stream.</summary>
     public byte[] Received => [.. _received];
+
+    /// <summary>What the server has sent on its control stream, the stream's type first (RFC 9114 6.2.1).</summary>
+    public byte[] Control => [.. _control];
 
     private static ulong NowNs() => (ulong)(System.Diagnostics.Stopwatch.GetTimestamp() *
                                             (1_000_000_000.0 / System.Diagnostics.Stopwatch.Frequency));
@@ -515,8 +519,12 @@ internal sealed unsafe class RawH3Client : IDisposable
         return false;
     }
 
+    /// <summary>Open the next request's stream; what follows of <see cref="Received"/>, a FIN and a reset is that stream's.</summary>
     public void OpenRequestStream()
     {
+        _received.Clear();
+        _fin = false;
+        _resetCode = null;
         _streamId = iq_client_open_bidi(_conn);
         Assert.True(_streamId >= 0, "failed to open the request stream");
     }
@@ -598,6 +606,7 @@ internal sealed unsafe class RawH3Client : IDisposable
     public bool TryWrite(ReadOnlySpan<byte> bytes, bool fin) => Write(bytes, fin, untilShut: true);
 
     private const int StreamShutWr = -219;   // NGTCP2_ERR_STREAM_SHUT_WR
+    private const long ServerControlStream = 3;   // its first unidirectional one, which both h3 stacks open for it
 
     private bool Write(ReadOnlySpan<byte> bytes, bool fin, bool untilShut)
     {
@@ -773,6 +782,10 @@ internal sealed unsafe class RawH3Client : IDisposable
         {
             self._received.AddRange(new ReadOnlySpan<byte>(data, (int)len));
             self._fin |= fin != 0;
+        }
+        else if (streamId == ServerControlStream)
+        {
+            self._control.AddRange(new ReadOnlySpan<byte>(data, (int)len));
         }
     }
 

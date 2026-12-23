@@ -559,6 +559,13 @@ int ih3_close_stream(ih3_conn *c, int64_t stream_id, uint64_t app_error)
     return rv;
 }
 
+/* Ask the client to leave: queue a GOAWAY whose id is past any stream's, so nothing is refused, on the
+ * control stream - the next writev drain carries it out. The connection serves on. */
+int ih3_submit_shutdown_notice(ih3_conn *c)
+{
+    return nghttp3_conn_submit_shutdown_notice(c->conn);
+}
+
 /* Graceful shutdown: queue the GOAWAY pair (shutdown notice + final bound) on the control
  * stream - the next writev drain carries it out - and start rejecting NEW request streams.
  * Streams already in flight are processed normally. */
