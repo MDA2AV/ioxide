@@ -277,8 +277,7 @@ public sealed unsafe class TcpConnectionPipeReader : PipeReader, IValueTaskSourc
             // whose header and body arrive in one recv), GetOffset over-counts by _headConsumed. Rebase
             // by the sequence start so consumed/examined stay consistent with the relative
             // _heldBytes/_examined counters below. Without this, _heldBytes underflows negative and the
-            // next ReadAsync parks forever waiting for bytes that already arrived (the hang seen on
-            // chunked request bodies, which read again for the terminating chunk).
+            // next ReadAsync parks forever waiting for bytes that already arrived.
             long startOffset = _lastSequence.GetOffset(_lastSequence.Start);
             consumedBytes = _lastSequence.GetOffset(consumed) - startOffset;
             examinedBytes = _lastSequence.GetOffset(examined) - startOffset;

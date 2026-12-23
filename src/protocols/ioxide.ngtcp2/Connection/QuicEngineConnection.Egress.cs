@@ -9,10 +9,8 @@ public unsafe partial class QuicEngineConnection
     // (MTU-full) datagrams under load, which is exactly the UDP_SEGMENT shape. A shorter datagram
     // may only END a batch (GSO semantics: equal segments, the last may be short). All datagrams
     // in a batch are this connection's, and the batch is flushed whenever the peer address moves
-    // (CbPathChange), so the destination is single for the life of a batch. That
-    // qualifier matters since migration landed: a connection can have more than one live path
-    // while one is being validated, and ngtcp2 addresses a PATH_RESPONSE to the path its
-    // challenge arrived on rather than to the current one.
+    // (CbPathChange), so the destination is single for the life of a batch - even while a path is
+    // being validated, when ngtcp2 addresses a PATH_RESPONSE to the path its challenge arrived on.
 
     private readonly byte[] _gsoBuf = new byte[63 * 1024];   // < 65507, the UDP payload ceiling
     private int  _gsoLen;
@@ -23,8 +21,7 @@ public unsafe partial class QuicEngineConnection
     /// <summary>
     /// Leaves an engine cycle. ngtcp2's frames have unwound by the time this runs, which is what
     /// makes both halves legal: flushing the coalesced GSO batch, and acting on a fault that was
-    /// recorded from inside a callback. Every entry into the engine ends here, so a callback has
-    /// exactly one way to ask for teardown and exactly one place where it happens.
+    /// recorded from inside a callback.
     /// </summary>
     private void EndEngineCycle()
     {

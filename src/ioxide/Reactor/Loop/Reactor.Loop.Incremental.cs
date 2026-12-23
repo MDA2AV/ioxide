@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using ioxide.utils;
 using static ioxide.Native;
@@ -35,7 +36,7 @@ public sealed unsafe partial class Reactor
     {
         if (_freeGids!.Count == 0)
         {
-            return false;   // at the gid cap (MaxConnections concurrent), where AllocGid would throw (#92)
+            return false;   // at the gid cap (MaxConnections concurrent), where AllocGid would throw
         }
 
         ushort gid = AllocGid();
@@ -111,7 +112,7 @@ public sealed unsafe partial class Reactor
         ushort tail = Volatile.Read(ref *(ushort*)(conn.BufRing + 14));
         WriteBufRingEntry(conn.BufRing, tail & conn.BufRingMask, conn.BufSlab, _incRecvBufferSize, bid);
         Volatile.Write(ref *(ushort*)(conn.BufRing + 14), (ushort)(tail + 1));
-        _starvedRingRefilled = true;   // lets the loop restart a recv parked on this ring (#93)
+        _starvedRingRefilled = true;   // lets the loop restart a recv parked on this ring
     }
 
     // Return queue payload: slot in the high 32 bits, gen in the next 16, bid in the low 16.
@@ -195,7 +196,7 @@ public sealed unsafe partial class Reactor
                 return;
 
             case KindTcpAccept:
-                OnTcpAcceptCompletion(low, cqe.res, more);
+                OnTcpAcceptCompletion(low, ref Unsafe.AsRef(in cqe).res, more);
                 return;
 
             case KindUdpRecv:

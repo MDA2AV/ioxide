@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using static ioxide.Native;
 
@@ -45,7 +46,7 @@ public sealed unsafe partial class Reactor
         {
             // TCP
             case KindTcpAccept:
-                OnTcpAcceptCompletion(low, cqe.res, more);
+                OnTcpAcceptCompletion(low, ref Unsafe.AsRef(in cqe).res, more);
                 return;
 
             case KindTcpRecv:
