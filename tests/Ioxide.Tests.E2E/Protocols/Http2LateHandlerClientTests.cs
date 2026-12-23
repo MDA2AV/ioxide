@@ -49,6 +49,51 @@ internal static class Http2LateHandlerClientTests
             Assert.True(failed == 0, $"{failed} of 400 requests failed, the first with: {firstFailure}");
         });
 
+        runner.Test("h2 late handler: HttpClient with 40 uploads at a time, 200 in all, against MaxConcurrentStreams 4 and handlers that answer 202 and read the body 10 ms later, has every one answered and read whole, and no more than 8 handlers run at once", () =>
+        {
+            const int Uploads = 200;
+            byte[] sent = new byte[50_000];
+            new Random(1).NextBytes(sent);
+            int running = 0, most = 0, whole = 0;
+            var all = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int port = TestServer.Start(conn => new Http2Connection(new TcpConnectionDualPipe(conn), new Http2Options { MaxConcurrentStreams = 4 })
+                .RunAsync(async (request, body, writer) =>
+                {
+                    most = Math.Max(most, ++running);
+                    await Answer(writer, 202);
+                    await new RingTimer(conn.Reactor).DelayAsync(10);
+                    int read = 0;
+                    bool same = true;
+                    for (ReadOnlyMemory<byte> chunk = await body.ReadAsync(); !chunk.IsEmpty; chunk = await body.ReadAsync())
+                    {
+                        same = same && read + chunk.Length <= sent.Length && chunk.Span.SequenceEqual(sent.AsSpan(read, chunk.Length));
+                        read += chunk.Length;
+                    }
+                    running--;
+                    if (same && read == sent.Length && ++whole == Uploads)
+                    {
+                        all.TrySetResult();
+                    }
+                }));
+
+            using HttpClient client = Client();
+            client.Timeout = TimeSpan.FromSeconds(60);
+            string url = $"http://127.0.0.1:{port}/";
+            client.PostAsync(url, new ByteArrayContent([])).GetAwaiter().GetResult().Dispose();   // so the client has read the limit before it opens many streams
+            Task[] clients = [.. Enumerable.Range(0, 40).Select(async _ =>
+            {
+                for (int i = 0; i < Uploads / 40; i++)
+                {
+                    using HttpResponseMessage response = await client.PostAsync(url, new ByteArrayContent(sent));
+                    Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+                }
+            })];
+
+            Assert.True(Task.WaitAll(clients, 60_000), "the uploads were not all answered in time");
+            Assert.True(all.Task.Wait(10_000), $"{whole} of {Uploads} bodies were read whole");
+            Assert.True(most <= 8, $"{most} handlers ran at once");
+        });
+
         runner.Test("h2 late handler: a body HttpClient sent whole is read to its end by a handler that answered 202 first, once HttpClient has closed the connection", () =>
         {
             byte[] sent = new byte[100_000];
