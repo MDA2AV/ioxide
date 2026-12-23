@@ -50,6 +50,7 @@ internal static class Program
         Http2MalformedRequestTests.Register(runner);
         Http2MalformedTrailerTests.Register(runner);
         Http2FieldValidityTests.Register(runner);
+        Http2FieldBytesTests.Register(runner);
         HpackEncodeTests.Register(runner);
         Http2PeerGoAwayTests.Register(runner);
         Http2HpackDecodeTests.Register(runner);

@@ -1087,10 +1087,11 @@ public sealed partial class Http2Connection
             }
         }
 
-        // RFC 9113 8.3: each at most once and ahead of every regular field; 8.1: none in trailers.
+        // RFC 9113 8.3: each at most once and ahead of every regular field; 8.1: none in trailers. An :authority with nothing
+        // in it is refused too: the handler couldn't tell it from none, and would go by a host beside it.
         private (int Offset, int Length) Pseudo(int seen, ReadOnlySpan<byte> value, SearchValues<byte> allowed)
         {
-            Malformed |= (_pseudoSeen & (seen | PseudoClosed)) != 0 || value.IndexOfAnyExcept(allowed) >= 0;
+            Malformed |= (_pseudoSeen & (seen | PseudoClosed)) != 0 || value.IsEmpty || value.IndexOfAnyExcept(allowed) >= 0;
             _pseudoSeen |= seen;
             return Append(value);
         }
@@ -1099,18 +1100,18 @@ public sealed partial class Http2Connection
 
         /// <summary>
         /// A block is decoded. The one that opens the request has to have carried what RFC 9113 8.3.1
-        /// requires of a request: a :method, a :scheme and a :path from its first slash, or "*" for
-        /// OPTIONS - or, for a CONNECT, an :authority that is not empty and neither :scheme nor :path
-        /// (8.5). Trailers carry none (8.1).
+        /// requires of a request: a :method, a :scheme that starts with a letter (RFC 3986 3.1) and a :path
+        /// from its first slash, or "*" for OPTIONS - or, for a CONNECT, an :authority and neither :scheme
+        /// nor :path (8.5). Trailers carry none (8.1).
         /// </summary>
         public void EndHeaderBlock()
         {
-            if (!_requestDecoded)
+            if (!_requestDecoded && !Malformed)
             {
                 ReadOnlySpan<byte> method = _arena.AsSpan(Method.Offset, Method.Length), path = _arena.AsSpan(Path.Offset, Path.Length);
-                Malformed |= method.SequenceEqual("CONNECT"u8)
-                    ? (_pseudoSeen & (2 | 4 | 8)) != 8 || Authority.Length == 0
-                    : (_pseudoSeen & (1 | 2 | 4)) != (1 | 2 | 4) || method.IsEmpty || Scheme.Length == 0
+                Malformed = method.SequenceEqual("CONNECT"u8)
+                    ? (_pseudoSeen & (2 | 4 | 8)) != 8
+                    : (_pseudoSeen & (1 | 2 | 4)) != (1 | 2 | 4) || !char.IsAsciiLetter((char)_arena[Scheme.Offset])
                       || !(path.StartsWith((byte)'/') || (path.SequenceEqual("*"u8) && method.SequenceEqual("OPTIONS"u8)));
             }
             _requestDecoded = true;
