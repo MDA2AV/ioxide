@@ -39,20 +39,21 @@ public sealed record Nghttp3Options
     /// Ceiling on one request's fields, measured as RFC 9114 4.2.2 does: each one's name and value plus 32
     /// bytes. A single byte can stand for a whole entry of a QPACK table, so the size a section arrives at
     /// says little about what it costs. Past it the stream is reset with H3_EXCESSIVE_LOAD and the handler
-    /// does not run.
+    /// does not run. nghttp3 has a limit of its own for one field, whatever this is set to: a name of more than
+    /// 256 bytes or a value of more than 64 KiB closes the connection with H3_INTERNAL_ERROR.
     /// </summary>
     public int MaxHeaderListSize { get; init; } = 64 * 1024;
 
     /// <summary>
     /// Told of each request whose handler throws, with the request and what it threw. The stack
     /// still ends the request as it would without it: a 500 while its headers are unsent, a reset
-    /// stream once they are out. Without one, the fault is written to stderr, as it always was.
+    /// stream once they are out. Without one, the fault is written to stderr.
     /// </summary>
     /// <remarks>
     /// It runs on the connection's reactor thread, so it must not block, and the request is valid
     /// only until it returns, as it is for the handler. What it throws is dropped: the request
-    /// still has to be ended. It can also be told of the stack's own failure to complete a
-    /// streamed response once its handler has returned, as stderr was. A handler that cannot
+    /// still has to be ended. It can also be told of the stack's own failure to complete a streamed
+    /// response once its handler has returned. A handler that cannot
     /// finish its response need not throw to have the stream reset -
     /// <see cref="Nghttp3ResponseWriter.ResetStreamAsync"/> does that, and is no fault.
     /// </remarks>

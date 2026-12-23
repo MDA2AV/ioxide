@@ -8,12 +8,7 @@ namespace ioxide.httpclient;
 /// ships, libioxide_boringssl.so.
 /// </summary>
 /// <remarks>
-/// Deliberately separate from the one in ioxide.tls rather than shared. That package terminates TLS
-/// for inbound connections and its whole shape serves kernel-TLS offload - TLS 1.3 only, a single
-/// ciphersuite, no session tickets, a keylog callback to extract the traffic secret. None of that
-/// applies to a client, and the two halves have zero logic in common: what they genuinely share is
-/// about sixteen ABI declarations of memory-BIO boilerplate. Duplicating those is cheaper than
-/// making a client package depend on a server one.
+/// Separate from the server's bindings in ioxide.tls, which are internal to the ioxide package.
 /// </remarks>
 internal static unsafe partial class BoringSsl
 {
@@ -51,8 +46,7 @@ internal static unsafe partial class BoringSsl
 
     /// <summary>
     /// Our own certificate, PEM. The "chain" form because an origin verifying us needs the
-    /// intermediates too: leaf-only works against a store that already holds them and fails
-    /// everywhere else, which is the worst way for this to break.
+    /// intermediates too.
     /// </summary>
     [LibraryImport(Ssl, StringMarshalling = StringMarshalling.Utf8)]
     public static partial int SSL_CTX_use_certificate_chain_file(nint ctx, string file);
@@ -88,14 +82,10 @@ internal static unsafe partial class BoringSsl
     /// queue and returning what the classification said.
     /// </summary>
     /// <remarks>
-    /// The clear, the call and the classify are one operation and are deliberately not offered
-    /// apart - the raw entry points above are private so that they cannot be.
-    ///
-    /// The error queue belongs to the THREAD, which here is a reactor shared by every pooled
-    /// upstream connection on it, and SSL_get_error consults that queue BEFORE asking the SSL
-    /// whether it merely wants more data. So a residue left by any other connection - most
-    /// reliably by a teardown calling SSL_shutdown on a handshake that never finished - is read as
-    /// THIS connection's fatal error and kills it.
+    /// The error queue belongs to the THREAD, a reactor shared by every pooled connection on it, and
+    /// SSL_get_error consults that queue BEFORE asking the SSL whether it merely wants more data, so
+    /// another connection's residue would read as THIS connection's fatal error. The raw entry
+    /// points above are private so the clear, the call and the classify are never offered apart.
     /// </remarks>
     public static unsafe int Connect(nint ssl, out int error)
     {

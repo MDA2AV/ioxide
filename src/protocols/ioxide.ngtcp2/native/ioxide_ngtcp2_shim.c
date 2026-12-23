@@ -1415,8 +1415,10 @@ static int iq_collected_extensions(ptls_t *ptls, ptls_handshake_properties_t *pr
 
 /* What the token of a client's Initial proves. 0: it is our Retry's and this client's, and odcid gets the
  * connection ID the client chose first. -1: it is ours, but too old or another address's. 1: there is none,
- * or one that is not ours, such as another server's NEW_TOKEN, which counts as none (RFC 9000 8.1.3). */
-static int iq_read_token(const iq_engine *e, const ngtcp2_pkt_hd *hd,
+ * or one that is not ours, such as another server's NEW_TOKEN, which counts as none (RFC 9000 8.1.3).
+ * But when a token is required, one from a Retry this engine can't read, as after a restart, is -1 too:
+ * a client takes no second Retry, and would only time out. */
+static int iq_read_token(const iq_engine *e, const ngtcp2_pkt_hd *hd, int require_token,
                          const void *remote_sa, size_t remote_salen, uint64_t ts, ngtcp2_cid *odcid)
 {
     if (hd->tokenlen == 0) {
@@ -1432,7 +1434,7 @@ static int iq_read_token(const iq_engine *e, const ngtcp2_pkt_hd *hd,
     case NGTCP2_CRYPTO_ERR_VERIFY_TOKEN:
         return -1;
     default:
-        return 1;
+        return require_token && hd->token[0] == NGTCP2_CRYPTO_TOKEN_MAGIC_RETRY2 ? -1 : 1;
     }
 }
 
@@ -1456,7 +1458,7 @@ ngtcp2_ssize iq_check_initial(iq_engine *e, const void *remote_sa, size_t remote
     }
 
     ngtcp2_cid odcid;
-    switch (iq_read_token(e, &hd, remote_sa, remote_salen, ts, &odcid)) {
+    switch (iq_read_token(e, &hd, require_token, remote_sa, remote_salen, ts, &odcid)) {
     case 0:
         return 0;
     case -1:
@@ -1572,7 +1574,7 @@ iq_conn *iq_accept(iq_engine *e,
     settings.handshake_timeout = e->handshake_timeout != 0 ? e->handshake_timeout : UINT64_MAX;
 
     ngtcp2_cid odcid;
-    int address_proven = iq_read_token(e, &hd, remote_sa, remote_salen, ts, &odcid) == 0;
+    int address_proven = iq_read_token(e, &hd, 0, remote_sa, remote_salen, ts, &odcid) == 0;
     if (address_proven) {
         settings.token      = hd.token;
         settings.tokenlen   = hd.tokenlen;
@@ -1847,6 +1849,12 @@ ngtcp2_ssize iq_conn_close_liberr(iq_conn *c, int liberr,
     }
     return ngtcp2_conn_write_connection_close(c->conn, &c->path, NULL, dest, destlen,
                                               &c->last_error, ts);
+}
+
+/* The alert this side's TLS refused the peer with, or 0. */
+int iq_conn_tls_alert(iq_conn *c)
+{
+    return c == NULL ? 0 : ngtcp2_conn_get_tls_alert2(c->conn);
 }
 
 uint64_t iq_conn_expiry(iq_conn *c)
@@ -2273,7 +2281,7 @@ int iq_conn_shutdown_stream_read(iq_conn *c, int64_t stream_id, uint64_t app_err
  * here, so every stream a peer opens can carry one. Reactor thread only. */
 void iq_conn_set_stream_paced(iq_conn *c, int64_t stream_id, int on)
 {
-    ngtcp2_conn_set_stream_user_data(c->conn, stream_id, on ? c : NULL);   /* fails only on a stream already gone */
+    ngtcp2_conn_set_stream_user_data(c->conn, stream_id, on ? c : NULL);   /* fails on a stream that has yet to start, or is gone */
 }
 
 /* Open the peer's flow-control window (stream + connection) for bytes the app consumed on a

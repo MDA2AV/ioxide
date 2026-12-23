@@ -189,11 +189,21 @@ internal static class QuicRetryTests
             RawInitial.Reply asked = raw.Receive();
             Assert.True(asked.SawRetry, $"the second half alone: the server {QuicSniHostileTests.Describe(asked)}");
 
+            // The first half is on its way by then. A connection for it would stay until the handshake timed out.
+            raw.SendPacket(raw.PacketFor(hello.AsSpan(0, half)));
+            RawInitial.Reply askedToo = raw.Receive();
+            Assert.True(askedToo.SawRetry, $"the first half behind it: the server {QuicSniHostileTests.Describe(askedToo)}");
+            Assert.True(SpinWait.SpinUntil(() => server.Ended == 1, 5_000) && server.Started == 1,
+                $"{server.Started} connections were built and {server.Ended} ended");
+
             raw.Follow(asked);
             raw.SendPacket(raw.PacketFor(hello.AsSpan(half), half));
             raw.SendPacket(raw.PacketFor(hello.AsSpan(0, half)));
             RawInitial.Reply answered = raw.Receive();
             Assert.True(answered.SawServerHello, $"both halves with the token: the server {QuicSniHostileTests.Describe(answered)}");
+            Assert.Equal(2, server.Started);
+
+            AssertAnswered(new RawInitial(server.Port), "the next client");
         });
 
         foreach (QuicRouting routing in new[] { QuicRouting.Forward, QuicRouting.KernelFilter })
@@ -215,6 +225,52 @@ internal static class QuicRetryTests
                 Assert.Equal(Clients, Volatile.Read(ref served.Value));
             });
         }
+
+        runner.Test("quic: under KernelFilter a client is back at the reactor that asked it", () =>
+        {
+            const int Clients = 16;
+            int asker = -1, server = -1, moved = 0;
+            QuicConnectionFactory create = NewEngine(before: 0).CreateFactory();
+            (int port, _) = TestServer.StartQuicSharded(4, (Reactor reactor, in UdpDatagram datagram, in QuicCid dcid) =>
+            {
+                QuicConnection? conn = create(reactor, in datagram, in dcid);
+                Volatile.Write(ref (conn is null ? ref asker : ref server), reactor.ShardIndex);
+                return conn;
+            }, static conn => new Nghttp3Connection(conn).RunAsync(static _ => Nghttp3Response.Text("ok")), routing: QuicRouting.KernelFilter);
+
+            // One at a time, so both are the same client's.
+            for (int i = 0; i < Clients; i++)
+            {
+                AssertServed(port);
+                moved += Volatile.Read(ref asker) == Volatile.Read(ref server) ? 0 : 1;
+            }
+            Assert.True(moved == 0, $"{moved} of {Clients} clients were served by another reactor than the one that asked");
+        });
+
+        runner.Test("quic: each reactor counts its own open handshakes", () =>
+        {
+            const int Reactors = 2;
+            int[] started = new int[Reactors], asked = new int[Reactors];
+            QuicConnectionFactory create = NewEngine(before: 1).CreateFactory();
+            (int port, _) = TestServer.StartQuicSharded(Reactors, (Reactor reactor, in UdpDatagram datagram, in QuicCid dcid) =>
+            {
+                QuicConnection? conn = create(reactor, in datagram, in dcid);
+                Interlocked.Increment(ref (conn is null ? asked : started)[reactor.ShardIndex]);
+                return conn;
+            }, static _ => Task.CompletedTask);
+
+            // Clients that stop after their hello, until each reactor has seen two: it takes the first and asks the second.
+            var clients = new List<RawInitial>();
+            while (clients.Count < 40 && !Enumerable.Range(0, Reactors).All(r => Volatile.Read(ref started[r]) + Volatile.Read(ref asked[r]) >= 2))
+            {
+                var raw = new RawInitial(port);
+                clients.Add(raw);
+                raw.Exchange(Hello(raw));
+            }
+            clients.ForEach(static raw => raw.Dispose());
+            Assert.True(started.All(static n => n == 1) && asked.All(static n => n >= 1),
+                $"started {string.Join(" and ", started)}, asked {string.Join(" and ", asked)}: each reactor takes one and asks the rest");
+        });
 
         runner.Test("quic: a Retry leaves from the serving socket, also when the Initial came in on another", () =>
         {
@@ -254,9 +310,6 @@ internal static class QuicRetryTests
                     using var raw = new RawInitial(server.Port);
                     raw.SendPacket(Unreadable(raw));
 
-                    using var otherProtocol = new RawInitial(server.Port);
-                    otherProtocol.Exchange(QuicSniHostileTests.Hello(otherProtocol, [("localhost", 0)], alpn: "h2"));
-
                     using var half = new RawInitial(server.Port);
                     half.SendPacket(half.PacketFor(Hello(half).AsSpan(100), 100));
 
@@ -264,12 +317,34 @@ internal static class QuicRetryTests
                     silent.Exchange(Hello(silent));
                 }
 
-                Assert.True(SpinWait.SpinUntil(() => server.Ended == 4 * Each, 10_000),
-                    $"{server.Started} connections were built and {server.Ended} ended, of {4 * Each}");
+                Assert.True(SpinWait.SpinUntil(() => server.Ended == 3 * Each, 10_000),
+                    $"{server.Started} connections were built and {server.Ended} ended, of {3 * Each}");
                 AssertServed(server.Port);
                 Assert.True(Lines(log).Length == 0, $"{Lines(log).Length} lines, such as: {Lines(log).FirstOrDefault()}");
             });
         }
+
+        runner.Test("quic: a client the server refuses has a line, with the TLS alert that says why", () =>
+        {
+            (string ca, string cert, string key, _, _, _, _) = TestCert.EnsureMutualTls();
+            QuicEngine asksCertificate = TestServer.Own(new QuicEngine(cert, key, cidLength: 8, alpn: ["h3"],
+                clientCaPemPath: ca, requireClientCertificate: true));
+            using var log = new StderrCapture();
+
+            using var otherProtocol = new RawInitial(new Server(before: int.MaxValue).Port);
+            otherProtocol.Exchange(QuicSniHostileTests.Hello(otherProtocol, [("localhost", 0)], alpn: "h2"));
+            Assert.True(SpinWait.SpinUntil(() => Lines(log).Length == 1, 5_000), $"{Lines(log).Length} lines for a client without h3");
+
+            using var nameless = new H3TestClient("127.0.0.1", TestServer.StartDatagram(
+                onDatagram: null, quicFactory: asksCertificate.CreateFactory(), quicHandle: static _ => Task.CompletedTask).UdpPort);
+            nameless.Connect();
+            nameless.CompleteHandshake(3_000);
+            Assert.True(SpinWait.SpinUntil(() => Lines(log).Length == 2, 5_000), $"{Lines(log).Length} lines with a client without a certificate");
+
+            // RFC 8446 6.2: no_application_protocol, certificate_required.
+            Assert.True(Lines(log)[0].EndsWith("ERR_CRYPTO (TLS alert 120)") && Lines(log)[1].EndsWith("ERR_CRYPTO (TLS alert 116)"),
+                string.Join(" | ", Lines(log)));
+        });
 
         runner.Test("control: an engine error past the handshake writes its line, and so does a client's in its handshake", () =>
         {
@@ -291,6 +366,13 @@ internal static class QuicRetryTests
             TestServer.StartQuicClientHost(static _ => Task.CompletedTask, reactor =>
                 CloseFromEngine(engine.Connect(reactor, "127.0.0.1", 9, "localhost"), Proto));
             Assert.True(SpinWait.SpinUntil(() => Lines(log).Length == 2, 5_000), $"with the client's, {Lines(log).Length} lines");
+        });
+
+        runner.Test("quic: an engine asks past 128 open handshakes unless told otherwise", () =>
+        {
+            (string cert, string key) = TestCert.Ensure();
+            using var engine = new QuicEngine(cert, key);
+            Assert.Equal(128, engine.OpenHandshakesBeforeRetry);
         });
 
         RegisterChecks(runner);
@@ -330,7 +412,7 @@ internal static class QuicRetryTests
             Assert.True(late.Length > 0 && !RawInitial.TryReadRetry(late, new RawInitial.Reply()), "after 10.1 s it is not closed");
         });
 
-        runner.Test("quic: another engine's Retry token proves nothing", () =>
+        runner.Test("quic: another engine's Retry token proves nothing, and its client is told so by a server that asks", () =>
         {
             byte[] address = Ipv4(port: 40_000);
             using var raw = new RawInitial(9);
@@ -338,9 +420,16 @@ internal static class QuicRetryTests
             var retry = new RawInitial.Reply();
             Assert.True(RawInitial.TryReadRetry(Check(NewEngine(before: 0), address, raw.PacketFor(hello), requireToken: true), retry), "no Retry");
 
+            // A client takes one Retry (RFC 9000 17.2.5.2): asked again, it would only time out.
             raw.Follow(retry);
             byte[] answer = Check(NewEngine(before: 0), address, raw.PacketFor(hello), requireToken: true);
-            Assert.True(RawInitial.TryReadRetry(answer, new RawInitial.Reply()), "the other engine took it");
+            Assert.True(answer.Length > 0, "the other engine took it");
+            Assert.True(!RawInitial.TryReadRetry(answer, new RawInitial.Reply()), "the other engine asked again");
+            var told = new RawInitial.Reply();
+            raw.ReadInitials(answer, told);
+            Assert.True(told.Closed && told.CloseError == InvalidToken, $"the other engine {QuicSniHostileTests.Describe(told)}");
+
+            Assert.True(Check(NewEngine(before: 0), address, raw.PacketFor(hello), requireToken: false).Length == 0, "refused by one that asks nobody");
         });
 
         runner.Test("quic: a Retry names a connection ID of the reactor that sent it, to an IPv6 client too", () =>
@@ -361,6 +450,14 @@ internal static class QuicRetryTests
                     }
                 }
             }
+        });
+
+        runner.Test("quic: a Retry has room for a connection ID of 20 bytes", () =>
+        {
+            using var raw = new RawInitial(9);
+            var retry = new RawInitial.Reply();
+            byte[] packet = Check(NewEngine(before: 0, cidLength: 20), Ipv6(port: 40_000), raw.PacketFor(Hello(raw)), requireToken: true);
+            Assert.True(RawInitial.TryReadRetry(packet, retry) && retry.RetryId.Length == 20, $"a connection ID of {retry.RetryId.Length} bytes");
         });
 
         runner.Test("quic: a first packet with a connection ID under 8 bytes starts no connection, whatever token it brings", () =>
@@ -416,10 +513,10 @@ internal static class QuicRetryTests
         }
     }
 
-    private static QuicEngine NewEngine(int before, int handshakeTimeoutMs = 10_000)
+    private static QuicEngine NewEngine(int before, int handshakeTimeoutMs = 10_000, uint cidLength = 8)
     {
         (string cert, string key) = TestCert.Ensure();
-        return TestServer.Own(new QuicEngine(cert, key, cidLength: 8, alpn: ["h3"], handshakeTimeoutMs: handshakeTimeoutMs)
+        return TestServer.Own(new QuicEngine(cert, key, cidLength: cidLength, alpn: ["h3"], handshakeTimeoutMs: handshakeTimeoutMs)
         {
             OpenHandshakesBeforeRetry = before,
         });

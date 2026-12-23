@@ -3,8 +3,7 @@ using System.Runtime.CompilerServices;
 
 namespace ioxide;
 
-// Reactor-thread scheduling: the _remoteOps/WakeFdWrite machinery generalized to carry arbitrary
-// callbacks, so work from other threads, a pipe's continuations among it, runs on the reactor thread.
+// Reactor-thread scheduling: work from other threads, a pipe's continuations among it, runs on the reactor thread.
 public sealed unsafe partial class Reactor
 {
     private readonly struct PostItem
@@ -42,9 +41,8 @@ public sealed unsafe partial class Reactor
     public static Reactor? Current => t_current;
 
     /// <summary>
-    /// Schedule a continuation to run on the reactor thread. Always enqueues (drained each loop
-    /// iteration by <see cref="DrainPostQ"/>); wakes the loop via the eventfd only when called off the
-    /// reactor, coalescing concurrent producers so at most one wake is outstanding per drain.
+    /// Schedule a continuation to run on the reactor thread. Always enqueues, on the reactor thread too, so it never
+    /// runs inside the call.
     /// </summary>
     public void ScheduleOnReactor(Action<object?> callback, object? state)
     {

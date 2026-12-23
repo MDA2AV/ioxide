@@ -51,8 +51,10 @@ internal static class H3FieldSectionTests
             ("a value's length of 2^63 and more, 126 in its low 32 bits, ahead of 126 bytes", [0, 0, .. Get, .. Integer(0x50, 4, 29), .. Integer(0x00, 7, (1UL << 63) + 126), .. Enumerable.Repeat((byte)'v', 126)]),
             ("a name's length of 2^63 and more, 6 in its low 32 bits, ahead of 6 bytes", [0, 0, .. Get, .. Integer(0x20, 3, (1UL << 63) + 6), .. "x-evil"u8, 0x01, (byte)'v']),
             ("a Delta Base of 2^62", [0, .. Integer(0x00, 7, 1UL << 62), .. Get]),
+            ("a negative Base", [0, 0x80, .. Get]),
             ("an integer that runs on in zeros", [0, 0, .. Get, 0xFF, .. Enumerable.Repeat((byte)0x80, 40), 0x00]),
             ("an integer cut short", [0, 0, .. Get, 0xFF, 0xFF, 0xFF]),
+            ("a value one byte short of its length", [0, 0, .. Get, .. Field("x-a", "vv")[..^1]]),
         })
         {
             byte[] frame = Headers(section, prefixed: true);
@@ -179,17 +181,57 @@ internal static class H3FieldSectionTests
             }
         }
 
-        runner.Test("http3/fields: a HEADERS frame longer than MaxHeaderListSize closes with H3_EXCESSIVE_LOAD before it is in", () =>
+        runner.Test("http3/fields: a HEADERS frame longer than MaxHeaderListSize has its stream reset with H3_EXCESSIVE_LOAD before it is in, and the connection serves on", () =>
         {
             foreach (int length in new[] { 1000, 1001 })
             {
                 var quic = new RecordingQuic();
-                Task run = new Http3Connection(quic, new Http3Options { MaxHeaderListSize = 1000 }).RunAsync(static _ => Http3Response.Text("ok"));
+                List<string> served = Serve(quic, withReader: false, out Task run, limit: 1000);
                 Feed(quic, 0, [0x01, .. Varint(length)], fin: false);
-                Assert.True(quic.ClosedWith == (length > 1000 ? H3ExcessiveLoad : null), $"a frame of {length} closed with 0x{quic.ClosedWith:x}");
+                Assert.True(quic.Resets.SequenceEqual(length > 1000 ? [(0L, H3ExcessiveLoad)] : []), $"a frame of {length}: resets {string.Join(", ", quic.Resets)}");
+                Feed(quic, 0, new byte[length], fin: length > 1000);
+                Feed(quic, 4, Headers(Get), fin: true);
+                Assert.True(length > 1000 ? served.SequenceEqual(["4"]) && quic.ClosedWith is null : quic.ClosedWith == QpackDecompressionFailed,
+                    $"a frame of {length}: the handler was handed streams {string.Join(", ", served)}, closed with 0x{quic.ClosedWith:x}");
                 quic.MarkClosed();
                 Assert.True(run.IsCompletedSuccessfully, $"the run loop ended as {run.Status}");
             }
+        });
+
+        runner.Test("http3/fields: trailers longer than MaxHeaderListSize have their stream reset under its handler, whose read fails", () =>
+        {
+            var quic = new RecordingQuic();
+            string outcome = "never ended";
+            Task run = new Http3Connection(quic, new Http3Options { MaxHeaderListSize = 1000 }).RunAsync(async (_, body) =>
+            {
+                try
+                {
+                    while (!(await body.ReadAsync()).IsEmpty)
+                    {
+                    }
+                    outcome = "read the body to its end";
+                }
+                catch (IOException)
+                {
+                    outcome = "failed";
+                }
+                return Http3Response.Text("ok");
+            });
+            Feed(quic, 0, [.. Headers(Get), 0x00, 0x05, .. "hello"u8], fin: false);
+            Feed(quic, 0, Headers(Field("x-a", new string('v', 1000))), fin: true);
+            quic.MarkClosed();
+
+            AssertOnlyReset(quic, run, stream: 0);
+            Assert.Equal("failed", outcome);
+        });
+
+        runner.Test("http3/fields: a value of 300,000 bytes is served under a limit of 400,000", () =>
+        {
+            var quic = new RecordingQuic();
+            List<string> served = Serve(quic, withReader: false, out Task run, r => $"{r.Headers[0].Value.Length}", limit: 400_000);
+            Feed(quic, 0, Headers([.. Get, .. Field("x-a", new string('v', 300_000))]), fin: true);
+            quic.MarkClosed();
+            Assert.True(run.IsCompletedSuccessfully && served.SequenceEqual(["300000"]), $"the handler was handed: {string.Join(", ", served)}, closed with 0x{quic.ClosedWith:x}");
         });
     }
 
@@ -228,7 +270,7 @@ internal static class H3FieldSectionTests
     /// <summary>One read of its own, which the run loop serves before this returns.</summary>
     internal static void Feed(RecordingQuic quic, long stream, byte[] bytes, bool fin)
     {
-        Assert.True(quic.EnqueueStreamData(stream, bytes, fin), "the recv ring rejected the item");
+        quic.Deliver(stream, bytes, fin);
         quic.SignalDataArrived();
     }
 

@@ -179,11 +179,11 @@ var quic = new QuicOptions { Port = 8443, ConnectionFactory = engine.CreateFacto
     different principal. The structural field exists to make that class of bug impossible.</div>
 
     <h2>When many new clients arrive at once</h2>
-    <p>A handshake takes memory and a signature before the server knows that the client's address is
-    its own. So once a reactor has 128 handshakes open, the next new client gets a <code>Retry</code>:
-    it comes back with the token inside, which proves the address, and has its connection a round
-    trip later. Nothing is kept for it in between. <code>OpenHandshakesBeforeRetry</code> sets the
-    number, and 0 asks every client:</p>
+    <p>A handshake takes memory before the server knows that the client's address is its own. So once
+    a reactor has 128 handshakes open, the next new client gets a <code>Retry</code>: it comes back
+    with the token inside, which proves the address, and has its connection a round trip later.
+    Nothing is kept for it in between. <code>OpenHandshakesBeforeRetry</code> sets the number, and 0
+    asks every client:</p>
     <pre><code class="language-csharp">using var engine = new QuicEngine(cert, key, alpn: ["h3"])
 {
     OpenHandshakesBeforeRetry = 0,

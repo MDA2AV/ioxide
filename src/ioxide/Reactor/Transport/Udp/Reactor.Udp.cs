@@ -1,4 +1,5 @@
 using System.Net;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using static ioxide.Native;
@@ -20,7 +21,7 @@ public delegate void UdpDatagramHandler(Reactor reactor, in UdpDatagram datagram
 public sealed unsafe partial class Reactor
 {
     // One warning per process, however many reactors and ports there are: the clamp below is a
-    // property of the machine, so N reactors reporting it N times is noise, not information.
+    // property of the machine.
     private static int _udpBufferClampReported;
 
     /// <summary>
@@ -106,7 +107,7 @@ public sealed unsafe partial class Reactor
         // Ordered across the fleet ONLY when QuicRouting.KernelFilter is asked for: that program
         // answers with a position in the reuseport group and the position is bind order, so
         // reactor N's socket has to be the Nth one in. Under the default routing this returns null
-        // immediately and startup is exactly as it was. See Reactor.Udp.Steering.cs.
+        // immediately. See Reactor.Udp.Steering.cs.
         QuicSteeringGate? gate = QuicSteeringBegin();
         int quicFd = -1;
 
@@ -139,8 +140,8 @@ public sealed unsafe partial class Reactor
 
     /// <summary>
     /// Open a UDP socket on an ephemeral port for outbound QUIC and arm it on this ring, adding
-    /// it to the fd tables. Used by a reactor with no datagram transport configured at all, so it
-    /// brings up the buffer ring on the way if OpenUdpSockets never ran. Returns its index.
+    /// it to the fd tables. Brings up the buffer ring on the way if OpenUdpSockets never ran, on a
+    /// reactor with no datagram transport configured. Returns its index.
     /// </summary>
     private int OpenClientUdpSocket()
     {
@@ -184,7 +185,7 @@ public sealed unsafe partial class Reactor
     // msghdr template. Mirrors the TCP shared-ring setup.
     private void InitUdpBufRing()
     {
-        int depth = RoundUpPow2(_udp.RecvSlots);
+        int depth = (int)BitOperations.RoundUpToPowerOf2((uint)_udp.RecvSlots);
         byte*   ring     = null;
         byte*   slab     = null;
         msghdr* template = null;
@@ -232,19 +233,11 @@ public sealed unsafe partial class Reactor
     }
 
     /// <summary>
-    /// Say so, once, when the kernel granted materially less buffer than was asked for.
-    ///
-    /// SO_RCVBUF does not fail when it cannot honour a request - it clamps to net.core.rmem_max and
-    /// reports success. On a stock Linux box that ceiling is 212,992 bytes, so a server asking for
-    /// 8 MiB quietly runs with about a fortieth of it and the only symptom is datagrams dropped
-    /// under load, which looks like a bug anywhere but here. Reading the value back makes it visible.
-    ///
-    /// It deliberately does NOT tell the operator to raise the cap: which is better depends on the
-    /// deployment (see <see cref="UdpOptions.SocketBufferBytes"/>), so this reports the fact and
-    /// leaves the judgement.
-    ///
-    /// getsockopt reports DOUBLE what was granted - the kernel's own bookkeeping overhead is
-    /// included - so the comparison halves it.
+    /// Say so, once, when the kernel granted materially less buffer than was asked for: SO_RCVBUF
+    /// clamps to net.core.rmem_max and reports success, and the only symptom is datagrams dropped
+    /// under load. It deliberately does NOT tell the operator to raise the cap, which depends on the
+    /// deployment (see <see cref="UdpOptions.SocketBufferBytes"/>). getsockopt reports DOUBLE what
+    /// was granted, so the comparison halves it.
     /// </summary>
     private static void ReportBufferClamp(int fd, int requested)
     {
@@ -270,16 +263,6 @@ public sealed unsafe partial class Reactor
             $"[ioxide] IOX-UDP-001 udp: asked for {requested / 1024} KiB of socket buffer, the kernel granted "
             + $"{granted / 1024} KiB (capped by net.core.rmem_max). Expect datagrams to be dropped "
             + "under load; raising the cap trades those drops for queueing delay, so measure it.");
-    }
-
-    private static int RoundUpPow2(int n)
-    {
-        int p = 1;
-        while (p < n)
-        {
-            p <<= 1;
-        }
-        return p;
     }
 
     private void ReturnUdpBuffer(ushort bid)

@@ -181,15 +181,14 @@ internal static class H3ErrorCodeTests
             AssertClosedWith(quic, H3FrameError, "H3_FRAME_ERROR");
         });
 
-        runner.Test("http3/codes: a header section past the limit closes with H3_EXCESSIVE_LOAD", () =>
+        runner.Test("http3/codes: a header section past the limit resets its stream with H3_EXCESSIVE_LOAD", () =>
         {
             var quic = new RecordingQuic();
-            Task run = StartPure(quic, out Served served, closeTransport: false,
+            StartPure(quic, out Served served, closeTransport: true,
                 (0, new byte[] { 0x01, 0x80, 0x01, 0x00, 0x01 }, false));   // HEADERS(len 65537) > 64 KiB
 
-            Assert.True(run.IsCompleted, "a fatal protocol error must end the run loop");
             Assert.Equal(0, served.Count);
-            AssertClosedWith(quic, H3ExcessiveLoad, "H3_EXCESSIVE_LOAD");
+            Assert.True(quic.ClosedWith is null && quic.Resets.SequenceEqual([(0L, H3ExcessiveLoad)]), $"resets: {string.Join(", ", quic.Resets)}, closed with 0x{quic.ClosedWith:x}");
         });
 
         runner.Test("http3/codes: a dynamic-table reference closes with QPACK_DECOMPRESSION_FAILED", () =>
@@ -503,6 +502,17 @@ internal static class H3ErrorCodeTests
         /// <summary>The streams the h3 layer paces now, and what it credited of each.</summary>
         public readonly HashSet<long> Paced = [];
         public readonly Dictionary<long, long> Credited = [];
+
+        /// <summary>What arrived of each stream, and what of that was credited on arrival: all of it until the stream is paced, as the engine does.</summary>
+        public readonly Dictionary<long, (long Bytes, long Credited)> Arrived = [];
+
+        /// <summary>What a packet brings of a stream. The run loop sees it once it is signalled.</summary>
+        public void Deliver(long streamId, byte[] bytes, bool fin)
+        {
+            (long all, long credited) = Arrived.GetValueOrDefault(streamId);
+            Arrived[streamId] = (all + bytes.Length, credited + (Paced.Contains(streamId) ? 0 : bytes.Length));
+            Assert.True(EnqueueStreamData(streamId, bytes, fin), "the recv ring rejected the item");
+        }
 
         public override void SetStreamPaced(long streamId, bool paced)
         {

@@ -43,6 +43,7 @@ internal static class Program
         PipeValidityTests.Register(runner);
         TcpTimeoutTests.Register(runner);
         AcceptExhaustionTests.Register(runner);
+        AcceptedSocketTests.Register(runner);
         ExecInheritanceTests.Register(runner);
         ReactorSetupTeardownTests.Register(runner);
         PostTests.Register(runner);
@@ -98,6 +99,7 @@ internal static class Program
         EarlyAnswerTests.Register(runner);
         Http3EarlyAnswerTests.Register(runner);
         QuicStreamingCreditTests.Register(runner);
+        H3CreditTests.Register(runner);
         Http3BodyTests.Register(runner);
         Http3RequestReuseTests.Register(runner);
         H3BodyModeTests.Register(runner);

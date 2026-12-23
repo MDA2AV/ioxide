@@ -17,12 +17,8 @@ public sealed partial class Nghttp3Connection
     /// <summary>
     /// Records a fault from a callback and fails the connection. Nothing may be thrown from here:
     /// native nghttp3 frames sit between these entry points and any managed caller, so an escaping
-    /// exception does not fault the connection - it aborts the PROCESS, uncatchably and with no
-    /// stack.
-    ///
-    /// Teardown cannot happen here either, for the same reason it could not on the QUIC side: the
-    /// engine is still on the stack below. _protocolFailed is the flag the run loops already check
-    /// once the native call unwinds.
+    /// exception aborts the PROCESS, uncatchably. Nor can it tear down, with the engine still on
+    /// the stack below: _protocolFailed is the flag the run loops check once the native call unwinds.
     /// </summary>
     private static unsafe void Fault(void* user, Exception e)
     {
@@ -93,6 +89,10 @@ public sealed partial class Nghttp3Connection
             (int Off, int Len) nameRange = request.Append(name, (int)nameLen);
             (int Off, int Len) valueDataRange = request.Append(value, (int)valueLen);
             request.HeaderRanges.Add((nameRange.Off, nameRange.Len, valueDataRange.Off, valueDataRange.Len));
+            if (headerName.SequenceEqual("host"u8))
+            {
+                request.HostR = valueDataRange;
+            }
         }
         catch (Exception e)
         {
@@ -115,6 +115,11 @@ public sealed partial class Nghttp3Connection
             // Here, in either mode: an assembled request is dispatched at its end, where a fin that
             // came with the HEADERS and one sent on its own after them can no longer be told apart.
             request.HasBody = fin == 0;
+
+            if (request.IsMalformed && !request.Refused)
+            {
+                connection.Refuse(request, H3MessageError);
+            }
 
             if (connection._unanswered >= MaxUnanswered && !request.Refused)
             {
@@ -224,14 +229,14 @@ public sealed partial class Nghttp3Connection
     // nghttp3 read bytes of a stream: credited here if it ever held it back, but for what a body reader credits as it is read.
     private void CreditHeldBack(long streamId, long bytes, bool toReader = false)
     {
-        if (_held.Count == 0 || !_held.TryGetValue(streamId, out long held))
+        if (_held.Count == 0 || !_held.TryGetValue(streamId, out (long Held, long Advance) held))
         {
             return;
         }
-        _held[streamId] = Math.Max(0, held - bytes);
+        _held[streamId] = held with { Held = Math.Max(0, held.Held - bytes) };
         if (!toReader)
         {
-            _quicConnection.ConsumeStreamData(streamId, bytes);
+            CreditBody(streamId, bytes);
         }
     }
 

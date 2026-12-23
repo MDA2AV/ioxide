@@ -163,7 +163,7 @@ internal static unsafe partial class BoringSsl
     }
 
     // What the handshake actually settled on, for callers that have to REPORT it rather than
-    // assume it - ASP.NET reads both off ITlsHandshakeFeature.
+    // assume it.
     [LibraryImport(Ssl)] public static partial int SSL_version(nint ssl);
     [LibraryImport(Ssl)] public static partial nint SSL_get_current_cipher(nint ssl);
     [LibraryImport(Ssl)] public static partial ushort SSL_CIPHER_get_protocol_id(nint cipher);
@@ -212,15 +212,10 @@ internal static unsafe partial class BoringSsl
     /// queue and returning what the classification said.
     /// </summary>
     /// <remarks>
-    /// The clear, the call and the classify are one operation and are deliberately not offered
-    /// apart - the raw entry points above are private so that they cannot be.
-    ///
-    /// The reason is that the error queue belongs to the THREAD, and here a thread is a reactor
-    /// shared by every connection it serves. SSL_get_error consults that queue BEFORE it asks the
-    /// SSL whether it merely wants more data, so a residue any other connection left - an aborted
-    /// handshake, a refused client, a port scan - is read as THIS connection's fatal error and
-    /// kills it. Clearing at each call site works until someone adds the next call site; this shape
-    /// means there is no next call site to forget.
+    /// The clear, the call and the classify are one operation, and the raw entry points above are
+    /// private so they can't be taken apart: the error queue belongs to the THREAD, a reactor serving
+    /// every connection on it, and SSL_get_error consults it BEFORE asking whether the SSL merely wants
+    /// more data, so a residue another connection left would read as this one's fatal error.
     /// </remarks>
     public static unsafe int Accept(nint ssl, out int error)
     {
