@@ -51,6 +51,10 @@ public sealed unsafe class AssetReader : IDisposable
         return pool;
     }
 
-    /// <summary>Frees the buffer, once the read in flight has ended if there is one. Safe from any thread.</summary>
+    /// <summary>
+    /// Frees <see cref="Buffer"/>, or leaves that to the end of the read in flight, once its caller has been resumed. Safe
+    /// from any thread that knows nobody uses the buffer any more. A reactor that failed ends no read: one it had in flight
+    /// keeps the buffer.
+    /// </summary>
     public void Dispose() => _reads.Dispose();
 }

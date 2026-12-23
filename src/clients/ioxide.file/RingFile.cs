@@ -4,8 +4,9 @@ namespace ioxide.file;
 
 /// <summary>
 /// A file whose reads run on the host's ring: opened once (blocking), then each read is an
-/// IORING_OP_READ at an offset, resumed inline. One read in flight at a time; for per-reactor
-/// concurrency over a directory, pool <see cref="AssetReader"/>s over an <see cref="AssetCache"/>.
+/// IORING_OP_READ at an offset, resumed inline. One read at a time, awaited before the next is made: it isn't
+/// safe to share concurrently. For per-reactor concurrency over a directory, pool
+/// <see cref="AssetReader"/>s over an <see cref="AssetCache"/>.
 /// </summary>
 public sealed class RingFile : IDisposable
 {
@@ -43,6 +44,9 @@ public sealed class RingFile : IDisposable
     /// <exception cref="ObjectDisposedException">The file was disposed, or the host stopped.</exception>
     public ValueTask<int> ReadAsync(nint destination, int length, long offset) => _reads.ReadAsync(Fd, destination, length, offset);
 
-    /// <summary>Closes the file, once the read in flight has ended if there is one. Safe from any thread.</summary>
+    /// <summary>
+    /// Closes the file, or leaves that to the end of the read in flight. Safe from any thread. A reactor that failed ends no
+    /// read: one it had in flight keeps the file open.
+    /// </summary>
     public void Dispose() => _reads.Dispose();
 }

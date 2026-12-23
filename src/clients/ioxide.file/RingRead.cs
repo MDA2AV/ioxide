@@ -1,9 +1,9 @@
 namespace ioxide.file;
 
 /// <summary>
-/// The reads of one owner, one at a time, and the release of what they read with. A release waits for the read in flight:
-/// the ring takes a read only at the end of the reactor's pass, and until then a closed descriptor's number, or freed
-/// memory, can become somebody else's.
+/// The reads of one owner, one at a time, and the release of what they read with. A release waits for the end of the read
+/// in flight: the ring takes a read only at the end of the reactor's pass, and until it has completed a closed descriptor's
+/// number, or freed memory, can become somebody else's. A reactor that failed completes none, so that release never comes.
 /// </summary>
 internal sealed class RingRead(object owner, IRingHost host, Action release) : IRingCompletion
 {
@@ -29,24 +29,33 @@ internal sealed class RingRead(object owner, IRingHost host, Action release) : I
         }
         catch
         {
-            EndRead();
+            if (EndRead())
+            {
+                release();
+            }
             throw;
         }
     }
 
+    // The state first, as the caller may read again once it is resumed; the release last, as it looks at the buffer then.
     void IRingCompletion.Complete(int result)
     {
-        EndRead();
-        _read.Complete(result);
-    }
-
-    private void EndRead()
-    {
-        if ((Interlocked.And(ref _state, ~Reading) & Disposed) != 0)
+        bool disposed = EndRead();
+        try
         {
-            release();
+            _read.Complete(result);
+        }
+        finally
+        {
+            if (disposed)
+            {
+                release();
+            }
         }
     }
+
+    // True if the owner was disposed during the read, which leaves the release to its end.
+    private bool EndRead() => (Interlocked.And(ref _state, ~Reading) & Disposed) != 0;
 
     public void Dispose()
     {

@@ -14,6 +14,9 @@ internal static class RingFileTests
 {
     private const int ReaderBytes = 256;
 
+    // Past the most malloc keeps on its heap (32 MiB): mapped by itself, and unmapped by its free.
+    private const int MappedBytes = 64 << 20;
+
     public static void Register(Runner runner)
     {
         runner.Test("file: a read on a RingFile after Dispose is refused, not made on whatever opened its descriptor's number next", () =>
@@ -33,7 +36,7 @@ internal static class RingFileTests
             Assert.Equal(other, ExecInheritance.Target(file.Fd));   // a second Dispose closes nothing
         });
 
-        foreach (string how in new[] { "made on the reactor", "made on another thread", "in flight as another is refused" })
+        foreach (string how in new[] { "made on the reactor", "made on another thread", "in flight as another is refused", "in flight as a second Dispose and a read follow" })
         {
             runner.Test($"file: a read {how} just ahead of Dispose reads its own file, whose descriptor closes once it ends", () =>
             {
@@ -53,6 +56,11 @@ internal static class RingFileTests
                             Assert.Throws<InvalidOperationException>(() => file.ReadAsync(buffer, 4, 0));
                         }
                         file.Dispose();
+                        if (how == "in flight as a second Dispose and a read follow")
+                        {
+                            file.Dispose();
+                            Assert.Throws<ObjectDisposedException>(() => file.ReadAsync(buffer, 4, 0));
+                        }
                         opened = new Opened(other, file.Fd);
                     }
 
@@ -70,7 +78,7 @@ internal static class RingFileTests
                 opened.Dispose();
 
                 Assert.Equal("AAAA", got);
-                Assert.True(ExecInheritance.Target(file.Fd) != own, "the descriptor is still open after the read");
+                Assert.True(SpinWait.SpinUntil(() => ExecInheritance.Target(file.Fd) != own, 5_000), "the descriptor is still open after the read");
             });
         }
 
@@ -130,7 +138,56 @@ internal static class RingFileTests
             Assert.Equal(4, read.Result);
             Assert.Equal("zzzz zzzz zzzz zzzz zzzz zzzz zzzz zzzz", string.Join(" ", next.Select(memory => Free(memory, 4))));
         });
+
+        foreach (bool stops in new[] { false, true })
+        {
+            runner.Test($"file: an AssetReader disposed{(stops ? " by a stopper" : "")} as a caller awaits its read still has its buffer when that caller resumes, and frees it after", () =>
+            {
+                using SafeFileHandle file = File.OpenHandle(Files().Own);
+                Reactor reactor = Start(out _);
+                var reader = new AssetReader(reactor, MappedBytes);
+                Task<string> caller = null!;
+                Moves.On(reactor, () =>
+                {
+                    caller = Read();
+                    if (stops)
+                    {
+                        reactor.AddStopper(reader.Dispose);
+                        reactor.Stop();
+                    }
+                    else
+                    {
+                        reader.Dispose();
+                    }
+                });
+                Assert.True(caller.Wait(5_000), "the read did not end");
+                Assert.True(caller.Result is "AAAA" || (stops && caller.Result is "errno 125"), caller.Result);   // a stop may cancel it
+                Assert.True(SpinWait.SpinUntil(() => !IsMapped(reader.Buffer), 5_000), "the buffer was never freed");
+
+                async Task<string> Read()
+                {
+                    int read = await reader.ReadAsync((int)file.DangerousGetHandle(), 0);
+                    return !IsMapped(reader.Buffer) ? $"told {read}, with the buffer freed already" : read < 0 ? $"errno {-read}" : Text(reader.Buffer, read);
+                }
+            });
+        }
+
+        runner.Test("file: an AssetReader disposed with no read in flight frees its buffer at once", () =>
+        {
+            var reader = new AssetReader(Start(out _), MappedBytes);
+            Assert.True(IsMapped(reader.Buffer), "the buffer is not mapped by itself, so the test shows nothing");
+            reader.Dispose();
+            Assert.True(!IsMapped(reader.Buffer), "the buffer is still there");
+        });
     }
+
+    // msync refuses what is not mapped (ENOMEM), where a look at it would end the process.
+    private static bool IsMapped(nint memory) => msync(memory & ~0xFFF, 4096, 1 /* MS_ASYNC */) == 0;
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int msync(nint address, nint length, int flags);
+
+    private static unsafe string Text(nint memory, int bytes) => Encoding.ASCII.GetString((byte*)memory, bytes);
 
     /// <summary>How a read of four bytes ended: what it read, its errno, or the type of what it threw.</summary>
     private static string End(Func<nint, ValueTask<int>> read)
@@ -162,7 +219,7 @@ internal static class RingFileTests
     /// <summary>Frees it, and returns its first bytes.</summary>
     private static unsafe string Free(nint memory, int bytes)
     {
-        string held = Encoding.ASCII.GetString((byte*)memory, bytes);
+        string held = Text(memory, bytes);
         NativeMemory.Free((void*)memory);
         return held;
     }
