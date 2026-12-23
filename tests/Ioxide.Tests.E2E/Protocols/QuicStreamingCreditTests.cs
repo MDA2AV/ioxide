@@ -68,7 +68,140 @@ internal static class QuicStreamingCreditTests
             Assert.True(done && obs.Received == Upload,
                 $"the in-cycle control upload stalled at {obs.Received} of {Upload} bytes");
         });
+
+        foreach (int streams in new[] { 1, 100 })
+        {
+            runner.Test($"quic: paced streams hold the peer to a window each until they are credited, with {streams} of them on the connection", () =>
+            {
+                (string certPath, string keyPath) = TestCert.Ensure();
+                var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8));
+
+                var obs = new UploadObserver();
+                var credit = new TaskCompletionSource<Action>(TaskCreationOptions.RunContinuationsAsynchronously);
+                (_, int udpPort) = TestServer.StartDatagram(
+                    onDatagram: null,
+                    quicFactory: engine.CreateFactory(),
+                    quicHandle: PacedHold(obs, last: (streams - 1) * 4, credit));
+
+                using var client = new PacedUploadClient("127.0.0.1", udpPort);
+                client.Connect();
+                Assert.True(client.CompleteHandshake(5000), "handshake did not complete");
+
+                long sid = 0;
+                for (int i = 0; i < streams; i++)
+                {
+                    sid = client.Open();   // each announces itself, which has it paced
+                }
+                Assert.True(!client.Upload(Upload, obs, timeoutMs: 1000, sid), "control: the upload ended, and nothing had credited it");
+                long held = obs.Received;
+                Assert.True(held is > 200 * 1024 and <= StreamWindow + 1, $"the server took {held:N0} bytes of a stream whose window is {StreamWindow:N0}");
+
+                credit.Task.Result();
+                Assert.True(client.Upload(Upload, obs, timeoutMs: 20_000, sid), $"credited, the upload stalled at {obs.Received} of {Upload} bytes");
+            });
+        }
+
+        runner.Test("quic: a stream that is paced no more has what comes credited again, without its handler", () =>
+        {
+            (string certPath, string keyPath) = TestCert.Ensure();
+            var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8));
+
+            var obs = new UploadObserver();
+            (_, int udpPort) = TestServer.StartDatagram(
+                onDatagram: null,
+                quicFactory: engine.CreateFactory(),
+                quicHandle: PacedAtFirst(obs));
+
+            using var client = new PacedUploadClient("127.0.0.1", udpPort);
+            client.Connect();
+            Assert.True(client.CompleteHandshake(5000), "handshake did not complete");
+            Assert.True(client.Upload(Upload, obs, timeoutMs: 20_000), $"the upload stalled at {obs.Received} of {Upload} bytes");
+        });
     }
+
+    // Paces the stream at its first bytes, takes that back at the next, and never credits any.
+    private static Func<QuicConnection, Task> PacedAtFirst(UploadObserver obs)
+        => async conn =>
+        {
+            int items = 0;
+            while (true)
+            {
+                QuicRecvSnapshot snap = await conn.ReadAsync();
+                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+                {
+                    if (item.Kind == QuicStreamEvent.Data)
+                    {
+                        obs.Add(item.Len);
+                        if (++items <= 2)
+                        {
+                            conn.SetStreamPaced(item.StreamId, items == 1);
+                        }
+                        if (item.Fin)
+                        {
+                            obs.Done.TrySetResult();
+                        }
+                    }
+                    conn.ReturnBuffer(in item);
+                }
+                if (snap.IsClosed)
+                {
+                    break;
+                }
+                conn.ResetRead();
+            }
+        };
+
+    // initial_max_stream_data_bidi_remote in the shim.
+    private const int StreamWindow = 256 * 1024;
+
+    // Paces every stream, and credits nothing until told to: then the last one's bytes, as they come.
+    private static Func<QuicConnection, Task> PacedHold(UploadObserver obs, long last, TaskCompletionSource<Action> credit)
+        => async conn =>
+        {
+            var paced = new HashSet<long>();
+            long owed = 0;
+            bool crediting = false;
+            void Credit()
+            {
+                conn.ConsumeStreamData(last, owed);
+                owed = 0;
+            }
+            credit.SetResult(() => conn.Reactor.ScheduleOnReactor(_ =>
+            {
+                crediting = true;
+                Credit();
+            }, null));
+            while (true)
+            {
+                QuicRecvSnapshot snap = await conn.ReadAsync();
+                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+                {
+                    if (item.Kind == QuicStreamEvent.Data && paced.Add(item.StreamId))
+                    {
+                        conn.SetStreamPaced(item.StreamId, true);
+                    }
+                    else if (item.Kind == QuicStreamEvent.Data && item.StreamId == last)
+                    {
+                        obs.Add(item.Len);
+                        owed += item.Len;
+                        if (item.Fin)
+                        {
+                            obs.Done.TrySetResult();
+                        }
+                    }
+                    conn.ReturnBuffer(in item);
+                }
+                if (crediting)
+                {
+                    Credit();
+                }
+                if (snap.IsClosed)
+                {
+                    break;
+                }
+                conn.ResetRead();
+            }
+        };
 
     internal sealed class UploadObserver
     {
@@ -133,6 +266,10 @@ internal sealed unsafe class PacedUploadClient : IDisposable
     private readonly UdpClient _udp;
     private readonly IPEndPoint _server;
     private readonly byte[] _scratch = new byte[1452];
+    private int _sent;
+
+    // What it uploads. Pinned for good: ngtcp2 points into it until the server has acknowledged it, and reads it again to resend.
+    private static readonly byte[] Zeros = GC.AllocateArray<byte>(1024 * 1024, pinned: true);
     private nint _engine, _conn;
     private GCHandle _self;
 
@@ -175,28 +312,46 @@ internal sealed unsafe class PacedUploadClient : IDisposable
         return false;
     }
 
-    /// <summary>Send <paramref name="bytes"/> with FIN on one stream, pumping the wire; true once the
-    /// server reports the whole body arrived (its FIN observer), false at the deadline.</summary>
-    public bool Upload(int bytes, QuicStreamingCreditTests.UploadObserver obs, int timeoutMs)
+    /// <summary>A stream of its own, with one byte sent on it.</summary>
+    public long Open()
     {
         long sid = iq_client_open_bidi(_conn);
+        Assert.True(sid >= 0, "failed to open the stream");
+        long c;
+        fixed (byte* dest = _scratch)
+        fixed (byte* one = Zeros)
+        {
+            nint n = iq_conn_write(_conn, dest, (nuint)_scratch.Length, sid, one, 1, 0, &c, NowNs());
+            Assert.True(c == 1, $"stream {sid} did not take its first byte: {n}");
+            _udp.Send(_scratch, (int)n);
+        }
+        Flush();
+        return sid;
+    }
+
+    /// <summary>Send <paramref name="bytes"/> with FIN on one stream, pumping the wire; true once the
+    /// server reports the whole body arrived (its FIN observer), false at the deadline. A second call
+    /// for the same stream sends what the first had left.</summary>
+    public bool Upload(int bytes, QuicStreamingCreditTests.UploadObserver obs, int timeoutMs, long sid = -1)
+    {
+        sid = sid < 0 ? iq_client_open_bidi(_conn) : sid;
         Assert.True(sid >= 0, "failed to open the upload stream");
+        Assert.True(bytes <= Zeros.Length, "the upload is longer than what there is to send");
 
         long deadline = Environment.TickCount64 + timeoutMs;
-        int off = 0;
+        int off = _sent;
         bool finPending = true;
         long c;
         fixed (byte* dest = _scratch)
         {
-            var body = new byte[bytes];   // zeros; content is irrelevant, only the count is
-            fixed (byte* src = body)
+            fixed (byte* src = Zeros)
             {
                 while ((off < bytes || finPending) && Environment.TickCount64 < deadline && !obs.Done.Task.IsCompleted)
                 {
                     byte* ptr = off < bytes ? src + off : null;
                     nint n = iq_conn_write(_conn, dest, (nuint)_scratch.Length, sid, ptr, (nuint)(bytes - off), finPending ? 1 : 0, &c, NowNs());
                     if ((int)n < 0) { Flush(); In(); continue; }
-                    if (c > 0) { off += (int)c; if (off >= bytes) finPending = false; }
+                    if (c > 0) { off += (int)c; _sent = off; if (off >= bytes) finPending = false; }
                     else if (finPending && off >= bytes && n > 0) { finPending = false; }
                     if (n > 0) { _udp.Send(_scratch, (int)n); }
                     else if (c <= 0) { Flush(); In(); }   // window-blocked: pump until the server's credit arrives

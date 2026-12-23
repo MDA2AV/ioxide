@@ -500,15 +500,6 @@ public sealed partial class Http3Connection
             }
             rs.Finished = true;
 
-            // Nothing more arrives on this stream, so nothing more needs pacing. The reader's queued
-            // chunks still credit as they are read, and the shim's small fixed set of paced streams
-            // gets the slot back now rather than when the response ends - which, streamed, can be
-            // never: every GET is paced from its HEADERS, and its FIN rides with them.
-            if (rs.Paced)
-            {
-                _quicConnection.SetStreamPaced(sid, false);
-            }
-
             if (!rs.HeadersDone)
             {
                 // Ended without a request (grease, say): nothing will answer it (RFC 9114 4.1).
@@ -782,8 +773,8 @@ public sealed partial class Http3Connection
         _reqPool.Push(rs);
     }
 
-    // The handler is done with the body: credit what it left unread and let the engine credit the
-    // rest - all but what is already in the ring, which FeedRequest credits as it drops it.
+    // The handler is done with the body: what it left unread is credited here, and what still arrives by FeedRequest, as
+    // it drops it. So the stream stays paced, or the engine would credit that too.
     private void RetireBody(ReqStream rs)
     {
         if (rs.Sink is null)
@@ -792,10 +783,6 @@ public sealed partial class Http3Connection
         }
         rs.Sink.Drop();
         rs.Sink = null;
-        if (!rs.Finished)
-        {
-            _quicConnection.SetStreamPaced(rs.Request.StreamId, false);
-        }
     }
 
     // Once the response is handed over: STOP_SENDING with H3_NO_ERROR stops an upload still arriving and leaves the client the response (RFC 9114 4.1).

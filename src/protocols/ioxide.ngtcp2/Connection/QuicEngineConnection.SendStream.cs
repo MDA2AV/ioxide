@@ -206,7 +206,8 @@ public unsafe partial class QuicEngineConnection
     }
 
     /// <summary>Stop auto-crediting this stream's receive window; the app credits via
-    /// <see cref="ConsumeStreamData"/> as it consumes (the streaming-body backpressure seam).</summary>
+    /// <see cref="ConsumeStreamData"/> as it consumes (the streaming-body backpressure seam). Once the
+    /// stream has started: on one whose first byte is still to come it does nothing.</summary>
     public override void SetStreamPaced(long streamId, bool paced)
     {
         if (!_closed)
