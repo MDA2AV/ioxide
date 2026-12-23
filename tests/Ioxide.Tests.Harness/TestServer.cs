@@ -243,7 +243,7 @@ public static class TestServer
     /// </summary>
     /// <remarks>
     /// A port collision is not a test failure and must not be reported as one. Each process gets a
-    /// window of ports, but the range available is finite (20000 to 32700, below where the kernel
+    /// window of ports, but the range available is finite (20000 to 32499, below where the kernel
     /// starts handing out ephemeral ports), so with enough processes running at once two of them
     /// genuinely land on the same number. Retrying on the next port makes that self-healing rather
     /// than a flake someone has to try to reproduce - and a flake in a suite this size is expensive
@@ -678,7 +678,8 @@ public static class TestServer
     /// StartupFailures only after Run unwinds - and Run now tears the ring down on the way, which
     /// takes milliseconds. So the consumer can look before the producer writes, remove nothing,
     /// and the entry lands with nobody left to claim it. Marking the port closes that either way.
-    /// ReserveFreePort only moves forward, so a port keys one server's lifetime.
+    /// ReserveFreePort comes back to a port only once it has been through all of them, so a port keys
+    /// one server's lifetime.
     /// </remarks>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, byte> ObservedDeaths = new();
 

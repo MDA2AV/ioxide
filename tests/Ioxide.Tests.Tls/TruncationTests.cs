@@ -381,7 +381,7 @@ internal static class TruncationTests
             {
                 bool tx = kernelTx, c = clean;
                 string name = c
-                    ? $"tls truncation ({mode}): a flushed record the socket took only in part arrives whole, then a clean Complete's close_notify, then the FIN"
+                    ? $"tls truncation ({mode}): a flushed record the socket took only in part arrives whole, then a clean Complete's close_notify, then the FIN{(tx ? ", its reactor held until the client has the record (#737)" : "")}"
                     : $"tls truncation ({mode}): a flushed record the socket took only in part arrives whole before a faulted Complete's FIN";
                 Action body = () =>
                 {
@@ -443,7 +443,7 @@ internal static class TruncationTests
                 if (kernelTx && clean)
                 {
                     // The close_notify and the kernel's push of the rest wait for the same room, and the scheduler picks which
-                    // gets it (#737). The FIN is the reactor's to make: blocked here, it makes none ahead of that push.
+                    // gets it. The FIN is the reactor's to make: blocked here, it makes none ahead of that push. To go with #737.
                     received.Task.Wait(10_000);
                 }
 

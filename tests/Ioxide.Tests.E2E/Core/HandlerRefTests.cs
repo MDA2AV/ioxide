@@ -27,17 +27,33 @@ internal static class HandlerRefTests
 
     public static void Register(Runner runner)
     {
-        foreach ((string how, Func<TcpConnection, Task> end) in Ends())
+        // Every way a handler's task can end once it has answered.
+        foreach ((string how, bool onPool, bool throws) in new[]
+        {
+            ("returns", false, false),
+            ("throws on the reactor", false, true),
+            ("returns on the thread pool", true, false),
+            ("throws on the thread pool", true, true),
+        })
         {
             runner.Test($"handler ref: a handler that {how} is let go of once, and every next life of its connection gets its own release", () =>
             {
+                int onReactor = 0;
                 var served = new ConcurrentQueue<TcpConnection>();
                 (int port, Reactor reactor) = Start(async conn =>
                 {
                     if (await Answer(conn))
                     {
                         served.Enqueue(conn);
-                        await end(conn);
+                        if (onPool)
+                        {
+                            await LeaveReactor();
+                        }
+                        onReactor += conn.Reactor.OnReactorThread ? 1 : 0;
+                        if (throws)
+                        {
+                            throw new InvalidOperationException($"{how} (test)");
+                        }
                     }
                 });
 
@@ -51,6 +67,7 @@ internal static class HandlerRefTests
                     }
                     AssertRecycled(reactor, served, $"life {i}");
                 }
+                Assert.True(onReactor == (onPool ? 0 : Lives), $"control: {onReactor} of {Lives} handlers ended on the reactor");
                 Assert.True(served.Distinct().Count() == 1, "control: the lives were not served by one pooled object, so this proves nothing about reuse");
             });
         }
@@ -88,7 +105,11 @@ internal static class HandlerRefTests
                 served.Enqueue(conn);
                 await LeaveReactor();
                 offReactor.Enqueue(!conn.Reactor.OnReactorThread);
-                conn.Reactor.ScheduleOnReactor(c => refsSeen.Enqueue(RefsOf((TcpConnection)c!)), conn);
+                conn.Reactor.ScheduleOnReactor(c =>
+                {
+                    Thread.Sleep(50);   // the handler has ended by then, so a release made off the reactor would be in
+                    refsSeen.Enqueue(RefsOf((TcpConnection)c!));
+                }, conn);
             });
 
             using (Socket client = Connect(port))
@@ -191,20 +212,8 @@ internal static class HandlerRefTests
         });
     }
 
-    // Every way a handler's task can end once it has answered.
-    private static IEnumerable<(string How, Func<TcpConnection, Task> End)> Ends()
-    {
-        yield return ("returns", static _ => Task.CompletedTask);
-        yield return ("throws on the reactor", static _ => throw new InvalidOperationException("thrown on the reactor (test)"));
-        yield return ("returns on the thread pool", static async _ => await LeaveReactor());
-        yield return ("throws on the thread pool", static async _ =>
-        {
-            await LeaveReactor();
-            throw new InvalidOperationException("thrown on the thread pool (test)");
-        });
-    }
-
     // Always resumes on the thread pool. An await of Task.Run doesn't: with its work already done, it stays on the reactor.
+    // Nor does one of a method that did this hop, so a handler has to make it itself.
     private static ConfiguredTaskAwaitable LeaveReactor() => Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
     private static (int Port, Reactor Reactor) Start(Func<TcpConnection, Task> handle)

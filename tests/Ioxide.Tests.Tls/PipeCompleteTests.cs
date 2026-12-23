@@ -680,8 +680,8 @@ internal static class PipeCompleteTests
         Ending ending = Serve(mode, async (pipe, _, _) =>
         {
             pipe.Output.Write("hello"u8);
-            await Task.Run(() => pipe.Output.Complete()).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
-        }, large: false);
+            await Task.Run(() => pipe.Output.Complete());
+        }, large: false, endsOnPool: true);
         Assert.Equal(5, ending.Total);
         AssertEnd(mode, ending, closeNotify: mode.Tls);
     }
@@ -999,7 +999,7 @@ internal static class PipeCompleteTests
     // it has one; otherwise it waits for its turn if it has one, or else lets a large answer fill the server's send buffer
     // first, and reads to the end, slowly for a large answer.
     private static Ending Serve(Mode mode, Func<IDuplexPipe, TcpConnection, Task, Task> part, bool large, Task? turn = null,
-        int receiveBuffer = 0, ServerConfig? config = null, Func<Client, Ending>? clientSide = null)
+        int receiveBuffer = 0, ServerConfig? config = null, Func<Client, Ending>? clientSide = null, bool endsOnPool = false)
     {
         Action<Reactor>? onStart = null;
         if (mode.Tls)
@@ -1046,7 +1046,8 @@ internal static class PipeCompleteTests
                     return;   // the readiness probe, over TCP
                 }
                 pipe.Input.AdvanceTo(go.Buffer.End);
-                await part(pipe, connection, drained.Task);
+                // Forced here, in the handler itself: after a part that hopped and is over already it would still be on its reactor.
+                await part(pipe, connection, drained.Task).ConfigureAwait(endsOnPool ? ConfigureAwaitOptions.ForceYielding : ConfigureAwaitOptions.None);
                 outcome.TrySetResult(null);
             }
             catch (Exception e)
