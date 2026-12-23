@@ -513,6 +513,22 @@ internal static class H3ErrorCodeTests
         public override void ConsumeStreamData(long streamId, long bytes)
             => Credited[streamId] = Credited.GetValueOrDefault(streamId) + bytes;
 
+        /// <summary>The streams the h3 layer says it still works on, and those it was done with, each time it was.</summary>
+        public readonly HashSet<long> InUse = [];
+        public readonly List<long> DoneWith = [];
+
+        public override void SetStreamInUse(long streamId, bool inUse)
+        {
+            if (inUse)
+            {
+                InUse.Add(streamId);
+            }
+            else if (InUse.Remove(streamId))
+            {
+                DoneWith.Add(streamId);
+            }
+        }
+
         public RecordingQuic(string? alpn = "h3")
         {
             NegotiatedProtocol = alpn;

@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using ioxide;
 using ioxide.ngtcp2;
+using ioxide.timer;
 
 namespace Ioxide.Tests;
 
@@ -12,9 +13,9 @@ namespace Ioxide.Tests;
 /// happens when a connection outlives its initial_max_streams.
 /// </summary>
 /// <remarks>
-/// Reviewed for the failing-test pass. The suspected defect - iq_cb_stream_close forgetting to
-/// call ngtcp2_conn_extend_max_streams_bidi/_uni, wedging a kept-alive connection after 1024
-/// bidi / 100 uni streams - could NOT be reproduced: the shim replenishes correctly, and so does
+/// Reviewed for the failing-test pass. The suspected defect - a closed stream that doesn't get
+/// ngtcp2_conn_extend_max_streams_bidi/_uni called, wedging a kept-alive connection after 1024
+/// bidi / 100 uni streams - could NOT be reproduced: the engine replenishes correctly, and so does
 /// the connection-level flow-control window (initial_max_data, 1 MiB) via extend_max_offset in
 /// iq_cb_recv_stream_data. What WAS true is that nothing in the suite pinned any of it: every
 /// existing test opens a handful of streams, and the load tests open a new connection per
@@ -31,10 +32,7 @@ namespace Ioxide.Tests;
 /// 1 MiB) and are not configurable, so the bidi test really does run 1064 streams; it stays fast
 /// by pipelining a bounded window of streams over one connection. Internal deadlines are
 /// progress-based (a stall, not slowness, is what fails), well inside the runner's watchdog.
-///
-/// Not coverable from here: a stream RESET rather than closed cleanly also funnels into ngtcp2's
-/// stream_close (where the replenish lives), but the shim exports no client entry point that
-/// sends RESET_STREAM/STOP_SENDING, so that path cannot be driven without editing the harness.
+/// QuicStreamsInUseTests has the streams a client cancels.
 /// </remarks>
 internal static class QuicStreamAllowanceTests
 {
@@ -115,6 +113,59 @@ internal static class QuicStreamAllowanceTests
             }
             Assert.True(short_ == 0, $"{short_} of {Streams} streams were not echoed in full");
             Assert.Equal(1, Volatile.Read(ref obs.Connections));
+        });
+
+        runner.Test("quic client: closed bidi streams return allowance - one connection takes 1064 streams the server opens (window 1024)", () =>
+        {
+            const int Streams = 1064;
+            const int MaxInFlight = 32;
+            int opened = 0;
+            var all = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            (string certPath, string keyPath) = TestCert.Ensure();
+            var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8));
+            (_, int udpPort) = TestServer.StartDatagram(
+                onDatagram: null,
+                quicFactory: engine.CreateFactory(),
+                quicHandle: conn =>
+                {
+                    int closed = 0;
+                    Task? opening = null;
+                    async Task OpenAll()
+                    {
+                        while (opened < Streams)
+                        {
+                            long sid;
+                            while (opened < Streams && opened - closed < MaxInFlight && (sid = ((QuicEngineConnection)conn).OpenBidiStream()) >= 0)
+                            {
+                                conn.SendStream(sid, "a"u8, fin: true);
+                                opened++;
+                            }
+                            await new RingTimer(conn.Reactor).DelayAsync(1);   // new allowance is no event of its own
+                        }
+                        all.TrySetResult();
+                    }
+                    return ForEachDelivery(conn, item =>
+                    {
+                        opening ??= OpenAll();
+                        closed += item.Kind == QuicStreamEvent.Closed ? 1 : 0;
+                    });
+                });
+
+            var clientEngine = new QuicClientEngine("echo");   // never disposed: its connection outlives the test
+            TestServer.StartQuicClientHost(static _ => Task.CompletedTask, reactor =>
+            {
+                QuicEngineConnection conn = clientEngine.Connect(reactor, "127.0.0.1", (ushort)udpPort, "localhost");
+                conn.HandshakeCompleted = () => conn.SendStream(conn.OpenBidiStream(), "go"u8, fin: true);
+                _ = ForEachDelivery(conn, item =>
+                {
+                    if (item.Fin)
+                    {
+                        conn.SendStream(item.StreamId, "b"u8, fin: true);
+                    }
+                });
+            });
+            Assert.True(all.Task.Wait(20_000), $"the server could open {Volatile.Read(ref opened)} streams, and no more");
         });
 
         runner.Test("quic: closed uni streams return allowance - one connection accepts 130 uni streams (window 100)", () =>
@@ -335,6 +386,24 @@ internal static class QuicStreamAllowanceTests
                 conn.ResetRead();
             }
         };
+
+    private static async Task ForEachDelivery(QuicConnection conn, Action<QuicRecvRing.Delivery> handle)
+    {
+        while (true)
+        {
+            QuicRecvSnapshot snap = await conn.ReadAsync();
+            while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+            {
+                handle(item);
+                conn.ReturnBuffer(in item);
+            }
+            if (snap.IsClosed)
+            {
+                return;
+            }
+            conn.ResetRead();
+        }
+    }
 }
 
 /// <summary>
@@ -364,6 +433,9 @@ internal sealed unsafe class CreditProbeClient : IDisposable
     /// <summary>Streams whose echo has arrived complete (server fin seen).</summary>
     public int FinCount { get; private set; }
 
+    /// <summary>The streams the server reset, with the code it gave.</summary>
+    public Dictionary<long, ulong> Resets { get; } = [];
+
     /// <summary>This client's own streams that closed fully (everything sent and acked).</summary>
     public int ClosedCount { get; private set; }
 
@@ -378,15 +450,16 @@ internal sealed unsafe class CreditProbeClient : IDisposable
         _udp.Connect(_server);
     }
 
-    public void Connect()
+    public void Connect(string alpn = "echo")
     {
         var cbs = new IqCallbacks
         {
             StructSize = (nuint)sizeof(IqCallbacks),
             OnStreamData = &OnStreamData,
             OnStreamClose = &OnStreamClose,
+            OnStreamReset = &OnStreamReset,
         };
-        _clientEngine = iq_client_engine_new_mtls("echo", null, null, cbs);
+        _clientEngine = iq_client_engine_new_mtls(alpn, null, null, cbs);
         Assert.True(_clientEngine != 0, "client engine init failed");
 
         Span<byte> local = stackalloc byte[16];
@@ -398,7 +471,7 @@ internal sealed unsafe class CreditProbeClient : IDisposable
         fixed (byte* l = local)
         fixed (byte* r = remote)
         {
-            _conn = iq_client_connect(_clientEngine, l, 16, r, 16, "localhost", "echo",
+            _conn = iq_client_connect(_clientEngine, l, 16, r, 16, "localhost", alpn,
                                       16, NowNs(), (void*)GCHandle.ToIntPtr(_self), null);
         }
         Assert.True(_conn != 0, "client connect failed");
@@ -422,12 +495,15 @@ internal sealed unsafe class CreditProbeClient : IDisposable
 
     public long TryOpenUni() => iq_conn_open_uni(_conn);
 
+    /// <summary>As a client that no longer wants the answer: RESET_STREAM and STOP_SENDING, at the next <see cref="Pump"/>.</summary>
+    public void Cancel(long sid) => iq_conn_shutdown_stream(_conn, sid, 0x10c);
+
     /// <summary>
-    /// Write the whole payload with FIN, pumping while the engine is congestion- or
+    /// Write the whole payload, with FIN unless told otherwise, pumping while the engine is congestion- or
     /// flow-control-blocked. False only when no byte was accepted for the whole timeout - the
     /// wedge the caller is probing for.
     /// </summary>
-    public bool TrySendAll(long sid, byte[] payload, int timeoutMs)
+    public bool TrySendAll(long sid, byte[] payload, int timeoutMs, bool fin = true)
     {
         long deadline = Environment.TickCount64 + timeoutMs;
         int off = 0;
@@ -438,7 +514,7 @@ internal sealed unsafe class CreditProbeClient : IDisposable
             while (true)
             {
                 nint n = iq_conn_write(_conn, dest, (nuint)_scratch.Length, sid,
-                                       src + off, (nuint)(payload.Length - off), 1, &consumed, NowNs());
+                                       src + off, (nuint)(payload.Length - off), fin ? 1 : 0, &consumed, NowNs());
                 if (consumed > 0)
                 {
                     off += (int)consumed;
@@ -574,6 +650,10 @@ internal sealed unsafe class CreditProbeClient : IDisposable
         self.ClosedCount++;
     }
 
+    [UnmanagedCallersOnly]
+    private static void OnStreamReset(void* user, long streamId, ulong appErrorCode)
+        => ((CreditProbeClient)GCHandle.FromIntPtr((nint)user).Target!).Resets[streamId] = appErrorCode;
+
     public void Dispose()
     {
         if (_conn != 0)
@@ -609,6 +689,7 @@ internal sealed unsafe class CreditProbeClient : IDisposable
     }
 
     private const string Lib = "ioxide_ngtcp2";
+    [DllImport(Lib)] private static extern int iq_conn_shutdown_stream(nint conn, long streamId, ulong appErrorCode);
     [DllImport(Lib)] private static extern nint iq_client_engine_new_mtls(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string alpn,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? certPath,
