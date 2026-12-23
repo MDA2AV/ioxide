@@ -43,6 +43,10 @@ public sealed unsafe partial class Reactor
 
             // Picked once a batch, not per CQE, so no completion pays for the mode test.
             uint ready = _ring.CqReady();
+            if (_acceptFleet is not null)
+            {
+                PublishBehind(ready);
+            }
             if (_incremental)
             {
                 for (uint i = 0; i < ready; i++)

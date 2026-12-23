@@ -27,7 +27,7 @@ internal static unsafe class SendClockTests
         });
 
         // Which is why the time is not written as soon as a flush is called: these would restart the deadline of the
-        // flush in flight, or the read clock, which reads the same time.
+        // flush in flight.
         runner.Test("send clock: a call with nothing to send, or refused behind another flush, leaves the clock alone", () =>
         {
             TcpConnection conn = Connection(NeverRunning());
