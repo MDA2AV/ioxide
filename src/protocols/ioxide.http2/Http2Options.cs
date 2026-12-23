@@ -25,7 +25,8 @@ public sealed record Http2Options
     ///
     /// The connection's own window is opened to 2^31-1 right behind the server's SETTINGS and kept
     /// there, so what bounds a connection's request bodies in flight is
-    /// <see cref="MaxConcurrentStreams"/> times this. Below the RFC's 65,535 a stream is held to it
+    /// <see cref="MaxConcurrentStreams"/> times this, or three times that where handlers go on after
+    /// their answers with bodies unread. Below the RFC's 65,535 a stream is held to it
     /// only once the peer has acknowledged the SETTINGS, since until then it may size the stream at
     /// 65,535 (RFC 9113 6.9.3).
     /// </summary>
@@ -40,9 +41,12 @@ public sealed record Http2Options
     /// It also bounds a connection's request bodies in flight: this many streams times
     /// <see cref="InitialWindowSize"/>, since the connection's window is not the limit.
     ///
-    /// A stream no longer counts once both sides have ended it, even if its handler goes on. A new one is also
-    /// refused while this many handlers still run for streams the client has reset, and after twice this many
-    /// have been opened while the client has yet to take what the server is sending.
+    /// A stream no longer counts once both sides have ended it, even if its handler goes on. That handler still holds
+    /// its request, so at most twice this many handlers that take a writer run at once: past that a request waits for
+    /// one to return.
+    ///
+    /// A new one is also refused while this many handlers still run for streams the client has reset, and after
+    /// twice this many have been opened while the client has yet to take what the server is sending.
     /// </summary>
     public int MaxConcurrentStreams { get; init; } = 100;
 
@@ -59,7 +63,8 @@ public sealed record Http2Options
     /// about what it costs - the HPACK bomb. What it decodes to is measured as RFC 9113 6.5.2 does:
     /// each field's name and value plus 32 bytes, across all of a request's blocks. Past that the
     /// stream is reset with ENHANCE_YOUR_CALM, as a block decoded whole leaves HPACK in step. So a
-    /// connection's headers hold at most <see cref="MaxConcurrentStreams"/> times this.
+    /// connection's headers hold at most <see cref="MaxConcurrentStreams"/> times this, or three times
+    /// that where handlers go on after their answers.
     /// </summary>
     public int MaxHeaderListSize { get; init; } = 64 * 1024;
 

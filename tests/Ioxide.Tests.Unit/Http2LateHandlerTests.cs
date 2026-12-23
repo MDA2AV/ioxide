@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Text;
 using ioxide.http2;
 using static Ioxide.Tests.Http2ControlFrameTests;
@@ -46,6 +47,163 @@ internal static class Http2LateHandlerTests
 
                 late.SetResult();
                 Assert.Equal(0, client.Drain().Count);
+                client.Close(run);
+            });
+
+            runner.Test($"h2 late handler ({(reader ? "a body reader and a writer" : "a writer")}): with MaxConcurrentStreams 1 and two handlers going on, the next request waits, is not refused, and is served once one of them returns", () =>
+            {
+                var late = new Dictionary<int, TaskCompletionSource> { [1] = new(), [3] = new() };
+                var served = new List<int>();
+                using var client = new StrictClient(OneStream);
+                async ValueTask Handle(Http2Request request, Http2ResponseWriter writer)
+                {
+                    served.Add(request.StreamId);
+                    await Answer(writer, 200);
+                    if (late.TryGetValue(request.StreamId, out TaskCompletionSource? goesOn))
+                    {
+                        await goesOn.Task;
+                    }
+                }
+                Task run = reader
+                    ? client.Connection.RunAsync((request, _, writer) => Handle(request, writer))
+                    : client.Connection.RunAsync(Handle);
+
+                client.Feed([.. Open(), .. Get(1)]);
+                client.Drain();
+                client.Feed(Get(3));
+                client.Drain();
+                client.Feed(Get(5));
+                Assert.Equal(0, client.Drain().Count);
+                Assert.Equal("1, 3", string.Join(", ", served));
+
+                late[3].SetResult();
+                List<Frame> frames = client.Drain();
+                Assert.Equal("", Errors(frames));
+                Assert.True(frames.Any(f => f.StreamId == 5 && f.EndStream), "stream 5 was not served once a handler had returned");
+                Assert.Equal("1, 3, 5", string.Join(", ", served));
+
+                late[1].SetResult();
+                client.Feed(Get(7));
+                Assert.True(client.Drain().Any(f => f.StreamId == 7 && f.EndStream), "stream 7 was not served");
+                client.Close(run);
+            });
+        }
+
+        // Stream 1's handler returns inside a read pass, where an answer waits for no write of its own. So each request that
+        // waited is answered and done at once, and all of them follow from that one return.
+        runner.Test("h2 late handler: requests that wait for a handler count as open, and one return serves all of them in their order, an upload with the body that came meanwhile", () =>
+        {
+            const int Limit = 200;
+            var others = new TaskCompletionSource();
+            var served = new List<int>();
+            var depths = new List<int>();
+            long read = 0;
+            using var client = new StrictClient(new Http2Options { MaxConcurrentStreams = Limit });
+            Task run = client.Connection.RunAsync(async (request, body, writer) =>
+            {
+                served.Add(request.StreamId);
+                await Answer(writer, 200);
+                if (request.StreamId is > 1 and < 4 * Limit)
+                {
+                    await others.Task;
+                    return;
+                }
+                depths.Add(new StackTrace().FrameCount);
+                var tally = new Tally();
+                await ReadAll(body, tally);
+                read += tally.Bytes;
+            });
+
+            client.Feed([.. Open(), .. Post(1)]);
+            Assert.Equal("", Errors(client.Drain()));
+            int stream = 3;
+            for (; stream < 4 * Limit; stream += 2)
+            {
+                client.Feed(Get(stream));
+                Assert.Equal("", Errors(client.Drain()));
+            }
+            Assert.Equal(2 * Limit, served.Count);
+            served.Clear();
+            depths.Clear();
+
+            const int Waiting = Limit - 1;   // stream 1 is still open too
+            int first = stream;
+            for (; stream < first + 2 * Waiting; stream += 2)
+            {
+                client.Feed([.. Post(stream), .. Data(stream, 1000, endStream: true)]);
+            }
+            Assert.Equal(0, client.Drain().Count);
+            client.Feed(Get(stream));
+            Assert.Equal($"RST_STREAM {stream} 0x7", Errors(client.Drain()));
+            Assert.Equal(0, served.Count);
+
+            client.Feed(Data(1, 1000, endStream: true));
+            Assert.Equal("", Errors(client.Drain()));
+            Assert.True(served.SequenceEqual(Enumerable.Range(0, Waiting).Select(i => first + 2 * i)), $"served {served.Count} of {Waiting}, or out of order");
+            Assert.Equal(1000L * (1 + Waiting), read);
+            Assert.True(depths[^1] == depths[0], $"the last ran {depths[^1] - depths[0]} frames deeper than the first: each inside the one before");
+            client.Close(run);
+        });
+
+        runner.Test("h2 late handler: a request still waiting for a handler when the client closes is never served", () =>
+        {
+            var late = new TaskCompletionSource();
+            var served = new List<int>();
+            using var client = new StrictClient(OneStream);
+            Task run = client.Connection.RunAsync(async (request, _, writer) =>
+            {
+                served.Add(request.StreamId);
+                await Answer(writer, 200);
+                await late.Task;
+            });
+
+            client.Feed(Open());
+            for (int stream = 1; stream <= 5; stream += 2)
+            {
+                client.Feed(Get(stream));
+                client.Drain();
+            }
+            client.Close(run);
+            late.SetResult();
+            Assert.Equal("1, 3", string.Join(", ", served));
+        });
+
+        // An END_STREAM that rides on the answer's last DATA, and one sent once the read pass is over.
+        foreach (bool withBody in new[] { true, false })
+        {
+            bool body = withBody;
+            runner.Test($"h2 late handler: an answer {(body ? "with a body" : "that waited first")} takes its stream off the count too", () =>
+            {
+                var gate = new TaskCompletionSource();
+                var late = new TaskCompletionSource();
+                using var client = new StrictClient(OneStream);
+                Task run = client.Connection.RunAsync(async (request, _, writer) =>
+                {
+                    if (!body && request.StreamId == 1)
+                    {
+                        await gate.Task;
+                    }
+                    writer.WriteHeaders(new Http2Response { Status = 200 });
+                    if (body)
+                    {
+                        writer.Write("ok"u8);
+                    }
+                    await writer.CompleteAsync();
+                    if (request.StreamId == 1)
+                    {
+                        await late.Task;
+                    }
+                });
+
+                client.Feed([.. Open(), .. Get(1)]);
+                List<Frame> frames = client.Drain();
+                gate.SetResult();
+                frames.AddRange(client.Drain());
+                Assert.True(frames.Any(f => f.StreamId == 1 && f.EndStream && f.Length == (body ? 2 : 0)), "stream 1's answer did not end as the test needs");
+                client.Feed(Get(3));
+                Assert.Equal("", Errors(client.Drain()));
+
+                late.SetResult();
                 client.Close(run);
             });
         }
