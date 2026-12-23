@@ -100,7 +100,56 @@ internal static class QuicStreamingCreditTests
                 Assert.True(client.Upload(Upload, obs, timeoutMs: 20_000, sid), $"credited, the upload stalled at {obs.Received} of {Upload} bytes");
             });
         }
+
+        runner.Test("quic: a stream that is paced no more has what comes credited again, without its handler", () =>
+        {
+            (string certPath, string keyPath) = TestCert.Ensure();
+            var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8));
+
+            var obs = new UploadObserver();
+            (_, int udpPort) = TestServer.StartDatagram(
+                onDatagram: null,
+                quicFactory: engine.CreateFactory(),
+                quicHandle: PacedAtFirst(obs));
+
+            using var client = new PacedUploadClient("127.0.0.1", udpPort);
+            client.Connect();
+            Assert.True(client.CompleteHandshake(5000), "handshake did not complete");
+            Assert.True(client.Upload(Upload, obs, timeoutMs: 20_000), $"the upload stalled at {obs.Received} of {Upload} bytes");
+        });
     }
+
+    // Paces the stream at its first bytes, takes that back at the next, and never credits any.
+    private static Func<QuicConnection, Task> PacedAtFirst(UploadObserver obs)
+        => async conn =>
+        {
+            int items = 0;
+            while (true)
+            {
+                QuicRecvSnapshot snap = await conn.ReadAsync();
+                while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+                {
+                    if (item.Kind == QuicStreamEvent.Data)
+                    {
+                        obs.Add(item.Len);
+                        if (++items <= 2)
+                        {
+                            conn.SetStreamPaced(item.StreamId, items == 1);
+                        }
+                        if (item.Fin)
+                        {
+                            obs.Done.TrySetResult();
+                        }
+                    }
+                    conn.ReturnBuffer(in item);
+                }
+                if (snap.IsClosed)
+                {
+                    break;
+                }
+                conn.ResetRead();
+            }
+        };
 
     // initial_max_stream_data_bidi_remote in the shim.
     private const int StreamWindow = 256 * 1024;
@@ -218,6 +267,9 @@ internal sealed unsafe class PacedUploadClient : IDisposable
     private readonly IPEndPoint _server;
     private readonly byte[] _scratch = new byte[1452];
     private int _sent;
+
+    // What it uploads. Pinned for good: ngtcp2 points into it until the server has acknowledged it, and reads it again to resend.
+    private static readonly byte[] Zeros = GC.AllocateArray<byte>(1024 * 1024, pinned: true);
     private nint _engine, _conn;
     private GCHandle _self;
 
@@ -265,11 +317,11 @@ internal sealed unsafe class PacedUploadClient : IDisposable
     {
         long sid = iq_client_open_bidi(_conn);
         Assert.True(sid >= 0, "failed to open the stream");
-        byte one = 0;
         long c;
         fixed (byte* dest = _scratch)
+        fixed (byte* one = Zeros)
         {
-            nint n = iq_conn_write(_conn, dest, (nuint)_scratch.Length, sid, &one, 1, 0, &c, NowNs());
+            nint n = iq_conn_write(_conn, dest, (nuint)_scratch.Length, sid, one, 1, 0, &c, NowNs());
             Assert.True(c == 1, $"stream {sid} did not take its first byte: {n}");
             _udp.Send(_scratch, (int)n);
         }
@@ -284,6 +336,7 @@ internal sealed unsafe class PacedUploadClient : IDisposable
     {
         sid = sid < 0 ? iq_client_open_bidi(_conn) : sid;
         Assert.True(sid >= 0, "failed to open the upload stream");
+        Assert.True(bytes <= Zeros.Length, "the upload is longer than what there is to send");
 
         long deadline = Environment.TickCount64 + timeoutMs;
         int off = _sent;
@@ -291,8 +344,7 @@ internal sealed unsafe class PacedUploadClient : IDisposable
         long c;
         fixed (byte* dest = _scratch)
         {
-            var body = new byte[bytes];   // zeros; content is irrelevant, only the count is
-            fixed (byte* src = body)
+            fixed (byte* src = Zeros)
             {
                 while ((off < bytes || finPending) && Environment.TickCount64 < deadline && !obs.Done.Task.IsCompleted)
                 {

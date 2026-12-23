@@ -16,6 +16,10 @@ public sealed partial class Nghttp3Connection
             {
                 if (!gone.Dispatched || gone.HandlerDone)
                 {
+                    if (!gone.Dispatched && _held.ContainsKey(item.StreamId))
+                    {
+                        gone.BodyReader?.Drop();   // it was held back, so it is owed, and no handler will read it
+                    }
                     ReleaseRequest(gone);   // never exposed, or the handler already finished
                 }
                 else
@@ -30,9 +34,7 @@ public sealed partial class Nghttp3Connection
             }
 
             // The stream is going away, so its streamed-response writer is done: hand it back to
-            // the pool. Without this the writer and its native staging block lived until the
-            // CONNECTION closed - one per response, which is what made a streamed response cost
-            // several times the memory of a buffered one.
+            // the pool, rather than keep it and its native staging block until the CONNECTION closes.
             if (item.Kind == QuicStreamEvent.StopSending && _writers.TryGetValue(item.StreamId, out Nghttp3ResponseWriter? stopped))
             {
                 stopped.OnPeerGone();   // never pulled again; a parked flush learns on this pass's drain
@@ -40,9 +42,10 @@ public sealed partial class Nghttp3Connection
             if (item.Kind is not (QuicStreamEvent.Reset or QuicStreamEvent.StopSending))
             {
                 ReleaseWriter(item.StreamId);
-                if (_held.Remove(item.StreamId, out long held))
+                if (_held.TryGetValue(item.StreamId, out (long Held, long Advance) left))
                 {
-                    _quicConnection.ConsumeStreamData(item.StreamId, held);   // unread, it still takes up the connection's window
+                    CreditBody(item.StreamId, left.Held);   // unread, it still takes up the connection's window
+                    _held.Remove(item.StreamId);
                 }
             }
 
@@ -61,6 +64,8 @@ public sealed partial class Nghttp3Connection
             return;
         }
 
+        // Asked before the read: that one can end the body, and take its sink away.
+        bool paced = _sinks.ContainsKey(item.StreamId) || _held.ContainsKey(item.StreamId);
         long readResult;
         _bodyBytes = 0;
         ReadOnlySpan<byte> payload = item.AsSpan();   // covers arena-backed and pooled items alike
@@ -81,13 +86,9 @@ public sealed partial class Nghttp3Connection
 
         // Paced stream: readResult is nghttp3's creditable share of these bytes (framing/QPACK overhead,
         // excluding DATA payload - that credits as the handler consumes it from the sink).
-        if (readResult > 0 && _sinks.ContainsKey(item.StreamId))
+        if (readResult > 0 && paced)
         {
-            _quicConnection.ConsumeStreamData(item.StreamId, readResult);
-        }
-        else
-        {
-            CreditHeldBack(item.StreamId, readResult);
+            CreditBody(item.StreamId, readResult);
         }
 
         // Neither read nor handed over: it came behind a field section that waits for the peer's QPACK encoder stream, and
@@ -95,7 +96,8 @@ public sealed partial class Nghttp3Connection
         long heldBack = payload.Length - readResult - _bodyBytes;
         if (heldBack > 0)
         {
-            _held[item.StreamId] = _held.GetValueOrDefault(item.StreamId) + heldBack;
+            (long held, long advance) = _held.GetValueOrDefault(item.StreamId);
+            _held[item.StreamId] = (held + heldBack, paced ? advance : heldBack);
             _quicConnection.SetStreamPaced(item.StreamId, true);
         }
     }

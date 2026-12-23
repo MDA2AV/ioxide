@@ -1,7 +1,7 @@
 namespace ioxide.http2;
 
 /// <summary>
-/// HPACK Huffman decoding (RFC 7541 Appendix B). QPACK reuses the same table, so this file is shared verbatim with ioxide.http3. The
+/// HPACK Huffman decoding (RFC 7541 Appendix B). QPACK reuses the same table, and ioxide.http3 keeps a copy of this file. The
 /// symbol table below is extracted from nghttp3's generated huffman_sym_table (codes left-aligned
 /// in 32 bits), so it is byte-identical to what the reference implementation encodes with. Decode
 /// walks a binary tree built once at startup - not the fastest possible scheme, but branch-simple

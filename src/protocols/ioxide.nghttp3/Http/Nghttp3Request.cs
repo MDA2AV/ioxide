@@ -84,7 +84,7 @@ public sealed class Nghttp3Request
 
     internal byte[] Arena = [];
     internal int ArenaUsed;
-    internal (int Off, int Len) MethodR = (0, -1), PathR = (0, -1), SchemeR = (0, -1), AuthorityR = (0, -1);
+    internal (int Off, int Len) MethodR = (0, -1), PathR = (0, -1), SchemeR = (0, -1), AuthorityR = (0, -1), HostR = (0, -1);
     internal readonly List<(int NOff, int NLen, int VOff, int VLen)> HeaderRanges = [];
 
     // What the fields may still come to, of MaxHeaderListSize: below 0 the request is refused.
@@ -99,7 +99,7 @@ public sealed class Nghttp3Request
     internal bool Dispatched;     // handler invoked (streaming: request may outlive the dict entry)
     internal bool HandlerDone;    // streaming: the handler's ValueTask completed
     internal bool Detached;       // streaming: the stream closed while the handler was still running
-    internal bool Refused;        // reset, never dispatched: past MaxHeaderListSize, MaxRequestBytes or MaxUnanswered
+    internal bool Refused;        // reset, never dispatched: malformed, or past a limit
     internal bool AnsweredEarly;  // streaming: the handler finished with its body still arriving
     internal bool Pooled;         // recycled - guards double-release
 
@@ -159,6 +159,10 @@ public sealed class Nghttp3Request
         }
     }
 
+    // What nghttp3 lets through of what RFC 9114 4.3.1 rules out: a fragment in the path, and a host that is not the :authority.
+    internal bool IsMalformed => Slice(PathR).Span.Contains((byte)'#')
+        || (HostR.Len >= 0 && AuthorityR.Len >= 0 && !Slice(HostR).Span.SequenceEqual(Slice(AuthorityR).Span));
+
     // Prepare a pooled instance for its next life. The arena array is kept (that's the point of
     // pooling) unless a pathological request grew it huge; the lists keep their capacity via Clear.
     internal void Reset(long streamId)
@@ -175,7 +179,7 @@ public sealed class Nghttp3Request
             Arena = [];
         }
         ArenaUsed = 0;
-        MethodR = PathR = SchemeR = AuthorityR = (0, -1);
+        MethodR = PathR = SchemeR = AuthorityR = HostR = (0, -1);
         HeaderRanges.Clear();
 
         DropBody();

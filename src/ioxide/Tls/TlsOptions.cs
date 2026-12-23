@@ -44,21 +44,14 @@ public sealed class TlsOptions
     /// refused, naming it, rather than built and never served. So are two keys differing only in
     /// case, since only the first could ever be served.
     ///
-    /// Each entry costs one BoringSSL context. Selection at handshake time is a short linear scan
-    /// over the names as UTF-8 bytes, on the reactor thread, with no managed allocation - a
-    /// dictionary would mean decoding the name into a string first, which is the allocation the
-    /// shape exists to avoid. Contexts are rebuilt whenever the certificates are replaced.
+    /// Each entry costs one BoringSSL context, rebuilt whenever the certificates are replaced.
     /// </remarks>
     public IReadOnlyDictionary<string, TlsCertificate>? CertificatesByHost { get; init; }
 
     /// <summary>
     /// Protocols this port serves, MOST PREFERRED FIRST. The client sends what it supports and the
     /// server picks; listing <c>["h2", "http/1.1"]</c> means a browser offering both gets HTTP/2.
-    ///
-    /// Order is the only preference ALPN has - RFC 7301 carries a plain ordered list with no
-    /// quality values, so there is nothing weight-like to express. Server preference wins here
-    /// (this list is walked, and the first entry the client also offered is chosen), which is what
-    /// nginx and Kestrel do: the server knows which protocol it serves better.
+    /// Server preference wins: the first entry here the client also offered is chosen.
     ///
     /// A client offering nothing we list gets no ALPN extension back and continues without one,
     /// rather than being rejected - it may still speak HTTP/1.1 perfectly well.
@@ -69,11 +62,9 @@ public sealed class TlsOptions
     /// How long a connection may take to finish its TLS handshake before the server gives up on
     /// it, in milliseconds. 0 disables the sweep.
     ///
-    /// The default exists because the handshake read has no deadline of its own: a peer that opens
-    /// a connection and then sends nothing, or dribbles a ClientHello a byte at a time, otherwise
-    /// holds a connection, its SSL object and its BIOs for as long as it cares to. That is cheap
-    /// to do and not cheap to absorb, and it is the one part of a TLS server reachable before any
-    /// authentication has happened.
+    /// The handshake read has no deadline of its own: without this, a peer that opens a connection
+    /// and then sends nothing, or dribbles a ClientHello a byte at a time, holds a connection, its
+    /// SSL object and its BIOs for as long as it cares to.
     ///
     /// Enforced on the reactor's timer, so the granularity is the tick (~250 ms) and a connection
     /// is closed at the first tick after its deadline rather than exactly on it.
@@ -148,12 +139,11 @@ public sealed class TlsOptions
     /// re-read whenever a context is built, so replacing the file changes who is trusted at the next
     /// rotation, whereas PEM text is a value and does not move.
     ///
-    /// This route parses the PEM itself rather than handing the bytes to BoringSSL's file loader,
-    /// and reads a bundle as a path is read: <c>CERTIFICATE</c> and <c>TRUSTED CERTIFICATE</c>
-    /// blocks are both trusted, a byte-order mark is ignored, an issuer the bundle repeats is hinted
-    /// once, and a malformed block is refused outright rather than silently ending the bundle. One
-    /// difference remains: an anchor from a <c>TRUSTED CERTIFICATE</c> block is also hinted here,
-    /// where the file route's hint loader skips that block.
+    /// A bundle is read as a path is: <c>CERTIFICATE</c> and <c>TRUSTED CERTIFICATE</c> blocks are
+    /// both trusted, a byte-order mark is ignored, an issuer the bundle repeats is hinted once, and a
+    /// malformed block is refused outright. One difference remains: an anchor from a
+    /// <c>TRUSTED CERTIFICATE</c> block is also hinted here, where the file route's hint loader skips
+    /// that block.
     /// </summary>
     public string? ClientCaPem { get; init; }
 
@@ -205,14 +195,11 @@ public sealed class TlsOptions
     /// Let the kernel encrypt outbound records. <b>Off by default</b> - TLS is BoringSSL in both
     /// directions unless you turn this on.
     ///
-    /// It used to default on, which made ioxide's TLS asymmetric: the kernel encrypted, the library
-    /// decrypted. That asymmetry is now something you opt into rather than something you inherit,
-    /// because it is not free and it was not faster. Measured on loopback, HTTP/1.1, 4 reactors:
-    /// kTLS costs 12-29% more CPU per request than BoringSSL at 8-64 KiB responses and about 5%
-    /// more at 64 B and 256 KiB - never less. What it constrains is
-    /// the part that matters: the Linux <c>tls</c> module has to be present, TLS 1.3 only, one
-    /// ciphersuite, and session resumption is disabled because a ticket would consume a record
-    /// sequence number and desynchronise the handoff.
+    /// It is not free and not faster. Measured on loopback, HTTP/1.1, 4 reactors: kTLS costs 12-29%
+    /// more CPU per request than BoringSSL at 8-64 KiB responses and about 5% more at 64 B and
+    /// 256 KiB - never less. And it constrains: the Linux <c>tls</c> module has to be present, TLS 1.3
+    /// only, one ciphersuite, and session resumption is disabled because a ticket would consume a
+    /// record sequence number and desynchronise the handoff.
     ///
     /// Turn it on for what it is actually for - <c>sendfile</c> and NICs that offload TLS - neither
     /// of which those measurements exercise.
