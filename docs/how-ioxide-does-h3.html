@@ -442,7 +442,10 @@ reactor.QuicHandle = async conn =>
 };   // returned or thrown, the reactor releases the handler's ref</code></pre>
     <p>A client may have 100 streams of each direction open, and opens the next once one of them has
     closed. A bidirectional stream closes when both sides have ended it, so end yours when the client
-    resets its own before the end: left open, it counts against the 100 for good. The queue behind
+    resets its own before the end: left open, it counts against the 100 for good. If your work on one
+    can go on once the client has cancelled it, call <code>SetStreamInUse</code> with
+    <code>true</code> when it starts and with <code>false</code> when it is done, as both HTTP/3
+    stacks do: a client that keeps cancelling then waits for that work. The queue behind
     <code>ReadAsync</code> holds 512 items, so that a single packet can end every stream that is
     open.</p>
     <p>Lifecycle is a two-owner refcount, as on TCP: the transport holds one reference, the

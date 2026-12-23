@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using ioxide;
 using ioxide.ngtcp2;
+using ioxide.timer;
 
 namespace Ioxide.Tests;
 
@@ -12,9 +13,9 @@ namespace Ioxide.Tests;
 /// happens when a connection outlives its initial_max_streams.
 /// </summary>
 /// <remarks>
-/// Reviewed for the failing-test pass. The suspected defect - iq_cb_stream_close forgetting to
-/// call ngtcp2_conn_extend_max_streams_bidi/_uni, wedging a kept-alive connection after 100
-/// streams of a kind - could NOT be reproduced: the shim replenishes correctly, and so does
+/// Reviewed for the failing-test pass. The suspected defect - a closed stream that doesn't get
+/// ngtcp2_conn_extend_max_streams_bidi/_uni called, wedging a kept-alive connection after 100
+/// streams of a kind - could NOT be reproduced: the engine replenishes correctly, and so does
 /// the connection-level flow-control window (initial_max_data, 1 MiB) via extend_max_offset in
 /// iq_cb_recv_stream_data. What WAS true is that nothing in the suite pinned any of it: every
 /// existing test opens a handful of streams, and the load tests open a new connection per
@@ -29,7 +30,7 @@ namespace Ioxide.Tests;
 ///
 /// The limits live in iq_accept (100 streams of each kind, initial_max_data = 1 MiB) and are not
 /// configurable. Internal deadlines are progress-based (a stall, not slowness, is what fails),
-/// well inside the runner's watchdog.
+/// well inside the runner's watchdog. QuicStreamsInUseTests has the streams a client cancels.
 /// </remarks>
 internal static class QuicStreamAllowanceTests
 {
@@ -238,6 +239,59 @@ internal static class QuicStreamAllowanceTests
             }
             Assert.True(short_ == 0, $"{short_} of {Streams} streams were not echoed in full");
             Assert.Equal(1, Volatile.Read(ref obs.Connections));
+        });
+
+        runner.Test("quic client: closed bidi streams return allowance - one connection takes 1064 streams the server opens (window 1024)", () =>
+        {
+            const int Streams = 1064;
+            const int MaxInFlight = 32;
+            int opened = 0;
+            var all = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            (string certPath, string keyPath) = TestCert.Ensure();
+            var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8));
+            (_, int udpPort) = TestServer.StartDatagram(
+                onDatagram: null,
+                quicFactory: engine.CreateFactory(),
+                quicHandle: conn =>
+                {
+                    int closed = 0;
+                    Task? opening = null;
+                    async Task OpenAll()
+                    {
+                        while (opened < Streams)
+                        {
+                            long sid;
+                            while (opened < Streams && opened - closed < MaxInFlight && (sid = ((QuicEngineConnection)conn).OpenBidiStream()) >= 0)
+                            {
+                                conn.SendStream(sid, "a"u8, fin: true);
+                                opened++;
+                            }
+                            await new RingTimer(conn.Reactor).DelayAsync(1);   // new allowance is no event of its own
+                        }
+                        all.TrySetResult();
+                    }
+                    return ForEachDelivery(conn, item =>
+                    {
+                        opening ??= OpenAll();
+                        closed += item.Kind == QuicStreamEvent.Closed ? 1 : 0;
+                    });
+                });
+
+            var clientEngine = new QuicClientEngine("echo");   // never disposed: its connection outlives the test
+            TestServer.StartQuicClientHost(static _ => Task.CompletedTask, reactor =>
+            {
+                QuicEngineConnection conn = clientEngine.Connect(reactor, "127.0.0.1", (ushort)udpPort, "localhost");
+                conn.HandshakeCompleted = () => conn.SendStream(conn.OpenBidiStream(), "go"u8, fin: true);
+                _ = ForEachDelivery(conn, item =>
+                {
+                    if (item.Fin)
+                    {
+                        conn.SendStream(item.StreamId, "b"u8, fin: true);
+                    }
+                });
+            });
+            Assert.True(all.Task.Wait(20_000), $"the server could open {Volatile.Read(ref opened)} streams, and no more");
         });
 
         runner.Test("quic: closed uni streams return allowance - one connection accepts 130 uni streams (window 100)", () =>
@@ -458,6 +512,24 @@ internal static class QuicStreamAllowanceTests
                 conn.ResetRead();
             }
         };
+
+    private static async Task ForEachDelivery(QuicConnection conn, Action<QuicRecvRing.Delivery> handle)
+    {
+        while (true)
+        {
+            QuicRecvSnapshot snap = await conn.ReadAsync();
+            while (conn.TryGetDelivery(in snap, out QuicRecvRing.Delivery item))
+            {
+                handle(item);
+                conn.ReturnBuffer(in item);
+            }
+            if (snap.IsClosed)
+            {
+                return;
+            }
+            conn.ResetRead();
+        }
+    }
 }
 
 /// <summary>

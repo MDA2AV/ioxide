@@ -254,6 +254,7 @@ internal static class SlotTests
                 {
                     // As it is once that many connections have come and gone: the highest slots are taken first.
                     SlotsOf(reactor) = new TcpConnection?[Held];
+                    NextCheckMsOf(reactor) = new long[Held];
                     UsedOf(reactor) = Held;
                     for (int slot = 0; slot < Held; slot++)
                     {
@@ -502,6 +503,9 @@ internal static class SlotTests
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_slots")]
     private static extern ref TcpConnection?[] SlotsOf(Reactor reactor);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_nextCheckMs")]
+    private static extern ref long[] NextCheckMsOf(Reactor reactor);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_slotsUsed")]
     private static extern ref int UsedOf(Reactor reactor);

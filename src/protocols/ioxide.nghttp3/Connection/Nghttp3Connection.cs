@@ -147,12 +147,6 @@ public sealed partial class Nghttp3Connection : IDisposable
     private readonly Stack<Nghttp3Request> _requestPool = new();
     private const int RequestPoolMax = 64;
 
-    // The transport lets a client have 100 requests open, but the stream of one it cancels closes while its handler
-    // runs on. So handlers whose answer has not ended count too, and a new request past this many is refused: twice the
-    // 100, as a client that cancels all it has open, a browser leaving a page, asks for as many again at once.
-    private const int MaxUnanswered = 200;
-    private int _unanswered;
-
     private readonly Nghttp3Options _options;
 
     public Nghttp3Connection(QuicConnection quicConnection, Nghttp3Options? options = null)

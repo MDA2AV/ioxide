@@ -74,6 +74,7 @@ public sealed partial class Http3Connection
                 writer.OnPeerGone();
             }
             _writers[rs.Request.StreamId] = writer;
+            _quicConnection.SetStreamInUse(rs.Request.StreamId, true);
             _ = ServeAsync(handler, rs, writer);
         }
         _ready.Clear();
@@ -107,7 +108,11 @@ public sealed partial class Http3Connection
     }
 
     /// <summary>Its end is sent, or it will have none. The handler may still be running.</summary>
-    internal void AnswerEnded(long streamId) => _writers.Remove(streamId);
+    internal void AnswerEnded(long streamId)
+    {
+        _writers.Remove(streamId);
+        _quicConnection.SetStreamInUse(streamId, false);
+    }
 
     private Http3ResponseWriter RentWriter(long streamId)
     {

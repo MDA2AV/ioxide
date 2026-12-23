@@ -100,7 +100,7 @@ internal static unsafe class Ngtcp2
     [DllImport(Lib)] internal static extern uint iq_abi();
 
     /// <summary>What this managed binding was written against. Bump both together.</summary>
-    internal const uint Abi = 9;
+    internal const uint Abi = 10;
 
     /// <summary>
     /// Refuse to run against a native library this binding was not built for: a stale
@@ -199,6 +199,8 @@ internal static unsafe class Ngtcp2
     [DllImport(Lib)] internal static extern long  iq_conn_open_uni(nint conn);
     [DllImport(Lib)] internal static extern void  iq_conn_set_stream_paced(nint conn, long streamId, int on);
     [DllImport(Lib)] internal static extern void  iq_conn_consume(nint conn, long streamId, ulong n);
+    /// <summary>Lets the peer open more bidirectional streams. A stream that closes doesn't by itself.</summary>
+    [DllImport(Lib)] internal static extern void  iq_conn_extend_max_streams_bidi(nint conn, ulong n);
     [DllImport(Lib)] internal static extern nuint iq_conn_get_alpn(nint conn, byte* buf, nuint bufLen);
 
     // --- client side (ioxide.httpclient / QuicClientEngine) ---------------------------------
