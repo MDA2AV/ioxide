@@ -1,6 +1,6 @@
 # GitHub Linguist: language stats / LOC come from the shipping code in src/ only.
-# Everything else (docs website, Research spikes, Examples, Playground, Tests,
-# scripts, CI) is vendored so it doesn't skew the repo's language breakdown.
+# Everything else (docs website, Playground, Tests, scripts, CI) is vendored so
+# it doesn't skew the repo's language breakdown.
 * linguist-vendored
 src/** -linguist-vendored
 
