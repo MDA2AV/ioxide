@@ -2285,7 +2285,7 @@ void iq_conn_set_stream_paced(iq_conn *c, int64_t stream_id, int on)
 }
 
 /* Open the peer's flow-control window (stream + connection) for bytes the app consumed on a
- * paced stream. Extending is permission, never obligation - over-crediting is harmless. */
+ * paced stream. Each byte once: credited twice, it widens the connection's window for good. */
 void iq_conn_consume(iq_conn *c, int64_t stream_id, uint64_t n)
 {
     ngtcp2_conn_extend_max_offset(c->conn, n);
