@@ -76,11 +76,12 @@ public sealed unsafe partial class Reactor
 
         // After OnStart, so a reactor that serves no TCP registers nothing. Whenever TCP is on, clocks
         // or not: the sweep re-arms accepts paused on a lack of descriptors and makes the write shutdowns
-        // deferred behind a flush, and walks the table only when a clock is set or a recv is starved of the
-        // shared ring's buffers.
+        // deferred behind a flush, and walks the table only when a clock is set, accepts are balanced, or a recv
+        // is starved of the shared ring's buffers.
         if (_config.Tcp is not null)
         {
             AddTicker(TcpSweep);
+            JoinAcceptFleet();
         }
 
         StartTicker();
@@ -90,6 +91,8 @@ public sealed unsafe partial class Reactor
         }
         catch (Exception e) when (OnFault is not null)
         {
+            LeaveAcceptFleet();   // first: no socket is handed to it while OnFault runs
+
             // A refused ring takes no op from here on, from OnFault on this thread either, where one would reach no ring.
             if (_ring is null)
             {
@@ -199,6 +202,7 @@ public sealed unsafe partial class Reactor
         // A faulted loop never set it: UdpSendTo sends directly from here, as the ring may never be submitted again.
         _stopRequested = true;
         _loopOver = true;   // nor does TcpSweepClose cancel a recv: the ring may take no more SQEs
+        LeaveAcceptFleet();
         CloseAll();
 
         // Taken away before it is closed, and its writers waited out: closing under one would

@@ -649,7 +649,7 @@ internal static class CoreTests
                 byte[] head = buffer.Slice(0, 8).ToArray();
                 reader.AdvanceTo(buffer.GetPosition(8));
 
-                await Task.Run(() => { }).ConfigureAwait(false);
+                await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
                 FillPattern(writer, BinaryPrimitives.ReadInt32LittleEndian(head), BinaryPrimitives.ReadInt32LittleEndian(head.AsSpan(4)));
                 if ((await writer.FlushAsync().ConfigureAwait(false)).IsCompleted)
                 {

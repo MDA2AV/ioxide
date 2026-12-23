@@ -41,7 +41,8 @@
     <h1>Architecture</h1>
     <p class="lead">One reactor per thread, typically one per core. Each owns an io_uring, a
     SO_REUSEPORT listener, a connection table, buffer rings, and a connection pool - and is the
-    sole writer of all of them. Nothing is shared between reactors. This page is the system view;
+    sole writer of all of them. With <a href="#balance-accepts"><code>Tcp.AcceptBalance</code></a> on, reactors
+    read a few numbers of each other and hand each other new sockets. This page is the system view;
     the <a href="dev-core.html">core internals</a> page goes inside the classes, type by type.</p>
 
     <h2>The loop</h2>
@@ -165,6 +166,32 @@
     memory is freed). Pooled connections keep their slab and buffer-ring allocations across
     lives.</p>
 
+    <h2 id="balance-accepts">New connections and busy reactors</h2>
+    <p>The kernel hands each new connection to a reactor's listener by a hash of its addresses, however busy that
+    reactor is. With <code>Tcp.AcceptBalance</code> (off by default) the reactor that accepts one looks at one other,
+    each in turn, and hands the connection over if that one is at least 2 ms less behind. How far behind a reactor is, it
+    writes down as each pass begins, for the others to read: how long its last pass took, and a tenth of a millisecond for
+    each completion it just found ready. The others add how long it has been in its present pass. So a slow handler shows
+    as well as a long queue, the one that holds the reactor up right now included. A server with little to do hands few
+    on.</p>
+    <p>All that says what a reactor has to do now, and nothing of what a connection will ask for that is new, or that is
+    quiet: not used for three seconds. So two limits hold:</p>
+    <ul>
+      <li>Of the connections it was handed within three seconds, a reactor has at most a sixteenth of those it has that are
+      not quiet, and eight more.</li>
+      <li>It is handed none while it has an eighth more quiet ones than the reactors have on average, and eight more, if as
+      many of its quiet ones were handed to it.</li>
+    </ul>
+    <p>Without them, where clients connect ahead of use, a reactor that looks idle would end up with far more than its share,
+    and be swamped once they all start. Connections in light use for long that then all turn busy at once can still do that
+    to it.</p>
+    <p>In incremental mode a reactor with its <code>MaxConnections</code> open would have to close what it accepts. It is
+    handed nothing, and hands all it accepts to the one it looks at if that has room, whatever the limits. One that is
+    stopping is handed nothing either, nor is one that has run out of buffers in the shared ring. Only the descriptor
+    travels, through the other reactor's post queue, before the connection has a buffer, a recv or a handler, so its
+    handler, a TLS handshake included, runs there from the start. A connection stays where it is placed, however busy it
+    turns.</p>
+
     <h2>Wiring and services</h2>
     <p>Three seams connect an application: <code>TcpHandle</code> (the per-connection loop, given the
     connection alone, with <code>QuicHandle</code> its QUIC twin), <code>OnStart</code> (runs on the reactor thread before
@@ -206,6 +233,7 @@
       <tr><td><code>Tcp.RecvQueueEntries</code></td><td>128</td><td>shared mode: per-connection slice queue depth; each queued slice holds a recv buffer; overflow closes the connection and readers see an error</td></tr>
       <tr><td><code>Tcp.RecvQueuePauseAt</code></td><td>32</td><td>shared mode: slices queued at which a connection's recv pauses, and what its peer sends waits in the kernel; a recv can bring about 99 more in a batch, so leave about 100 entries past it</td></tr>
       <tr><td><code>Tcp.RecvQueueResumeAt</code></td><td>16</td><td>shared mode: slices queued at or under which the paused recv is armed again, as the handler reads; past it, a recv that ended stays down too</td></tr>
+      <tr><td><code>Tcp.AcceptBalance</code></td><td>false</td><td>a reactor hands <a href="#balance-accepts">what it accepts to one less far behind</a></td></tr>
       <tr><td><code>Udp.Ports</code></td><td>[]</td><td>raw UDP sockets; datagrams reach <code>Reactor.OnDatagram</code></td></tr>
       <tr><td><code>Udp.Address</code></td><td>null</td><td>the address the UDP ports bind; null = every interface</td></tr>
       <tr><td><code>Udp.RecvSlots</code></td><td>16</td><td>shared UDP provided-buffer ring depth (in-flight datagrams)</td></tr>

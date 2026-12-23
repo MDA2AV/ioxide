@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.ExceptionServices;
 using ioxide;
 
@@ -63,4 +64,11 @@ public static class OnReactor
         call();
         return true;
     });
+
+    /// <summary>What waits in <paramref name="reactor"/>'s post queue: with the reactor held, whether something was posted to it.</summary>
+    public static int PostsQueued(Reactor reactor)
+    {
+        object queue = typeof(Reactor).GetField("_postQ", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(reactor)!;
+        return (int)queue.GetType().GetProperty("Count")!.GetValue(queue)!;
+    }
 }

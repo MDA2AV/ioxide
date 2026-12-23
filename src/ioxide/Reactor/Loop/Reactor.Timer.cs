@@ -56,6 +56,8 @@ public sealed unsafe partial class Reactor
 
         // Not NowMs: that was read before this pass's work, and the wait would oversleep by all of it.
         long now = Native.MonotonicMs;
+        _passMs = now - NowMs;
+        Volatile.Write(ref _passStartMs, long.MaxValue);   // no pass runs until the wait is over
 
         // +1: the ms clock can read just short of the deadline when the kernel's timer wakes us.
         return _ring.SubmitAndWait(1, Math.Max(0, wakeAt - now) + 1);

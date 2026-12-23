@@ -33,6 +33,7 @@ public sealed unsafe partial class Reactor
     // across the process, so a table by descriptor is as long as the highest one open anywhere, on every
     // reactor, for the few that are its own. This one is as long as the most it has held at once.
     private TcpConnection?[] _slots = new TcpConnection?[1024];
+    private long[] _nextCheckMs = new long[1024];      // for each slot, until when the sweep need not check its connection
     private int _slotsUsed;                            // handed out at least once; the table is empty past it
     private readonly Stack<int> _freeSlots = new();    // the last one freed is the first one taken
 
@@ -203,11 +204,13 @@ public sealed unsafe partial class Reactor
             if (_slotsUsed == _slots.Length)
             {
                 Array.Resize(ref _slots, _slotsUsed * 2);
+                Array.Resize(ref _nextCheckMs, _slotsUsed * 2);
             }
             slot = _slotsUsed++;
         }
         conn.Slot = slot;
         _slots[slot] = conn;
+        _nextCheckMs[slot] = 0;
     }
 
     // Out of the table, so no completion finds it. It keeps its slot until Recycle frees it.
