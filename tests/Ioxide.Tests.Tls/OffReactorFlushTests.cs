@@ -259,9 +259,7 @@ internal static class OffReactorFlushTests
 
             Assert.True(outcome.Task.Wait(10_000), "the handler never finished");
 
-            // Where the handler lands isn't promised, since the reactor can finish before it awaits. But a decrypt
-            // on its own thread, beside the reactor's SSL_write, completes the read there, so it never lands on the reactor.
-            Assert.True(outcome.Task.Result >= Rounds / 2, $"the handler resumed on the reactor after {outcome.Task.Result} of {Rounds} decrypts");
+            Assert.Equal(Rounds, outcome.Task.Result);
         });
 
         runner.Test("tls pipe: a read from another thread that has to decrypt fails once the reactor has stopped, instead of waiting forever", () =>
@@ -723,7 +721,7 @@ internal static class OffReactorFlushTests
                 ReadResult first = await pipe.Input.ReadAsync();
                 pipe.Input.AdvanceTo(first.Buffer.End);
 
-                int onReactor = 0;
+                int waited = 0;
                 for (int round = 0; round < rounds; round++)
                 {
                     await Task.Yield();   // leaves the reactor: nothing brings it back
@@ -734,13 +732,18 @@ internal static class OffReactorFlushTests
                         throw new TimeoutException($"round {round}: the client's bytes never reached the connection");
                     }
 
-                    // Nothing decrypted to take, and the next record on the connection.
-                    ReadResult read = await pipe.Input.ReadAsync();
-                    onReactor += reactor.OnReactorThread ? 1 : 0;
+                    // Nothing decrypted to take, and the next record on the connection. With the reactor held, a read that
+                    // needs it waits, and one that decrypted here, beside the reactor's SSL_write, would be over already.
+                    using var asked = new ManualResetEventSlim();
+                    reactor.ScheduleOnReactor(_ => asked.Wait(10_000), null);
+                    ValueTask<ReadResult> reading = pipe.Input.ReadAsync();
+                    waited += reading.IsCompleted ? 0 : 1;
+                    asked.Set();
+                    ReadResult read = await reading;
                     pipe.Input.AdvanceTo(read.Buffer.End);
                 }
 
-                outcome.TrySetResult(onReactor);
+                outcome.TrySetResult(waited);
             }
             catch (Exception e)
             {
