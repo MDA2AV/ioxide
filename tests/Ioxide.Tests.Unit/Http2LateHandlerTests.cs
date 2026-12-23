@@ -342,6 +342,89 @@ internal static class Http2LateHandlerTests
             client.Close(run);
         });
 
+        // The answer's window is as large as one gets, and the client credits the answer's bytes once it has read them.
+        runner.Test("h2 late handler: a client with the largest window credits an answer that ended before its upload, and the upload goes on to its end", () =>
+        {
+            var read = new Tally();
+            using var client = new StrictClient();
+            Task run = client.Connection.RunAsync(async (_, body, writer) =>
+            {
+                writer.WriteHeaders(new Http2Response { Status = 202 });
+                writer.Write("taken"u8);
+                await writer.CompleteAsync();
+                await ReadAll(body, read);
+            });
+
+            client.Feed([.. Open((InitialWindowSize, int.MaxValue)), .. Post(1), .. Data(1, 100, endStream: false)]);
+            client.Drain();
+            client.Feed([.. WindowUpdate(1, 5), .. Data(1, 100, endStream: true)]);
+            Assert.Equal("", Errors(client.Drain()));
+            Assert.Equal(200L, read.Bytes);
+            client.Close(run);
+        });
+
+        runner.Test("h2 late handler: a reset asked for while the answer's end waits for its flush sends nothing, and the request body goes on", () =>
+        {
+            Http2ResponseWriter? held = null;
+            var answer = new TaskCompletionSource();
+            var read = new Tally();
+            using var client = new StrictClient();
+            Task run = client.Connection.RunAsync(async (_, body, writer) =>
+            {
+                held = writer;
+                await answer.Task;
+                await Answer(writer, 202);
+                await ReadAll(body, read);
+            });
+
+            client.Drain();
+            client.Feed([.. Open(), .. Post(1)]);
+            client.Drain();
+            client.Feed(Ping());   // the flush of its answer is in flight, so the handler's own waits
+            answer.SetResult();
+            Assert.True(held!.ResetStreamAsync(Http2ErrorCode.Cancel).IsCompletedSuccessfully, "the reset did not complete");
+            client.Feed(Data(1, 100, endStream: true));
+            List<Frame> frames = client.Drain();
+            Assert.Equal("", Errors(frames));
+            Assert.True(frames.Any(f => f.StreamId == 1 && f.EndStream), "stream 1's answer never ended");
+            Assert.Equal(100L, read.Bytes);
+            client.Close(run);
+        });
+
+        foreach (bool inPass in new[] { true, false })
+        {
+            bool pass = inPass;
+            runner.Test($"h2 late handler: after the client's GOAWAY the connection closes behind the last answer, written {(pass ? "inside" : "outside")} a read pass, without waiting for its handler", () =>
+            {
+                var answer = new TaskCompletionSource();
+                var late = new TaskCompletionSource();
+                using var client = new StrictClient();
+                Task run = client.Connection.RunAsync(async (_, writer) =>
+                {
+                    await answer.Task;
+                    await Answer(writer, 200);
+                    await late.Task;
+                });
+
+                if (pass)
+                {
+                    answer.SetResult();
+                }
+                client.Feed([.. Open(), .. Get(1), .. FrameBytes(0x7, 0, 0, new byte[8])]);
+                List<Frame> frames = client.Drain();
+                if (!pass)
+                {
+                    answer.SetResult();
+                    frames.AddRange(client.Drain());
+                }
+                Assert.True(frames.Any(f => f.StreamId == 1 && f.EndStream), "stream 1 was not answered");
+                Assert.Equal("GOAWAY 1 0x0", Errors(frames));
+                Assert.True(client.OutputCompleted, "the connection waits for the handler");
+                late.SetResult();
+                client.Close(run);
+            });
+        }
+
         runner.Test("h2 late handler: DATA after both sides ended the stream is a connection error of type STREAM_CLOSED, though the handler goes on", () =>
         {
             var late = new TaskCompletionSource();

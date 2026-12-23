@@ -8,7 +8,7 @@ namespace Ioxide.Tests;
 
 /// <summary>
 /// What MaxConcurrentStreams holds a client to, whatever the handler takes: that many streams open, a request being handled
-/// and an answer waiting for credit among them; that many handlers running on for streams already reset; and twice that many
+/// and an answer waiting for credit among them; twice that many open or still handled after their reset; and twice that many
 /// opened during one flush, as nothing they are answered has left yet.
 /// </summary>
 internal static class Http2StreamLimitTests
@@ -73,7 +73,8 @@ internal static class Http2StreamLimitTests
 
     private static void RegisterReset(Runner runner, string form)
     {
-        runner.Test($"h2 stream limit ({form}): with MaxConcurrentStreams 2, two handlers whose streams the client reset hold off the next request until one returns", () =>
+        // As a browser that leaves a page with every request on it unanswered, for one that asks for as many.
+        runner.Test($"h2 stream limit ({form}): with MaxConcurrentStreams 2, a client that resets both its requests has two more served at once, and resetting those holds off the next until a handler returns", () =>
         {
             var handlers = new HeldHandlers();
             using var client = new StrictClient(new Http2Options { MaxConcurrentStreams = 2 });
@@ -81,19 +82,22 @@ internal static class Http2StreamLimitTests
             client.Drain();
 
             client.Feed([.. Open(), .. Get(1), .. Get(3)]);
-            client.Feed([.. RstStream(1, Cancel), .. RstStream(3, Cancel)]);
-            client.Feed(Get(5));
-            Assert.Equal("RST_STREAM 5 0x7", Errors(client.Drain()));
+            client.Feed([.. RstStream(1, Cancel), .. RstStream(3, Cancel), .. Get(5), .. Get(7)]);
+            Assert.Equal("", Errors(client.Drain()));
+            Assert.Equal("1, 3, 5, 7", handlers.Started);
+
+            client.Feed([.. RstStream(5, Cancel), .. RstStream(7, Cancel)]);
+            client.Feed(Get(9));
+            Assert.Equal("RST_STREAM 9 0x7", Errors(client.Drain()));
 
             handlers.LetAnswer(1);
-            client.Feed(Get(7));
+            client.Feed(Get(11));
             Assert.Equal("", Errors(client.Drain()));
-            Assert.Equal("1, 3, 7", handlers.Started);
+            Assert.Equal("1, 3, 5, 7, 11", handlers.Started);
             client.Close(run);
         });
 
-        // A client may cancel and ask again: its next request doesn't wait for the handler it gave up on.
-        runner.Test($"h2 stream limit ({form}): with MaxConcurrentStreams 2, a client that resets one of two requests has the next served at once", () =>
+        runner.Test($"h2 stream limit ({form}): with MaxConcurrentStreams 2, three handlers whose streams the client reset leave room for one request", () =>
         {
             var handlers = new HeldHandlers();
             using var client = new StrictClient(new Http2Options { MaxConcurrentStreams = 2 });
@@ -101,9 +105,10 @@ internal static class Http2StreamLimitTests
             client.Drain();
 
             client.Feed([.. Open(), .. Get(1), .. Get(3)]);
-            client.Feed([.. RstStream(1, Cancel), .. Get(5)]);
-            Assert.Equal("", Errors(client.Drain()));
-            Assert.Equal("1, 3, 5", handlers.Started);
+            client.Feed([.. RstStream(1, Cancel), .. RstStream(3, Cancel), .. Get(5), .. RstStream(5, Cancel)]);
+            client.Feed([.. Get(7), .. Get(9)]);
+            Assert.Equal("RST_STREAM 9 0x7", Errors(client.Drain()));
+            Assert.Equal("1, 3, 5, 7", handlers.Started);
             client.Close(run);
         });
 
@@ -143,11 +148,26 @@ internal static class Http2StreamLimitTests
             RegisterServerReset(runner, form, "a body past its content-length", PostOfLength(1, "1"), Data(1, 2, endStream: false), 0x1);
             RegisterServerReset(runner, form, "DATA past its window", Post(1), Fill(1, 65536), 0x3);
         }
+        else
+        {
+            runner.Test($"h2 stream limit ({form}): with MaxConcurrentStreams 1, two requests that a stream error reset as they arrived, with no handler yet, leave their places", () =>
+            {
+                var handlers = new HeldHandlers();
+                using var client = new StrictClient(new Http2Options { MaxConcurrentStreams = 1 });
+                Task run = handlers.Serve(client, form);
+                client.Drain();
+
+                client.Feed([.. Open(), .. Post(1), .. FrameBytes(0x2, 0, 1, [0, 0, 0, 0]), .. Post(3), .. FrameBytes(0x2, 0, 3, [0, 0, 0, 0]), .. Get(5)]);
+                Assert.Equal("RST_STREAM 1 0x6, RST_STREAM 3 0x6", Errors(client.Drain()));
+                Assert.Equal("5", handlers.Started);
+                client.Close(run);
+            });
+        }
     }
 
     private static void RegisterServerReset(Runner runner, string form, string what, byte[] request, byte[] error, uint code)
     {
-        runner.Test($"h2 stream limit ({form}): with MaxConcurrentStreams 1, a handler whose stream {what} had reset holds off the next request until it returns", () =>
+        runner.Test($"h2 stream limit ({form}): with MaxConcurrentStreams 1, a handler whose stream {what} had reset counts like one the client reset, until it returns", () =>
         {
             var handlers = new HeldHandlers();
             using var client = new StrictClient(new Http2Options { MaxConcurrentStreams = 1, InitialWindowSize = 65535 });
@@ -159,13 +179,14 @@ internal static class Http2StreamLimitTests
             {
                 client.Feed(piece);
             }
-            client.Feed(Get(3));
-            Assert.Equal($"RST_STREAM 1 0x{code:x}, RST_STREAM 3 0x7", Errors(client.Drain()));
+            client.Feed([.. Get(3), .. RstStream(3, Cancel)]);
+            client.Feed(Get(5));
+            Assert.Equal($"RST_STREAM 1 0x{code:x}, RST_STREAM 5 0x7", Errors(client.Drain()));
 
             handlers.LetAnswer(1);
-            client.Feed(Get(5));
+            client.Feed(Get(7));
             Assert.Equal("", Errors(client.Drain()));
-            Assert.Equal("1, 5", handlers.Started);
+            Assert.Equal("1, 3, 7", handlers.Started);
             client.Close(run);
         });
     }
@@ -251,7 +272,9 @@ internal static class Http2StreamLimitTests
             client.Close(run);
         });
 
-        runner.Test($"h2 stream limit ({form}): a client that keeps to MaxConcurrentStreams, by the answers that have reached it, is never refused", () =>
+        // A handler returns once its answer is flushed, or, if its flush carries the ones queued behind it, after those. So with
+        // a writer a request can have to wait for one of them to return.
+        runner.Test($"h2 stream limit ({form}): a client that keeps to MaxConcurrentStreams, by the answers that have reached it, is never refused, and has every request served", () =>
         {
             for (int seed = 0; seed < 40; seed++)
             {
@@ -276,9 +299,9 @@ internal static class Http2StreamLimitTests
                         unanswered.Add(next);
                         next += 2;
                     }
-                    else if (what == 1 && unanswered.Count > 0)
+                    else if (what == 1 && unanswered.Where(handlers.HasStarted).ToList() is { Count: > 0 } held)
                     {
-                        int stream = unanswered[random.Next(unanswered.Count)];
+                        int stream = held[random.Next(held.Count)];
                         unanswered.Remove(stream);
                         handlers.LetAnswer(stream);
                     }
@@ -299,6 +322,7 @@ internal static class Http2StreamLimitTests
                 }
                 Assert.True(next > 60, $"seed {seed}: only {next / 2} requests were sent");
                 client.Drain();
+                Assert.Equal(next / 2, handlers.Count);
                 client.Close(run);
             }
         });
@@ -315,6 +339,8 @@ internal static class Http2StreamLimitTests
         public string Started => string.Join(", ", _started);
 
         public int Count => _started.Count;
+
+        public bool HasStarted(int streamId) => _gates.ContainsKey(streamId);
 
         public void LetAnswer(int streamId) => _gates[streamId].SetResult();
 

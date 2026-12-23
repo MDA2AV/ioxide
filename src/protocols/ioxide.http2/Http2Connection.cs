@@ -114,13 +114,14 @@ public sealed partial class Http2Connection : IDisposable
         ? Math.Max(_streams.Count, _responseWindows.Count)
         : _streams.Count + _responseWindows.Count;
 
-    // Whether a new stream is refused: at the limit we advertise, with that many handlers still running for streams already
-    // reset, or with twice that many opened during one flush. None of those have had their answer yet, so a client that
-    // keeps to the limit opens that many at most; the rest is room for the ones it opens in place of those it resets.
+    // Whether a new stream is refused: at the limit we advertise, with twice that many open or still handled after their
+    // reset, or with twice that many opened during one flush. A client that keeps to the limit can cancel all it has open
+    // and ask for as many again. None of those opened during a flush have had their answer yet, so it opens the limit then,
+    // and the rest is room for the ones in place of those it resets.
     private bool IsOverLimit()
     {
-        int limit = _options.MaxConcurrentStreams;
-        return OpenStreams >= limit || _abandoned.Count >= limit || _openedDuringFlush / 2 >= limit;
+        int limit = _options.MaxConcurrentStreams, open = OpenStreams;
+        return open >= limit || (open + _abandoned.Count) / 2 >= limit || _openedDuringFlush / 2 >= limit;
     }
 
     private bool _prefaceSeen;

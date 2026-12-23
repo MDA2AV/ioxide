@@ -133,13 +133,13 @@ public sealed partial class Http2Connection
     internal void SendStreamedHeaders(int streamId, Http2Response response)
         => WriteHeaders(streamId, response, endStream: false);
 
-    /// <summary>False once the peer has reset this response's stream, or the connection is gone.</summary>
+    /// <summary>False once this response has ended, the peer has reset its stream, or the connection is gone.</summary>
     internal bool IsResponseLive(int streamId) => !IsBroken && _responseWindows.ContainsKey(streamId);
 
     /// <summary>
     /// How many body bytes may be sent on this stream right now: the smaller of the connection
     /// window, the stream window and the peer's maximum frame size. Zero means wait; negative means
-    /// never - the peer reset the stream, or the connection is gone.
+    /// never - the response has ended, the peer reset the stream, or the connection is gone.
     /// </summary>
     internal int SendCredit(int streamId)
     {
@@ -164,9 +164,10 @@ public sealed partial class Http2Connection
 
         if (endStream)
         {
-            _responseWindows.Remove(streamId);   // the answer is over, though its handler may go on
+            _responseWindows.Remove(streamId, out int left);   // the answer is over, though its handler may go on
             if (_streamBodies && _streams.TryGetValue(streamId, out PendingRequest? answered))
             {
+                answered.SendWindow = left - body.Length;   // the client has yet to credit the answer's last bytes
                 answered.AnswerEnded = true;
                 CloseIfEnded(answered);
             }
@@ -178,6 +179,15 @@ public sealed partial class Http2Connection
         else if (_streams.TryGetValue(streamId, out PendingRequest? pending))
         {
             pending.SendWindow -= body.Length;
+        }
+    }
+
+    /// <summary>After an answer's last frame. It may have been the last stream that a client which said GOAWAY waits on.</summary>
+    internal void AnswerEnded()
+    {
+        if (_peerGoingAway)
+        {
+            CloseIfDrained();
         }
     }
 

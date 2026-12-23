@@ -45,8 +45,8 @@ public sealed record Http2Options
     /// its request, so at most twice this many handlers that take a writer run at once: past that a request waits for
     /// one to return.
     ///
-    /// A new one is also refused while this many handlers still run for streams the client has reset, and after
-    /// twice this many have been opened while the client has yet to take what the server is sending.
+    /// A new stream is also refused while twice this many are open or still handled after the client reset them, and
+    /// after twice this many have been opened while the client has yet to take what the server is sending.
     /// </summary>
     public int MaxConcurrentStreams { get; init; } = 100;
 
