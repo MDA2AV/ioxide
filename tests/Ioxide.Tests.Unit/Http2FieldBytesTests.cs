@@ -22,7 +22,7 @@ internal static class Http2FieldBytesTests
             ("a :scheme", b => [0x82, 0x06, 3, (byte)'h', b, (byte)'t', 0x84], c => char.IsAsciiLetterOrDigit(c) || "+-.".Contains(c)),
             ("an :authority", b => [.. Get, 0x01, 3, (byte)'a', b, (byte)'a'], IsAuthority),
             ("a host", b => [.. Get, .. Raw("host"u8, [(byte)'a', b, (byte)'a'])], IsAuthority),
-            ("a :path", b => [0x82, 0x86, 0x04, 3, (byte)'/', b, (byte)'a'], c => c > ' ' && c != 0x7F),   // bytes past ASCII too
+            ("a :path", b => [0x82, 0x86, 0x04, 3, (byte)'/', b, (byte)'a'], c => c > ' ' && c is not ('#' or (char)0x7F)),   // bytes past ASCII too
         })
         {
             runner.Test($"h2 field bytes: of all 256 values, {place} takes those its grammar has and no other", () =>

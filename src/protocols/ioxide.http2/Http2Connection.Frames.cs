@@ -1126,11 +1126,11 @@ public sealed partial class Http2Connection
             => Malformed |= (name.Length > 0 && name[0] == (byte)':') || IsMalformedField(name, value);
 
         // What nghttp2 takes in each: a method is a token (RFC 9110 9.1), a scheme and an authority are RFC 3986's, but for
-        // the userinfo 8.3.1 rules out. Browsers send more in a path than RFC 3986 has: all but what ends it in a request line.
+        // the userinfo 8.3.1 rules out. Browsers send more in a path than RFC 3986 has, but no "#": a path and its query end at one.
         private static readonly SearchValues<byte> MethodBytes = SearchValues.Create("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
         private static readonly SearchValues<byte> SchemeBytes = SearchValues.Create("+-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
         private static readonly SearchValues<byte> AuthorityBytes = SearchValues.Create("!$%&'()*+,-.:;=[]_~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
-        private static readonly SearchValues<byte> PathBytes = SearchValues.Create([.. Enumerable.Range(0x21, 0xDF).Where(b => b != 0x7F).Select(b => (byte)b)]);
+        private static readonly SearchValues<byte> PathBytes = SearchValues.Create([.. Enumerable.Range(0x21, 0xDF).Where(b => b is not ('#' or 0x7F)).Select(b => (byte)b)]);
 
         // RFC 9110 5.6.2, in the lowercase HTTP/2 has names in.
         private static readonly SearchValues<byte> NameBytes = SearchValues.Create("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyz"u8);

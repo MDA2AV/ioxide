@@ -72,7 +72,7 @@ internal static class Http2FieldValidityTests
         {
             ("OPTIONS *", (byte[])[0x02, 7, .. "OPTIONS"u8, 0x86, 0x04, 1, (byte)'*'], "OPTIONS *"),
             ("a method of lowercase and punctuation", [0x02, 5, .. "m-x!y"u8, 0x86, 0x84], "m-x!y /"),
-            ("a :path of more than RFC 3986 has", [0x82, 0x86, 0x04, 11, .. "/[a]{b}|\\\"#"u8], "GET /[a]{b}|\\\"#"),
+            ("a :path of more than RFC 3986 has", [0x82, 0x86, 0x04, 10, .. "/[a]{b}|\\\""u8], "GET /[a]{b}|\\\""),
             ("an address and a port in :authority, and a host like it", [.. Get, 0x01, 9, .. "[::1]:443"u8, .. Raw("host"u8, "[::1]:443"u8)], "GET / host=[::1]:443"),
             ("a host alone, with an underscore", [.. Get, .. Raw("host"u8, "my_app:80"u8)], "GET / host=my_app:80"),
         })
