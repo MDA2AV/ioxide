@@ -166,7 +166,8 @@ if (kernel)
     <p>The per-connection TLS state after the handshake (reactor-thread only).
     <code>Decrypt(ciphertext, length)</code> feeds the read BIO and drains <code>SSL_read</code>
     into a reusable plaintext buffer, returning the span (valid until the next call); under kTLS RX
-    it is a pass-through, since recv already delivered plaintext. <code>Write</code> is the
+    it is a pass-through, since recv already delivered plaintext. The first one starts with what the
+    handshake decrypted, unless <code>DrainPlaintext</code> took that before. <code>Write</code> is the
     mode-aware outbound: plaintext straight to the slab under kTLS TX, encrypted through the write
     BIO otherwise. <code>SSL_ERROR_ZERO_RETURN</code> sets <code>Closed</code> (the peer's
     close_notify). <code>EndWrites</code> is the one place the server's close_notify is made, for a
