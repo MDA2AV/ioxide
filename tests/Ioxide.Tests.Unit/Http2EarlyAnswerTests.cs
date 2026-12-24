@@ -204,7 +204,7 @@ internal static class Http2EarlyAnswerTests
                 $"frames went out on the streams of a torn pass: [{string.Join(", ", frames.Select(f => $"stream {f.StreamId} type {f.Type}"))}]");
         });
 
-        runner.Test("h2 early answer: a buffered answer that waited on the client's credit, its request still arriving, is followed by RST_STREAM(NO_ERROR) once its END_STREAM is out", () =>
+        runner.Test("h2 early answer: a buffered answer that waited on the client's credit, its request still arriving, is followed by RST_STREAM(NO_ERROR) in the flush of its END_STREAM", () =>
         {
             string answer = new('x', 32 * 1024);                    // twice the client's window for it, so the rest waits on its credit
 
@@ -218,7 +218,12 @@ internal static class Http2EarlyAnswerTests
                 "the answer ended, or its stream was reset, before the client had credited the rest of it");
 
             client.Feed([.. Data(1, 16384, endStream: false), .. WindowUpdate(1, 1 << 20)]);   // a client that reads its answer while it uploads
-            frames.AddRange(client.Drain());
+            while (client.PendingFlushes > 0)
+            {
+                List<Frame> sent = Frame.Walk(client.ReleaseFlush());
+                Assert.Equal(sent.Any(f => f.StreamId == 1 && f.EndStream), sent.Any(f => f.StreamId == 1 && f.Type == RstStreamFrame));
+                frames.AddRange(sent);
+            }
             AssertAnsweredThenStopped(frames, streamId: 1, 413, answer);
 
             client.Close(run);

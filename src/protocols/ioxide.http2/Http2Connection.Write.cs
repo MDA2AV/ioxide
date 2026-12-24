@@ -144,6 +144,7 @@ public sealed partial class Http2Connection
                 // lands in the queue and is picked up by the check just below.
                 Wake(turn, default);
                 turn = null;
+                _openedDuringFlush = 0;
 
                 if (_queuedUsed == 0 || _disposed)
                 {
@@ -333,7 +334,7 @@ public sealed partial class Http2Connection
         Stage(frame);
     }
 
-    private void ResetStream(int streamId, uint errorCode)
+    internal void ResetStream(int streamId, uint errorCode)
     {
         if (_streams.Remove(streamId, out PendingRequest? pending))
         {
@@ -477,28 +478,21 @@ public sealed partial class Http2Connection
     // Copied into a writer, because the body is the handler's again once it has returned.
     private void ParkRest(int streamId, ReadOnlySpan<byte> rest)
     {
-        Http2ResponseWriter writer = RentWriter(streamId);
-        writer.ContinueBody();
-        rest.CopyTo(writer.GetSpan(rest.Length));
-        writer.Advance(rest.Length);
-
         // Read before the retire takes the stream out of _streams, which leaves a request still arriving here for the rest's end to reset.
         bool arriving = _streams.TryGetValue(streamId, out PendingRequest? pending) && !pending.RequestEnded;
-        _ = CompleteParkedAsync(writer, arriving);
+
+        Http2ResponseWriter writer = RentWriter(streamId);
+        writer.ContinueBody(stopsUpload: arriving);
+        rest.CopyTo(writer.GetSpan(rest.Length));
+        writer.Advance(rest.Length);
+        _ = CompleteParkedAsync(writer);
     }
 
-    private async Task CompleteParkedAsync(Http2ResponseWriter writer, bool arriving)
+    private async Task CompleteParkedAsync(Http2ResponseWriter writer)
     {
         try
         {
             await writer.CompleteAsync();
-
-            // After its END_STREAM, so the client keeps the answer and stops uploading (RFC 9113 8.1); not once the stream is reset.
-            if (arriving && IsResponseLive(writer.StreamId))
-            {
-                ResetStream(writer.StreamId, Http2Error.NoError);
-                await MaybeFlushAsync();
-            }
         }
         catch
         {
@@ -508,6 +502,7 @@ public sealed partial class Http2Connection
         {
             _creditWaiters.Remove(writer.StreamId);
             _responseWindows.Remove(writer.StreamId);
+            _abandoned.Remove(writer.StreamId);
             _writerPool.Push(writer);
 
             if (_peerGoingAway)

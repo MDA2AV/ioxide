@@ -95,6 +95,29 @@ public sealed partial class Http2Connection : IDisposable
     // The handler takes a body reader: a request is dispatched at END_HEADERS, its body to follow.
     private bool _streamBodies;
 
+    // Streams reset before their answer ended, by the client or for an error of its own, whose handlers still run.
+    private readonly HashSet<int> _abandoned = [];
+
+    // Streams opened since the flush in flight began: whatever they are answered waits in memory behind it.
+    private int _openedDuringFlush;
+
+    // The streams the client has open (RFC 9113 5.1.2). Without a body reader a request arriving is in _streams, and from
+    // then on in _responseWindows. With one a stream is in both, but for an upload answered early, in _streams alone, or
+    // where the handler returns its answer, one that waits for credit, in _responseWindows alone.
+    private int OpenStreams => _streamBodies
+        ? Math.Max(_streams.Count, _responseWindows.Count)
+        : _streams.Count + _responseWindows.Count;
+
+    // Whether a new stream is refused: at the limit we advertise, with twice that many open or still handled after their
+    // reset, or with twice that many opened during one flush. A client that keeps to the limit can cancel all it has open
+    // and ask for as many again. None of those opened during a flush have had their answer yet, so it opens the limit then,
+    // and the rest is room for the ones in place of those it resets.
+    private bool IsOverLimit()
+    {
+        int limit = _options.MaxConcurrentStreams, open = OpenStreams;
+        return open >= limit || (open + _abandoned.Count) / 2 >= limit || _openedDuringFlush / 2 >= limit;
+    }
+
     private bool _prefaceSeen;
     private bool _disposed;
     private bool _failed;
@@ -573,7 +596,8 @@ public sealed partial class Http2Connection : IDisposable
     /// <summary>
     /// Done with a stream. The buffered path already took it out of <c>_streams</c> when it became
     /// ready; a streamed request is still in there, because DATA frames were arriving the whole
-    /// time the handler ran. Once per dispatched request: it goes back for the next stream.
+    /// time the handler ran, unless both sides have ended it since (<see cref="CloseIfEnded"/>).
+    /// Once per dispatched request: it goes back for the next stream.
     /// A request still arriving is then reset with NO_ERROR, which stops its upload and leaves the client the response (RFC 9113 8.1).
     /// </summary>
     private void RetireStream(PendingRequest pending)
@@ -583,6 +607,7 @@ public sealed partial class Http2Connection : IDisposable
 
         // A buffered rest parked on credit keeps its window: its END_STREAM is still to go.
         bool reset = live && !pending.RequestEnded && !_responseWindows.ContainsKey(pending.StreamId);
+        _abandoned.Remove(pending.StreamId);
 
         if (reset)
         {

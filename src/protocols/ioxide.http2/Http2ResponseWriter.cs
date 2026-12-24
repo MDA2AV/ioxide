@@ -34,6 +34,10 @@ public sealed class Http2ResponseWriter : IBufferWriter<byte>
     private bool _headersSent;
     private bool _completed;
 
+    // The rest of a buffered answer whose request is still arriving: a reset behind its END_STREAM stops the upload and
+    // leaves the client the answer (RFC 9113 8.1).
+    private bool _stopsUpload;
+
     // Headers written off the reactor, staged by the next flush or the completion, which run on it.
     private Http2Response? _unsent;
 
@@ -158,7 +162,8 @@ public sealed class Http2ResponseWriter : IBufferWriter<byte>
     /// </summary>
     /// <returns>
     /// <see cref="FlushResult.IsCompleted"/> once the peer has reset the stream or the connection is
-    /// gone, as a TCP pipe writer reports a closed peer: nothing written from then on reaches anyone.
+    /// gone, as a TCP pipe writer reports a closed peer, and once the response has ended: nothing written
+    /// from then on reaches anyone.
     /// </returns>
     /// <remarks>Each call has to complete before the next one is made.</remarks>
     public ValueTask<FlushResult> FlushAsync() => FlushCore(endStream: false);
@@ -201,18 +206,19 @@ public sealed class Http2ResponseWriter : IBufferWriter<byte>
     /// no longer wanted rather than one that failed.
     /// </param>
     /// <remarks>
-    /// Once the response has completed, the peer has reset the stream or the connection is gone, it
-    /// sends nothing. Either way the response has ended: <see cref="IsCompleted"/> is true,
-    /// <see cref="FlushAsync"/> reports the peer gone, and nothing more is sent when the handler
-    /// returns. The request body ends with the stream: a read on it, parked or still to come, raises
-    /// as for a body cut off. Before the headers it resets the stream too; a handler that wants a
-    /// 500 writes one. Like <see cref="FlushAsync"/>, it may be called from any thread and runs on
-    /// the connection's reactor, but unlike the writer's other calls it need not wait for the one
-    /// before it. Made while a flush waits for credit from a slow peer - from a timeout, say - it
-    /// wakes that flush, which reports the peer gone; a flush waiting only for its turn to write
-    /// returns as it would have, and the next reports the peer gone. The writer is the handler's
-    /// only until the handler returns, after which it can serve another stream, so a task the
-    /// handler started has to be done with it by then.
+    /// Once the response has completed, the peer has reset the stream or the connection is gone, it sends
+    /// nothing. <see cref="CompleteAsync"/> completes the response as it is called, so nor does it while
+    /// that call waits for its flush, and a request body still arriving goes on. Either way the response
+    /// has ended: <see cref="IsCompleted"/> is true, <see cref="FlushAsync"/> reports the peer gone, and
+    /// nothing more is sent when the handler returns. The request body ends with the stream: a read on
+    /// it, parked or still to come, raises as for a body cut off. Before the headers it resets the stream
+    /// too; a handler that wants a 500 writes one. Like <see cref="FlushAsync"/>, it may be called from
+    /// any thread and runs on the connection's reactor, but unlike the writer's other calls it need not
+    /// wait for the one before it. Made while a flush waits for credit from a slow peer - from a timeout,
+    /// say - it wakes that flush, which reports the peer gone; a flush waiting only for its turn to write
+    /// returns as it would have, and the next reports the peer gone. The writer is the handler's only
+    /// until the handler returns, after which it can serve another stream, so a task the handler started
+    /// has to be done with it by then.
     /// </remarks>
     public async ValueTask ResetStreamAsync(uint errorCode = Http2ErrorCode.InternalError)
     {
@@ -369,6 +375,14 @@ public sealed class Http2ResponseWriter : IBufferWriter<byte>
             // Nothing left to send, but the stream still needs its end.
             _connection.SendStreamedData(_streamId, ReadOnlySpan<byte>.Empty, endStream: true);
         }
+        if (_stopsUpload)
+        {
+            _connection.ResetStream(_streamId, Http2Error.NoError);
+        }
+        if (endStream)
+        {
+            _connection.AnswerEnded();
+        }
 
         // Inside a pass the pass flush carries these frames with every other response's, so the
         // writer stays out of the way - unless this one response has already staged past the
@@ -454,7 +468,11 @@ public sealed class Http2ResponseWriter : IBufferWriter<byte>
     }
 
     /// <summary>Carry on a buffered response whose headers are already out, for the body its windows could not take.</summary>
-    internal void ContinueBody() => _headersSent = true;
+    internal void ContinueBody(bool stopsUpload)
+    {
+        _headersSent = true;
+        _stopsUpload = stopsUpload;
+    }
 
     /// <summary>Take this writer for another stream, keeping its buffer.</summary>
     internal void Reset(int streamId)
@@ -464,6 +482,7 @@ public sealed class Http2ResponseWriter : IBufferWriter<byte>
         _sinceRealFlush = 0;
         _headersSent = false;
         _completed = false;
+        _stopsUpload = false;
         _unsent = null;
     }
 }

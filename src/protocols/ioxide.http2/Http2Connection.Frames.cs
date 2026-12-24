@@ -166,7 +166,10 @@ public sealed partial class Http2Connection
     /// </summary>
     private void ResetOpenStream(int streamId, uint errorCode)
     {
-        _responseWindows.Remove(streamId);
+        if (_responseWindows.Remove(streamId))
+        {
+            _abandoned.Add(streamId);
+        }
         ResetStream(streamId, errorCode);
         ReleaseCreditWaiters(streamId);   // a writer parked on credit wakes to find the stream gone
     }
@@ -243,9 +246,9 @@ public sealed partial class Http2Connection
                 return;
             }
 
-            if (_streams.Count >= _options.MaxConcurrentStreams)
+            if (IsOverLimit())
             {
-                // Past the limit we advertised. The block still has to be DECODED - HPACK is one
+                // Refused. The block still has to be DECODED - HPACK is one
                 // stream across the whole connection, so skipping it would desynchronise every
                 // later request - but it decodes into a scratch that is thrown away, and the peer
                 // is told REFUSED_STREAM, which RFC 9113 8.7 makes safe for it to retry elsewhere.
@@ -256,6 +259,10 @@ public sealed partial class Http2Connection
             pending = RentPending(header.StreamId);
             _streams[header.StreamId] = pending;
             OpenStreamId(header.StreamId);
+            if (_flushing)
+            {
+                _openedDuringFlush++;
+            }
 
             // Only the block that opens a stream can say there is no body. An END_STREAM on a later
             // one ends trailers, which come after a body, empty or not.
@@ -440,12 +447,13 @@ public sealed partial class Http2Connection
         }
         pending.RequestEnded = true;
         reader.End();
+        CloseIfEnded(pending);
     }
 
     /// <summary>
     /// Hand this request over the moment its headers are in, with the body still to come. The
-    /// stream stays in <c>_streams</c> - unlike the buffered path, later DATA frames still have
-    /// somewhere to go - and is retired when the handler finishes instead.
+    /// stream stays in <c>_streams</c> until both sides have ended it - unlike the buffered path,
+    /// later DATA frames still have somewhere to go - and is retired when the handler finishes.
     /// </summary>
     private void BeginStreamedBody(PendingRequest pending, bool ended)
     {
@@ -612,9 +620,7 @@ public sealed partial class Http2Connection
         // Past its window is a stream error (6.9), and its response stops with it; an empty frame may still end it (6.9.1).
         if (payload.Length > 0 && payload.Length > pending.ReceiveWindow)
         {
-            _responseWindows.Remove(header.StreamId);
-            ResetStream(header.StreamId, Http2Error.FlowControlError);
-            ReleaseCreditWaiters(header.StreamId);
+            ResetOpenStream(header.StreamId, Http2Error.FlowControlError);
             return;
         }
         pending.ReceiveWindow -= payload.Length;
@@ -681,6 +687,7 @@ public sealed partial class Http2Connection
         // stream is retired by whoever is serving it, not here.
         if (pending.BodyReader is not null)
         {
+            CloseIfEnded(pending);
             return;
         }
 
@@ -830,8 +837,7 @@ public sealed partial class Http2Connection
         {
             if ((long)window + increment > int.MaxValue)
             {
-                _responseWindows.Remove(header.StreamId);   // its writer, once woken, must find the stream gone
-                ResetStream(header.StreamId, Http2Error.FlowControlError);
+                ResetOpenStream(header.StreamId, Http2Error.FlowControlError);
             }
             else
             {
@@ -939,6 +945,7 @@ public sealed partial class Http2Connection
         // on its credit has to wake to learn that - the WINDOW_UPDATE it waits for will never come.
         if (_responseWindows.Remove(header.StreamId))
         {
+            _abandoned.Add(header.StreamId);
             ReleaseCreditWaiters(header.StreamId);
         }
     }
@@ -961,6 +968,7 @@ public sealed partial class Http2Connection
         public int StreamId;
         public bool HeadersDone;
         public bool RequestEnded;
+        public bool AnswerEnded;   // its END_STREAM is staged, and its handler may still be running
         public bool HasBody;   // what Http2Request.HasBody reports: the opening HEADERS did not end the stream
 
         // What this request's header blocks have decoded to so far.
@@ -1252,6 +1260,7 @@ public sealed partial class Http2Connection
             StreamId = 0;
             HeadersDone = false;
             RequestEnded = false;
+            AnswerEnded = false;
             HasBody = false;
             SendWindow = 65535;
             Method = Path = Scheme = Authority = _body = default;
