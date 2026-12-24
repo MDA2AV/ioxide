@@ -59,6 +59,10 @@ internal static class H3CutShortTests
                         Assert.True(quic.Resets.SequenceEqual(has ? [] : [(0L, H3RequestIncomplete)]), what);
                         Assert.True(quic.Sent.Any(static s => s is { StreamId: 0, Fin: true }) == has, $"{what}, {(has ? "and no answer" : "and an answer")}");
                         Assert.True(!run.IsCompleted && quic.ClosedWith is null, $"{what}, and the connection ended: {run.Status}, 0x{quic.ClosedWith:x}");
+
+                        Assert.True(quic.EnqueueStreamEvent(0, QuicStreamEvent.Closed, 0), "the recv ring rejected the item");
+                        quic.SignalDataArrived();
+                        Assert.True(quic.Resets.Count == (has ? 0 : 1), $"{what}, and one more once the stream has closed");
                     }
                 });
             }
