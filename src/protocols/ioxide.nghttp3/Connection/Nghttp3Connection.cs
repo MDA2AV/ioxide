@@ -51,8 +51,11 @@ public sealed partial class Nghttp3Connection : IDisposable
     // RFC 9114 H3_GENERAL_PROTOCOL_ERROR: what a connection that did not negotiate h3 is refused with.
     private const ulong H3GeneralProtocolError = 0x101;
 
-    // RFC 9114 H3_EXCESSIVE_LOAD: what a request whose assembled body passed MaxRequestBytes is reset with.
+    // RFC 9114 H3_EXCESSIVE_LOAD: what a request whose fields or assembled body passed their limit is reset with.
     private const ulong H3ExcessiveLoad = 0x107;
+
+    // RFC 9114 H3_MESSAGE_ERROR: what a malformed request that nghttp3 lets through is reset with.
+    private const ulong H3MessageError = 0x10e;
 
     // What the peer must be told, or null when there is nothing to tell it. Deliberately NOT
     // _protocolFailed: that flag also means "stop looping", and TearDownStreamed sets it on a
@@ -130,6 +133,11 @@ public sealed partial class Nghttp3Connection : IDisposable
     // Streaming mode: per-request body sinks (paced streams) and their deferred wakes.
     private readonly Dictionary<long, Nghttp3BodyReader> _sinks = new();
     private readonly List<Nghttp3BodyReader> _bodyWakes = [];
+
+    // The streams nghttp3 held bytes back of, paced from there on: what it still holds, and how much of the stream the
+    // transport had credited on arrival by then, which is not to be credited again as it is read.
+    private readonly Dictionary<long, (long Held, long Advance)> _held = new();
+    private long _bodyBytes;   // what the read in hand gave CallbackData
 
     // Retired Nghttp3Request instances, reused verbatim (arena array, list capacities). A bound, not
     // an obligation: overflow falls to the GC.
@@ -265,10 +273,11 @@ public sealed partial class Nghttp3Connection : IDisposable
         {
             request.Pooled = false;
             request.StreamId = streamId;
+            request.FieldsLeft = _options.MaxHeaderListSize;
 
             return request;
         }
-        return new Nghttp3Request { StreamId = streamId };
+        return new Nghttp3Request { StreamId = streamId, FieldsLeft = _options.MaxHeaderListSize };
     }
 
     // Legal exactly when the valid-until-return contract has ended (sync: handler returned;
@@ -298,7 +307,11 @@ public sealed partial class Nghttp3Connection : IDisposable
         long qpackDecoderStreamId = _quicConnection.OpenUniStream();
         if (controlStreamId < 0 || qpackEncoderStreamId < 0 || qpackDecoderStreamId < 0)
         {
-            Console.Error.WriteLine("[ioxide.nghttp3] IOX-NGH3-005 failed to open control/QPACK uni streams");
+            // An ended connection opens none: its handshake failed, most often, which any client can bring about.
+            if (!_quicConnection.IsClosed)
+            {
+                Console.Error.WriteLine("[ioxide.nghttp3] IOX-NGH3-005 failed to open control/QPACK uni streams");
+            }
             return false;
         }
 

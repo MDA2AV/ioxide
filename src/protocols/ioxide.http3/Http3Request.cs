@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Globalization;
+using System.Text;
 
 namespace ioxide.http3;
 
@@ -55,27 +57,59 @@ public sealed class Http3Request
     // The DATA payload content-length still owes: -1 without one, -2 for an invalid or repeated one.
     internal long ContentLengthLeft = -1;
 
-    // A pseudo-header out of place: the stream is refused once the section is decoded, never dispatched.
+    // A field no request may carry, or a pseudo-header out of place or missing: the stream is refused
+    // once the section is decoded, never dispatched.
     internal bool Malformed;
+
+    // The section that opens the request is in: later ones are trailers, which are checked and not kept.
+    internal bool HeadersDone;
+
+    // What the fields may still come to, of MaxHeaderListSize: below 0 the request is refused.
+    internal long FieldsLeft = Http3Options.Default.MaxHeaderListSize;
+
+    private (int Off, int Len) _hostR = (0, -1);
 
     // The QPACK decoder lands every decoded field here; pseudo-headers route by byte compare.
     internal void AddField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
     {
-        if (name.Length > 0 && name[0] == (byte)':')
+        bool pseudo = name.Length > 0 && name[0] == (byte)':';
+        if (!pseudo)
         {
-            if      (name.SequenceEqual(":method"u8))    Pseudo(ref MethodR, value);
-            else if (name.SequenceEqual(":path"u8))      Pseudo(ref PathR, value);
-            else if (name.SequenceEqual(":scheme"u8))    Pseudo(ref SchemeR, value);
-            else if (name.SequenceEqual(":authority"u8)) Pseudo(ref AuthorityR, value);
+            value = value.Trim(" \t"u8);   // RFC 9110 5.5: what is around a value is no part of it
+        }
+        if (HeadersDone)
+        {
+            Malformed |= pseudo || IsMalformedField(name, value);   // RFC 9114 4.3: no pseudo-header in trailers
+            return;
+        }
+
+        FieldsLeft -= name.Length + value.Length + 32;
+        if (FieldsLeft < 0)
+        {
+            return;   // refused once decoded, so there is nothing to keep it for
+        }
+
+        if (pseudo)
+        {
+            if      (name.SequenceEqual(":method"u8))    Pseudo(ref MethodR, value, MethodBytes);
+            else if (name.SequenceEqual(":path"u8))      Pseudo(ref PathR, value, PathBytes);
+            else if (name.SequenceEqual(":scheme"u8))    Pseudo(ref SchemeR, value, SchemeBytes);
+            else if (name.SequenceEqual(":authority"u8)) Pseudo(ref AuthorityR, value, AuthorityBytes);
             else Malformed = true;
             return;
         }
 
+        Malformed |= IsMalformedField(name, value);
         (int Off, int Len) nr = Append(name);
         (int Off, int Len) vr = Append(value);
         HeaderRanges.Add((nr.Off, nr.Len, vr.Off, vr.Len));
 
-        if (name.SequenceEqual("content-length"u8))
+        if (name.SequenceEqual("host"u8))
+        {
+            Malformed |= _hostR.Len >= 0 || value.IsEmpty || value.IndexOfAnyExcept(AuthorityBytes) >= 0;
+            _hostR = vr;
+        }
+        else if (name.SequenceEqual("content-length"u8))
         {
             // Digits only, each byte checked since TryParse lets a trailing NUL through. A repeated one
             // is refused even when the values agree, as nghttp3 does.
@@ -88,10 +122,64 @@ public sealed class Http3Request
     }
 
     // RFC 9114 4.3: each at most once, and ahead of every regular field.
-    private void Pseudo(ref (int Off, int Len) range, ReadOnlySpan<byte> value)
+    private void Pseudo(ref (int Off, int Len) range, ReadOnlySpan<byte> value, SearchValues<byte> allowed)
     {
-        Malformed |= range.Len >= 0 || HeaderRanges.Count > 0;
+        Malformed |= range.Len >= 0 || HeaderRanges.Count > 0 || value.IndexOfAnyExcept(allowed) >= 0;
         range = Append(value);
+    }
+
+    /// <summary>
+    /// The section that opens the request is in, and has to have held what RFC 9114 4.3.1 requires: a :method, a :scheme,
+    /// a :path from its first slash, or "*" for OPTIONS, and an :authority or a host, the same in both if it has the two.
+    /// A CONNECT has a :method and an :authority alone (4.4).
+    /// </summary>
+    internal void EndHeaders()
+    {
+        HeadersDone = true;
+        ReadOnlySpan<byte> method = Slice(MethodR).Span, path = Slice(PathR).Span;
+        Malformed |= _hostR.Len >= 0 && AuthorityR.Len >= 0 && !Slice(_hostR).Span.SequenceEqual(Slice(AuthorityR).Span);
+        if (method.SequenceEqual("CONNECT"u8))
+        {
+            Malformed |= AuthorityR.Len <= 0 || SchemeR.Len >= 0 || PathR.Len >= 0;
+            return;
+        }
+        Malformed |= method.IsEmpty || SchemeR.Len <= 0 || (AuthorityR.Len < 0 ? _hostR.Len < 0 : AuthorityR.Len == 0)
+            || !(path.StartsWith((byte)'/') || (path.SequenceEqual("*"u8) && method.SequenceEqual("OPTIONS"u8)));
+    }
+
+    // What nghttp3 takes in each: a method is a token (RFC 9110 9.1), a scheme and an authority are RFC 3986's, but for the
+    // userinfo RFC 9114 4.3.1 rules out. Browsers send more in a path than RFC 3986 has, but no "#": a path and its query end at one.
+    private static readonly SearchValues<byte> MethodBytes = SearchValues.Create("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
+    private static readonly SearchValues<byte> SchemeBytes = SearchValues.Create("+-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
+    private static readonly SearchValues<byte> AuthorityBytes = SearchValues.Create("!$%&'()*+,-.:;=[]_~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"u8);
+    private static readonly SearchValues<byte> PathBytes = SearchValues.Create([.. Enumerable.Range(0x21, 0xDF).Where(b => b is not ('#' or 0x7F)).Select(b => (byte)b)]);
+
+    // RFC 9110 5.6.2, in the lowercase HTTP/3 has names in.
+    private static readonly SearchValues<byte> NameBytes = SearchValues.Create("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyz"u8);
+
+    // RFC 9110 5.5: no control character but a tab.
+    private static readonly SearchValues<byte> NotInValue = SearchValues.Create([.. Enumerable.Range(0, 0x20).Where(b => b != '\t').Select(b => (byte)b), 0x7F]);
+
+    /// <summary>
+    /// RFC 9114 10.3: a name or a value of characters it may not have, as an HTTP/1.1 hop would read "x-a: b\r\nc: d" as
+    /// two fields. 4.2: a connection-specific field, which the framing replaced, or a te of anything but "trailers".
+    /// </summary>
+    private static bool IsMalformedField(ReadOnlySpan<byte> name, ReadOnlySpan<byte> value)
+    {
+        if (name.IsEmpty || name.IndexOfAnyExcept(NameBytes) >= 0 || value.IndexOfAny(NotInValue) >= 0)
+        {
+            return true;
+        }
+
+        return name.Length switch
+        {
+            2  => name.SequenceEqual("te"u8) && !Ascii.EqualsIgnoreCase(value, "trailers"u8),   // as nghttp3 compares it
+            7  => name.SequenceEqual("upgrade"u8),
+            10 => name.SequenceEqual("connection"u8) || name.SequenceEqual("keep-alive"u8),
+            16 => name.SequenceEqual("proxy-connection"u8),
+            17 => name.SequenceEqual("transfer-encoding"u8),
+            _  => false,
+        };
     }
 
     private (int Off, int Len) Append(ReadOnlySpan<byte> data)
@@ -158,6 +246,8 @@ public sealed class Http3Request
         HeaderRanges.Clear();
         BodyBuffer = null;
         ContentLengthLeft = -1;
+        HeadersDone = false;
+        _hostR = (0, -1);
     }
 }
 

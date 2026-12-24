@@ -178,6 +178,17 @@ var quic = new QuicOptions { Port = 8443, ConnectionFactory = engine.CreateFacto
     <code>Contains("/CN=admin.internal")</code> check happily accepts, while being an entirely
     different principal. The structural field exists to make that class of bug impossible.</div>
 
+    <h2>When many new clients arrive at once</h2>
+    <p>A handshake takes memory before the server knows that the client's address is its own. So once
+    a reactor has 128 handshakes open, the next new client gets a <code>Retry</code>: it comes back
+    with the token inside, which proves the address, and has its connection a round trip later.
+    Nothing is kept for it in between. <code>OpenHandshakesBeforeRetry</code> sets the number, and 0
+    asks every client:</p>
+    <pre><code class="language-csharp">using var engine = new QuicEngine(cert, key, alpn: ["h3"])
+{
+    OpenHandshakesBeforeRetry = 0,
+};</code></pre>
+
     <h2>When the client changes address</h2>
     <p>This is what QUIC's connection ids are for, and it is far more ordinary than "the user
     switched from wifi to cellular". Home and mobile NATs recycle UDP mappings after fairly short
@@ -376,8 +387,9 @@ reactor.QuicHandle = conn => new Nghttp3Connection(conn, h3Options).RunAsync(
       <code>LocalCidLength</code> bytes this endpoint mints. The DCID is looked up in the reactor's
       <code>_quicConns</code> dictionary.</li>
       <li><b>Adopt or route.</b> A known DCID goes straight to its connection. An unknown
-      <em>long-header</em> packet is a new handshake: the factory runs <code>iq_accept</code>
-      (validates the Initial, creates the ngtcp2 conn, mints our SCID), the reactor snapshots the
+      <em>long-header</em> packet is a new handshake: the factory runs <code>iq_check_initial</code>
+      (validates the Initial, or has it answered with a <code>Retry</code>) and
+      <code>iq_accept</code> (creates the ngtcp2 conn, mints our SCID), the reactor snapshots the
       peer address, registers the CIDs, inits the two-owner refcount, and launches your
       <code>QuicHandle</code> fault-observed. An unknown <em>short-header</em> packet is either
       stale traffic from a dead connection or a live one whose client changed address - see

@@ -10,8 +10,18 @@ namespace ioxide.nghttp3;
 /// </summary>
 public sealed partial class Nghttp3Connection
 {
-    // Credit consumed bytes of a paced request stream back to the peer's flow-control window.
-    internal void CreditBody(long streamId, int bytes) => _quicConnection.ConsumeStreamData(streamId, bytes);
+    // Credit consumed bytes of a paced request stream back to the peer's flow-control window, but for those that were
+    // credited on arrival, before nghttp3 held the stream back.
+    internal void CreditBody(long streamId, long bytes)
+    {
+        if (_held.Count > 0 && _held.TryGetValue(streamId, out (long Held, long Advance) held))
+        {
+            long advance = Math.Min(held.Advance, bytes);
+            _held[streamId] = held with { Advance = held.Advance - advance };
+            bytes -= advance;
+        }
+        _quicConnection.ConsumeStreamData(streamId, bytes);
+    }
 
     internal Reactor Reactor => _quicConnection.Reactor;
 
@@ -28,7 +38,10 @@ public sealed partial class Nghttp3Connection
         request.BodyReader.Drop();
         if (_sinks.Remove(request.StreamId))
         {
-            _quicConnection.SetStreamPaced(request.StreamId, false);
+            if (!_held.ContainsKey(request.StreamId))   // one that was held back is credited here to its end
+            {
+                _quicConnection.SetStreamPaced(request.StreamId, false);
+            }
             request.AnsweredEarly = true;
         }
     }

@@ -217,6 +217,7 @@ public sealed partial class Nghttp3Connection
             Nghttp3ResponseWriter writer = RentWriter(streamId);
             _writers[streamId] = writer;
             writer.HandlerRunning = true;
+            _quicConnection.SetStreamInUse(streamId, true);
 
             ValueTask pending;
             try
@@ -278,11 +279,15 @@ public sealed partial class Nghttp3Connection
         }
     }
 
+    /// <summary>Its end is with nghttp3, or it will have none. The handler may still be running.</summary>
+    internal void AnswerEnded(long streamId) => _quicConnection.SetStreamInUse(streamId, false);
+
     // A writer has two owners - its handler and its stream, since nghttp3 may point into the chunk
     // until the stream closes - and goes back to the pool when the second lets go. The stream's
     // close does it when the handler finished first; this does when the stream closed under it.
     private void HandlerExited(Nghttp3ResponseWriter writer)
     {
+        AnswerEnded(writer.StreamId);
         writer.HandlerRunning = false;
         if (_writers.ContainsKey(writer.StreamId))
         {

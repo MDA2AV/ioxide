@@ -8,6 +8,8 @@
  *
  *   engine  = iq_engine_new_mtls(cert, key, cidlen, alpn, ca, cbs)  one per factory; owns the
  *                                                        certificates every connection is served
+ *             iq_check_initial(engine, addr, first_pkt, ...)  whether a new client's datagram starts a
+ *                                                        connection, or what to answer it instead
  *   conn    = iq_accept(engine, addrs, first_pkt, ...)   validates + creates the server conn
  *             iq_conn_read(...)                          feed one UDP datagram
  *             iq_conn_write(...)                         produce one UDP datagram (loop until 0)
@@ -53,8 +55,14 @@ static ptls_key_exchange_algorithm_t *iq_client_key_exchanges[] = {
  *   5 - iq_client_engine_set_idle_timeout added
  *   6 - iq_conn_writev added
  *   7 - iq_conn_peer_certificate added
- *   8 - iq_conn_shutdown_stream_read added */
-#define IQ_ABI 8
+ *   8 - iq_conn_shutdown_stream_read added
+ *   9 - iq_conn_extend_max_streams_bidi added, which a closed bidirectional stream now needs
+ *  10 - iq_check_initial added */
+#define IQ_ABI 10
+
+/* How long a Retry token is good for: the round trip it costs, and the retransmissions of the Initial
+ * that brings it back. */
+#define IQ_RETRY_TOKEN_TIMEOUT (10 * NGTCP2_SECONDS)
 
 /* ---- callback table into C# ------------------------------------------------------------- */
 
@@ -157,6 +165,8 @@ typedef struct iq_engine {
      * peer trickling one packet under the interval held a half-open handshake, and its ngtcp2
      * conn, picotls session and CID routes, indefinitely. */
     ngtcp2_duration                 handshake_timeout;
+    /* Seals the Retry tokens. A new one at every start: a token is good for seconds. */
+    uint8_t                         retry_secret[32];
     iq_callbacks                    cbs;
     size_t                          cidlen;
     uint8_t                         alpn[256];   /* allowlist, wire format (len-prefixed entries) */
@@ -780,10 +790,10 @@ static int iq_cb_stream_close(ngtcp2_conn *conn, uint32_t flags, int64_t stream_
     }
 
     /* Replenish the peer's stream allowance: initial_max_streams_* is a WINDOW, not a lifetime
-     * cap - without this a connection stalls for good after its first 100 requests. */
-    if ((stream_id & 0x3) == 0x0) {
-        ngtcp2_conn_extend_max_streams_bidi(conn, 1);
-    } else if ((stream_id & 0x3) == 0x2) {
+     * cap - without this a connection stalls for good after its first 100 streams. The bidirectional
+     * ones are the app's to replenish, with iq_conn_extend_max_streams_bidi: it may still be at work on
+     * one that the peer cancelled. */
+    if ((stream_id & 0x3) == 0x2) {
         ngtcp2_conn_extend_max_streams_uni(conn, 1);
     }
 
@@ -1297,6 +1307,7 @@ iq_engine *iq_engine_new_mtls(const char *cert_pem_path, const char *key_pem_pat
     }
     e->cbs    = cbs;
     e->cidlen = cidlen;
+    ptls_openssl_random_bytes(e->retry_secret, sizeof(e->retry_secret));
 
     if (alpn != NULL && alpn_len > 0) {
         if (alpn_len > sizeof(e->alpn)) {
@@ -1403,6 +1414,85 @@ static int iq_collected_extensions(ptls_t *ptls, ptls_handshake_properties_t *pr
     return PTLS_ALERT_MISSING_EXTENSION;
 }
 
+/* What the token of a client's Initial proves. 0: it is our Retry's and this client's, and odcid gets the
+ * connection ID the client chose first. -1: it is ours, but too old or another address's. 1: there is none,
+ * or one that is not ours, such as another server's NEW_TOKEN, which counts as none (RFC 9000 8.1.3).
+ * But when a token is required, one from a Retry this engine can't read, as after a restart, is -1 too:
+ * a client takes no second Retry, and would only time out. */
+static int iq_read_token(const iq_engine *e, const ngtcp2_pkt_hd *hd, int require_token,
+                         const void *remote_sa, size_t remote_salen, uint64_t ts, ngtcp2_cid *odcid)
+{
+    if (hd->tokenlen == 0) {
+        return 1;
+    }
+
+    switch (ngtcp2_crypto_verify_retry_token2(odcid, hd->token, hd->tokenlen,
+                                              e->retry_secret, sizeof(e->retry_secret), hd->version,
+                                              remote_sa, (ngtcp2_socklen)remote_salen, &hd->dcid,
+                                              IQ_RETRY_TOKEN_TIMEOUT, ts)) {
+    case 0:
+        return 0;
+    case NGTCP2_CRYPTO_ERR_VERIFY_TOKEN:
+        return -1;
+    default:
+        return require_token && hd->token[0] == NGTCP2_CRYPTO_TOKEN_MAGIC_RETRY2 ? -1 : 1;
+    }
+}
+
+/* A new client's first datagram, before anything is built for it. Returns 0 when it starts a connection
+ * (iq_accept takes it) and -1 when it starts none. Otherwise the client is to be sent the packet written
+ * to dest, of the length returned, and nothing else: a Retry (RFC 9000 8.1.2) when require_token is set
+ * and it brought none, or a close when the one it brought is no good. shard and shard_count as in iq_accept. */
+ngtcp2_ssize iq_check_initial(iq_engine *e, const void *remote_sa, size_t remote_salen,
+                              const uint8_t *pkt, size_t pktlen, int require_token,
+                              uint32_t shard, uint32_t shard_count, uint64_t ts,
+                              uint8_t *dest, size_t destlen)
+{
+    ngtcp2_pkt_hd hd;
+    if (ngtcp2_accept(&hd, pkt, pktlen) != 0 || remote_salen > sizeof(ngtcp2_sockaddr_union)) {
+        return -1;
+    }
+
+    /* Nothing can be sent to port 0. An IPv6 address has its port in the same place. */
+    if (((const ngtcp2_sockaddr_in *)remote_sa)->sin_port == 0) {
+        return -1;
+    }
+
+    ngtcp2_cid odcid;
+    switch (iq_read_token(e, &hd, require_token, remote_sa, remote_salen, ts, &odcid)) {
+    case 0:
+        return 0;
+    case -1:
+        return ngtcp2_crypto_write_connection_close(dest, destlen, hd.version, &hd.scid, &hd.dcid,
+                                                    NGTCP2_INVALID_TOKEN, NULL, 0);
+    }
+
+    /* ngtcp2_accept takes any length when there is a token, and this one's proves nothing. */
+    if (hd.dcid.datalen < NGTCP2_MIN_INITIAL_DCIDLEN) {
+        return -1;
+    }
+
+    if (!require_token) {
+        return 0;
+    }
+
+    ngtcp2_cid scid;
+    scid.datalen = e->cidlen;
+    ptls_openssl_random_bytes(scid.data, scid.datalen);
+    iq_stamp_shard(scid.data, shard, shard_count);
+
+    uint8_t token[NGTCP2_CRYPTO_MAX_RETRY_TOKENLEN2];
+    ngtcp2_ssize tokenlen = ngtcp2_crypto_generate_retry_token2(
+        token, e->retry_secret, sizeof(e->retry_secret), hd.version,
+        remote_sa, (ngtcp2_socklen)remote_salen, &scid, &hd.dcid, ts);
+    if (tokenlen < 0) {
+        return -1;
+    }
+
+    return ngtcp2_crypto_write_retry(dest, destlen, hd.version, &hd.scid, &scid, &hd.dcid,
+                                     token, (size_t)tokenlen);
+}
+
 /* Validate the first datagram of a new connection and build the server conn for it.
  * scid_out receives the connection ID this server minted (engine->cidlen bytes) so the caller
  * can register the route. shard / shard_count identify the reactor calling this, and are stamped
@@ -1484,6 +1574,14 @@ iq_conn *iq_accept(iq_engine *e,
        arrival, so the disabled case has to be mapped explicitly rather than passed through. */
     settings.handshake_timeout = e->handshake_timeout != 0 ? e->handshake_timeout : UINT64_MAX;
 
+    ngtcp2_cid odcid;
+    int address_proven = iq_read_token(e, &hd, 0, remote_sa, remote_salen, ts, &odcid) == 0;
+    if (address_proven) {
+        settings.token      = hd.token;
+        settings.tokenlen   = hd.tokenlen;
+        settings.token_type = NGTCP2_TOKEN_TYPE_RETRY;
+    }
+
     ngtcp2_transport_params params;
     ngtcp2_transport_params_default(&params);
     params.initial_max_stream_data_bidi_local  = 256 * 1024;
@@ -1499,8 +1597,13 @@ iq_conn *iq_accept(iq_engine *e,
      * ngtcp2 swallows it ("DCID is not available. Just continue."), the path never moves and the
      * connection blackholes with no error anywhere. */
     params.active_connection_id_limit          = 8;
-    params.original_dcid                       = hd.dcid;
+    /* After a Retry the client addresses us by the ID the Retry gave it, and checks for both (RFC 9000 7.3). */
+    params.original_dcid                       = address_proven ? odcid : hd.dcid;
     params.original_dcid_present               = 1;
+    if (address_proven) {
+        params.retry_scid                      = hd.dcid;
+        params.retry_scid_present              = 1;
+    }
 
     ngtcp2_cid scid;
     scid.datalen = e->cidlen;   /* bounded to 1..NGTCP2_MAX_CIDLEN when the engine was created */
@@ -1745,6 +1848,12 @@ ngtcp2_ssize iq_conn_close_liberr(iq_conn *c, int liberr,
     }
     return ngtcp2_conn_write_connection_close(c->conn, &c->path, NULL, dest, destlen,
                                               &c->last_error, ts);
+}
+
+/* The alert this side's TLS refused the peer with, or 0. */
+int iq_conn_tls_alert(iq_conn *c)
+{
+    return c == NULL ? 0 : ngtcp2_conn_get_tls_alert2(c->conn);
 }
 
 uint64_t iq_conn_expiry(iq_conn *c)
@@ -2162,6 +2271,13 @@ int iq_conn_shutdown_stream_read(iq_conn *c, int64_t stream_id, uint64_t app_err
         return -1;
     }
     return ngtcp2_conn_shutdown_stream_read(c->conn, 0, stream_id, app_error_code);
+}
+
+/* Let the peer open n more bidirectional streams, which the next packet tells it. Reactor thread only,
+ * also from inside a callback. */
+void iq_conn_extend_max_streams_bidi(iq_conn *c, uint64_t n)
+{
+    ngtcp2_conn_extend_max_streams_bidi(c->conn, (size_t)n);
 }
 
 /* ---- app-paced receive windows ----------------------------------------------------------- */
