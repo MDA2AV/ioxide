@@ -925,7 +925,12 @@ public sealed partial class Http2Connection
         }
         if (IsIdle(header.StreamId))
         {
-            GoAway(Http2Error.ProtocolError);   // RFC 9113 5.1: nothing but HEADERS and PRIORITY on an idle stream
+            // RFC 9113 5.1: nothing but HEADERS and PRIORITY on an idle stream. Behind SendGoAway it is let be: Node.js 18
+            // resets the requests it had numbered but not sent.
+            if (!_goAwaySent)
+            {
+                GoAway(Http2Error.ProtocolError);
+            }
             return;
         }
 

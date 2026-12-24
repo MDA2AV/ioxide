@@ -93,6 +93,10 @@ internal static unsafe class Nghttp3
     /// <summary>Undefer a stream that answered a body pull with "nothing yet".</summary>
     [DllImport(Lib)] internal static extern int ih3_resume_stream(nint connection, long streamId);
 
+    /// <summary>Queue a GOAWAY that refuses nothing on the control stream (carried out by the next
+    /// <see cref="ih3_writev"/> drain); the connection serves on. 0 or a negative nghttp3 error.</summary>
+    [DllImport(Lib)] internal static extern int  ih3_submit_shutdown_notice(nint connection);
+
     /// <summary>Queue the GOAWAY pair on the control stream (carried out by the next
     /// <see cref="ih3_writev"/> drain) and start rejecting NEW request streams; in-flight
     /// streams complete normally. 0 or a negative nghttp3 error.</summary>

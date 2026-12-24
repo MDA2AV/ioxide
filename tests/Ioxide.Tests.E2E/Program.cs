@@ -87,6 +87,7 @@ internal static class Program
         Nghttp3ManyFieldsTests.Register(runner);
         H3CriticalStreamTests.Register(runner);
         H3AlpnTests.Register(runner);
+        SendGoAwayTests.Register(runner);
         Http2BodyTests.Register(runner);
         Http2StreamedFaultTests.Register(runner);
         Http2BufferedFaultTests.Register(runner);

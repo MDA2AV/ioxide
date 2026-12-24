@@ -347,16 +347,49 @@ public sealed partial class Http2Connection
         Stage(frame);
     }
 
+    /// <summary>
+    /// Ask the client to open its next requests on a new connection, with one GOAWAY(NO_ERROR). Nothing is refused: what the
+    /// client sent before it read that is served, and so is a client that ignores it. Most clients close the connection once
+    /// they have their answers; one that leaves it open is a quiet connection, which <c>TcpOptions.ReadTimeoutMs</c> ends.
+    /// When to ask is the host's to decide. Reactor thread only, from inside a handler too.
+    /// </summary>
+    /// <remarks>
+    /// Ask behind an answer, as after <see cref="Http2ResponseWriter.CompleteAsync"/>: some clients, Python's httpx among
+    /// them, fail the requests they have in flight when they read a GOAWAY, whichever server sends it.
+    /// </remarks>
+    public void SendGoAway()
+    {
+        if (_goAwaySent || _peerGoingAway || IsBroken)
+        {
+            return;
+        }
+
+        _goAwaySent = true;
+        StageGoAway(int.MaxValue, Http2Error.NoError);   // RFC 9113 6.8: 2^31-1 leaves out no request already on its way
+
+        // Outside a pass nothing else would write it.
+        if (!_passFlushPending && !_flushing)
+        {
+            _ = FlushDetachedAsync();
+        }
+    }
+
+    // The end of the connection, whichever error it is for.
     private void GoAway(uint errorCode)
+    {
+        // RFC 9113 6.8: the highest stream that was or might be processed, so the client knows which of its
+        // requests it may retry elsewhere. Refused ones are among them, and REFUSED_STREAM already said so.
+        StageGoAway(_highestStream, errorCode);
+        _failed = true;
+    }
+
+    private void StageGoAway(int lastStream, uint errorCode)
     {
         Span<byte> frame = stackalloc byte[FrameHeader.Size + 8];
         new FrameHeader(8, FrameType.GoAway, FrameFlags.None, 0).Write(frame);
-        // RFC 9113 6.8: the highest stream that was or might be processed, so the client knows which of its
-        // requests it may retry elsewhere. Refused ones are among them, and REFUSED_STREAM already said so.
-        BinaryPrimitives.WriteUInt32BigEndian(frame[FrameHeader.Size..], (uint)_highestStream);
+        BinaryPrimitives.WriteUInt32BigEndian(frame[FrameHeader.Size..], (uint)lastStream);
         BinaryPrimitives.WriteUInt32BigEndian(frame[(FrameHeader.Size + 4)..], errorCode);
         Stage(frame);
-        _failed = true;
     }
 
     private static readonly byte[] StatusName = ":status"u8.ToArray();

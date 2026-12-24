@@ -40,6 +40,7 @@ public sealed partial class Nghttp3Connection : IDisposable
 
     // The handler takes a body reader: a request is dispatched at end-of-headers, its stream paced.
     private bool _streamBodies;
+    private bool _goAwaySent;   // SendGoAway has asked the client to leave; the connection serves on
     private bool _draining;
 
     // RFC 9114 H3_NO_ERROR - the application error code a graceful close carries.
@@ -222,6 +223,28 @@ public sealed partial class Nghttp3Connection : IDisposable
     }
 
     /// <summary>
+    /// Ask the client to open its next requests on a new connection, with one GOAWAY. Nothing is refused, unlike with
+    /// <see cref="Shutdown"/>: what the client sent before it read that is served, and so is a client that ignores it. The
+    /// client closes the connection once it has its answers; one that leaves it open is a quiet connection, which
+    /// <c>QuicOptions.ReadTimeoutMs</c> ends. When to ask is the host's to decide. Reactor thread only, from inside a handler
+    /// too.
+    /// </summary>
+    /// <remarks>
+    /// Ask while a request is still to be answered, and hold that answer back a few milliseconds. .NET's HttpClient closes the
+    /// connection at once if a GOAWAY finds none of its requests open, and one it is just opening then fails. Sent with an
+    /// answer or behind it, that cost a busy client about one request per GOAWAY.
+    /// </remarks>
+    public void SendGoAway()
+    {
+        if (_goAwaySent || _draining || _protocolFailed || _nghttp3Handle == 0)
+        {
+            return;
+        }
+        _goAwaySent = true;
+        SendQueuedGoAway(Nghttp3.ih3_submit_shutdown_notice(_nghttp3Handle));
+    }
+
+    /// <summary>
     /// Begin graceful shutdown: a GOAWAY rides out on the control stream, NEW request streams are
     /// rejected, in-flight requests complete normally, and once nghttp3 reports the connection
     /// drained the run loop closes the QUIC connection with H3_NO_ERROR. Reactor thread only -
@@ -235,15 +258,18 @@ public sealed partial class Nghttp3Connection : IDisposable
             return;
         }
         _draining = true;
+        SendQueuedGoAway(Nghttp3.ih3_shutdown(_nghttp3Handle));
+    }
 
-        int shutdownResult = Nghttp3.ih3_shutdown(_nghttp3Handle);
-        if (shutdownResult != 0)
+    private void SendQueuedGoAway(int queued)
+    {
+        if (queued != 0)
         {
-            Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-007 shutdown failed: {Nghttp3.StrError(shutdownResult)}");
-            FailProtocol(shutdownResult);
+            Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-007 nghttp3 failed to queue a GOAWAY: {Nghttp3.StrError(queued)}");
+            FailProtocol(queued);
             return;
         }
-        PumpEgress();   // the GOAWAY leaves now, ahead of any in-flight responses
+        PumpEgress();   // it leaves now, ahead of any in-flight responses
     }
 
     // Run from each loop pass after Drain: once every accepted stream has completed, say goodbye

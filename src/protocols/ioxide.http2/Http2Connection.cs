@@ -109,6 +109,9 @@ public sealed partial class Http2Connection : IDisposable
     // The output is completed: the end of the writing, not a fault (EndTurn).
     private bool _outputCompleted;
 
+    // SendGoAway has asked the client to leave. The connection serves on.
+    private bool _goAwaySent;
+
     // The peer's flow-control windows, as WE must respect them when sending. 65535 until its
     // SETTINGS say otherwise, which is the RFC's default rather than a guess.
     private int _peerConnectionWindow = 65535;
@@ -344,7 +347,7 @@ public sealed partial class Http2Connection : IDisposable
                 }
             }
 
-            // After our GOAWAY, what the client sends, credit for what it reads above all, is read and dropped until the
+            // After our closing GOAWAY, what the client sends, credit for what it reads above all, is read and dropped until the
             // output is completed (_writeDead, as EndTurn completes it). Left unread, over ioxide's pipes it would fill the
             // connection's receive queue to its pause (RecvQueuePauseAt), which pauses its recv, and the credit for the
             // answers' tail would never be read. The completion ends the loop at the client's next frame, or its close:
