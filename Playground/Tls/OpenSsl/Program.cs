@@ -16,8 +16,7 @@ using Playground.Shared;
 //  it runs in a container that does not have it), no TLS-1.3-only restriction, no single-suite
 //  restriction, session resumption is available again, and there is no handshake-alignment
 //  problem. On this rig it is also cheaper than kTLS at every size - see the table below - though
-//  a deployment using sendfile or a NIC that offloads TLS would see a real difference kTLS cannot
-//  give up.
+//  a deployment using sendfile needs kTLS for it.
 //
 //  The one thing the handler must do differently is on the write side: with kTLS the kernel makes
 //  the records so you write plaintext, and without it BoringSSL has to encrypt first.

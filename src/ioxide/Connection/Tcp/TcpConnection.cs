@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using ioxide.utils;
 
 namespace ioxide;
@@ -49,6 +50,10 @@ public sealed unsafe partial class TcpConnection
 
     // The TLS session made for this life until it is disposed: recycle disposes one its application never did.
     internal ioxide.tls.TlsSession? Tls;
+
+    // kTLS send: a KeyUpdate of ours is on its way ahead of the flush (Reactor.SubmitFlush), and this is the secret of the
+    // key that follows it.
+    internal byte[]? NextSendSecret;
 
     // When the parked read started waiting (TcpOptions.ReadTimeoutMs). Stale once it completes,
     // like FlushArmedMs - clearing it would cost the recv path a store.
@@ -489,6 +494,11 @@ public sealed unsafe partial class TcpConnection
         _closeNotify = null;
         Volatile.Write(ref _closeNotifyInFlight, 0);
         SweepClosed = false;
+        if (NextSendSecret is not null)
+        {
+            CryptographicOperations.ZeroMemory(NextSendSecret);   // its KeyUpdate failed to go out
+            NextSendSecret = null;
+        }
         _discard = null;   // the scratch the writes after the end went to: not kept for the next life
         CloseAfterSend = false;
 

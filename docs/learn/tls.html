@@ -278,6 +278,12 @@ if (tls.NegotiatedAlpn == "h2")
       behind it. An end made then (a close_notify, a faulted completion, an abort or the handler's
       return) can lose that record, up to 16 KiB, and the close_notify with it: the client sees a
       TLS error. It is a limit of the kernel's TLS; BoringSSL isn't affected.</li>
+      <li><b>Before Linux 6.14 a client can't renew the server's key.</b> A TLS 1.3 client may ask for
+      it at any time (a <code>KeyUpdate</code> with <code>update_requested</code>), and must be
+      answered before anything else is sent. The reactor sends the server's <code>KeyUpdate</code>
+      ahead of the next flush and gives the kernel the next key, which it only takes from 6.14 on.
+      On an older kernel that connection ends there instead, logged as <code>IOX-TLS-004</code>.
+      Few clients ask; BoringSSL answers them on any kernel.</li>
     </ul>
 
     <h2>Choosing a backend: kTLS, or BoringSSL both ways</h2>
@@ -301,10 +307,11 @@ if (tls.NegotiatedAlpn == "h2")
       <tr><td>ciphersuites</td><td>one (AES-128-GCM)</td><td>any BoringSSL implements</td></tr>
       <tr><td>session resumption</td><td>disabled</td><td>available</td></tr>
       <tr><td>handshake alignment</td><td>constrains the handoff</td><td>irrelevant</td></tr>
-      <tr><td><code>sendfile</code> / NIC offload</td><td><b>yes</b></td><td>no</td></tr>
+      <tr><td><code>sendfile</code></td><td><b>yes</b></td><td>no</td></tr>
     </table>
     <p>That last row is the reason kTLS exists, and it is the one thing the numbers below cannot
-    see - they are loopback, with no NIC and no <code>sendfile</code> anywhere in the path.</p>
+    see - there is no <code>sendfile</code> anywhere in the path. A network card that encrypts is no
+    reason to turn it on: as of 7.0, Linux lets one do that for TLS 1.2 only.</p>
 
     <h2>kTLS: performance</h2>
     <p><b>Measured against plaintext, not against each other.</b> Requests per second, 4 reactors,
@@ -332,8 +339,8 @@ if (tls.NegotiatedAlpn == "h2")
     decrypting each request. Skipping the userspace copy does <em>not</em> make it faster than
     BoringSSL on the ring: the table above has BoringSSL ahead at every size, because the
     crypto dominates and the kernel path gives up batching the userspace one keeps. What the
-    kernel path uniquely enables is <code>sendfile</code> and NIC offload - which loopback numbers
-    cannot show. The remaining gap to plaintext is the AES-GCM work itself, which no TLS
+    kernel path uniquely enables is <code>sendfile</code> - which these numbers
+    do not use. The remaining gap to plaintext is the AES-GCM work itself, which no TLS
     implementation avoids.</p>
 
     <h2>Which to use</h2>
@@ -344,7 +351,7 @@ if (tls.NegotiatedAlpn == "h2")
       <li><b>kTLS</b> (<code>KernelTx = true</code> is the deployable hybrid - kernel TX,
       BoringSSL RX; add <code>KernelRx = true</code> for both directions, which is experimental)
       &rarr; you are on Linux 6+ with the <code>tls</code> module, TLS 1.3 and ALPN are enough,
-      and you want <code>sendfile</code> or a NIC that offloads TLS.
+      and you want <code>sendfile</code>.
       Sample: <a href="https://github.com/MDA2AV/ioxide/tree/main/Playground/Tls/Ktls">Tls/Ktls</a>.</li>
       <li><b>BoringSSL both ways</b> (the default) &rarr; no kernel module, so it runs in a container
       that lacks one; TLS 1.2 available, any ciphersuite, resumption back, and no

@@ -44,6 +44,7 @@ internal static class Program
         KernelRxHandoffTests.Register(runner, ktls);
         KtlsControlRecordTests.Register(runner, ktls);
         KtlsRecvPauseTests.Register(runner, ktls);
+        KeyUpdateTests.Register(runner, ktls);
         TlsIncrementalTests.Register(runner);
         WriterContractTests.Register(runner);
         SessionLifetimeTests.Register(runner);

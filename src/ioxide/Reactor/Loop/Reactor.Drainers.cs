@@ -211,8 +211,6 @@ public sealed unsafe partial class Reactor
         }
     }
 
-    // Submits the right send for a pending flush: a vectored SENDMSG for a segmented (multi-segment)
-    // response, or the plain contiguous SEND for everything else (incl. the fast path and Grow mode).
     private void SubmitFlush(TcpConnection conn, ushort gen)
     {
         if (conn.CountedQuiet)
@@ -225,6 +223,48 @@ public sealed unsafe partial class Reactor
             return;   // released before it reached the kernel
         }
 
+        if (conn.Tls is { KeyUpdateDue: true } tls)
+        {
+            SubmitKeyUpdate(conn, gen, tls);
+            return;
+        }
+
+        SubmitClaimedFlush(conn, gen);
+    }
+
+    // kTLS send, and the client asked for new keys: our KeyUpdate goes out first, as bytes ahead of the flush's own, and its
+    // completion submits the flush (KeyUpdateSent).
+    private void SubmitKeyUpdate(TcpConnection conn, ushort gen, ioxide.tls.TlsSession tls)
+    {
+        conn.NextSendSecret = tls.NextSendSecret();
+        conn.WriteHead = -ioxide.tls.Ktls.KeyUpdateLength;
+        SubmitSendMsg(conn, gen, ioxide.tls.Ktls.KeyUpdateMsg);
+    }
+
+    // Our KeyUpdate is out, sealed with the old key: the kernel gets the next one, and the flush follows under it.
+    private void KeyUpdateSent(TcpConnection conn, ushort gen, byte[] nextSecret)
+    {
+        conn.NextSendSecret = null;
+        try
+        {
+            ioxide.tls.Ktls.EnableTx(conn.ClientFd, nextSecret);
+        }
+        catch (IOException e)
+        {
+            // Under the old key the client could read nothing more, so nothing more goes out.
+            Console.Error.WriteLine($"[r{_id}] IOX-TLS-004 kTLS send: a client asked for new keys, and the kernel took no second one, as before Linux 6.14; closing the connection. {e.Message}");
+            FailSend(conn, gen);
+            FinishSend(conn);
+            return;
+        }
+
+        SubmitClaimedFlush(conn, gen);
+    }
+
+    // Submits the right send for a pending flush: a vectored SENDMSG for a segmented (multi-segment)
+    // response, or the plain contiguous SEND for everything else (incl. the fast path and Grow mode).
+    private void SubmitClaimedFlush(TcpConnection conn, ushort gen)
+    {
         if (conn.FlushVectored)
         {
             SubmitSendMsg(conn, gen);

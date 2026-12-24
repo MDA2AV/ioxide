@@ -43,7 +43,7 @@
     in both directions by default: the handshake runs over memory BIOs, inbound records decrypt in
     userspace, and responses are encrypted before they reach the write slab. Kernel TLS is a per-direction
     opt-in (<code>TlsOptions.KernelTx</code> / <code>KernelRx</code>) for the deployments where
-    <code>sendfile</code> or NIC offload pays for its constraints.</p>
+    <code>sendfile</code> pays for its constraints.</p>
 
     <h2>TlsService &middot; <span class="dim">TlsService.cs</span></h2>
     <p>Per-reactor TLS termination, holding one <code>SSL_CTX</code> shared across that reactor's
@@ -157,7 +157,7 @@ private static void KeylogCallback(nint ssl, nint line)
 
 if (kernel)
 {
-    Ktls.EnableTx(conn.ClientFd, secret);
+    Ktls.EnableTx(conn.ClientFd, [.. secret]);
     conn.SendOpFlags = 0;                // clear MSG_WAITALL - kTLS rejects it (EOPNOTSUPP)
     session.MarkTxEnabled();
 }</code></pre>
@@ -189,13 +189,18 @@ if (kernel)
     from the server traffic secret with RFC 8446 HKDF-Expand-Label (the 12-byte TLS 1.3 nonce is split
     into the kernel's salt[4] + iv[8]; the record sequence stays 0, valid because tickets are off),
     then <code>setsockopt(SOL_TLS, TLS_TX, &amp;cryptoInfo)</code> installs the keys. All key material -
-    the derived key/iv, the crypto-info struct, and the captured secret - is zeroed in a
+    the derived key/iv, the crypto-info struct, and the copy of the secret it is given - is zeroed in a
     <code>finally</code> with <code>CryptographicOperations.ZeroMemory</code> once programmed.
     <code>EnableRx</code> is the same dance for the receive keys, taking the record sequence the
     handshake already consumed (the sequence is part of the AEAD nonce, so it cannot be guessed).
     <code>CloseNotifyMsg</code> is the <code>{warning, close_notify}</code> alert as a control
     message (a <code>SOL_TLS / TLS_SET_RECORD_TYPE = alert</code> cmsg), which the connection sends
     as a <code>SENDMSG</code> on the ring ahead of its FIN.</p>
+    <p><code>KeyUpdateMsg</code> is the server's <code>KeyUpdate</code> as one too, for a client that asks for new keys.
+    BoringSSL reads the client's and makes an answer, but nothing it makes is sent under kTLS, so a message callback on the
+    <code>SSL*</code> marks the session instead, and <code>SubmitFlush</code> sends <code>KeyUpdateMsg</code> ahead of the
+    next flush. Its completion calls <code>EnableTx</code> with the next secret, <code>NextSecret</code> of the last, which is
+    why the session keeps its server secret until <code>Dispose</code>, and submits the flush under the new key.</p>
 <p class="src"><b>Ktls.cs</b> · attach the ULP after the handshake; derive the AES-128-GCM key/iv and install the TX keys</p>
 <pre><code class="language-csharp">public static unsafe bool Attach(int fd)
 {

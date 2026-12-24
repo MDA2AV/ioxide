@@ -31,13 +31,7 @@ public sealed unsafe partial class Reactor
 
         if (res <= 0)
         {
-            // Failed: nothing more goes out. A zero-copy send still posts its notif, so the
-            // teardown runs from FinishSend once the kernel has let go of the slab.
-            SubmitCancel(Tag(KindTcpRecv, gen, conn.Slot));   // the multishot recv is still armed
-            conn.CloseAfterSend = true;
-            conn.SuppressWriteShutdown();
-            conn.MarkClosed();
-            conn.WriteInFlight = conn.WriteHead;
+            FailSend(conn, gen);
             res = 0;
         }
         conn.WriteHead += res;
@@ -51,6 +45,12 @@ public sealed unsafe partial class Reactor
 
         if (conn.WriteHead < conn.WriteInFlight)
         {
+            if (conn.NextSendSecret is { } nextSecret)
+            {
+                KeyUpdateSent(conn, gen, nextSecret);
+                return;
+            }
+
             // Partial send: rare with MSG_WAITALL, except in a flush spilled past UIO_MAXIOV iovecs, where every SENDMSG
             // but the last is one (BuildIovec). Resubmit the remainder.
             if (conn.FlushVectored)
@@ -70,6 +70,17 @@ public sealed unsafe partial class Reactor
         {
             FinishSend(conn);
         }
+    }
+
+    // A send failed: nothing more goes out. A zero-copy send still posts its notif, so the
+    // teardown runs from FinishSend once the kernel has let go of the slab.
+    private void FailSend(TcpConnection conn, ushort gen)
+    {
+        SubmitCancel(Tag(KindTcpRecv, gen, conn.Slot));   // the multishot recv is still armed
+        conn.CloseAfterSend = true;
+        conn.SuppressWriteShutdown();
+        conn.MarkClosed();
+        conn.WriteInFlight = conn.WriteHead;
     }
 
     // The kernel is done with the slab: complete the flush, then any teardown that waited for it.

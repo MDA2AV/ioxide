@@ -201,8 +201,9 @@ public sealed class TlsOptions
     /// only, one ciphersuite, and session resumption is disabled because a ticket would consume a
     /// record sequence number and desynchronise the handoff.
     ///
-    /// Turn it on for what it is actually for - <c>sendfile</c> and NICs that offload TLS - neither
-    /// of which those measurements exercise.
+    /// Turn it on for what it is actually for, <c>sendfile</c>, which those measurements do not
+    /// exercise. A network card that encrypts is no reason to: as of 7.0, Linux lets one do that for
+    /// TLS 1.2 only.
     ///
     /// <b>It is asked for here and granted per connection.</b> The kernel's TLS attaches only to an
     /// established socket, so a client whose FIN came in with its Finished - one that sent its
@@ -221,6 +222,10 @@ public sealed class TlsOptions
     /// and pushes the rest of it later, but doesn't hold the FIN behind it. An end made then (a close_notify, a
     /// faulted completion, an abort or the handler's return) can lose that record, up to 16 KiB, and the
     /// close_notify with it: the client sees a TLS error. It is a limit of the kernel's TLS; BoringSSL isn't affected.
+    ///
+    /// <b>Before Linux 6.14 a client can't renew the server's key.</b> The kernel takes one key a connection there, so one
+    /// whose client asks for the next (a TLS 1.3 KeyUpdate with <c>update_requested</c>) ends at the server's next flush,
+    /// logged as <c>IOX-TLS-004</c>. From 6.14 on, and with BoringSSL, the server answers with its own KeyUpdate.
     /// </summary>
     public bool KernelTx { get; init; }
 }

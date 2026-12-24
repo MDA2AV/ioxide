@@ -42,6 +42,8 @@ public sealed unsafe class RawTlsStream : Stream
     [DllImport(Ssl)] private static extern void SSL_set_bio(nint ssl, nint rbio, nint wbio);
     [DllImport(Ssl)] private static extern int SSL_shutdown(nint ssl);
     [DllImport(Ssl)] private static extern int SSL_key_update(nint ssl, int requestType);
+    [DllImport(Ssl)] private static extern void SSL_set_msg_callback(nint ssl, delegate* unmanaged<int, int, int, byte*, nuint, nint, void*, void> callback);
+    [DllImport(Ssl)] private static extern void SSL_set_msg_callback_arg(nint ssl, void* arg);
     [DllImport(Ssl)] private static extern int SSL_send_fatal_alert(nint ssl, byte alert);
     [DllImport(Ssl)] private static extern void SSL_CTX_set_keylog_callback(nint ctx, delegate* unmanaged<nint, byte*, void> callback);
 
@@ -54,6 +56,23 @@ public sealed unsafe class RawTlsStream : Stream
         _socket = socket;
         _ctx = ctx;
         _ssl = ssl;
+        _serverKeyUpdates = (int*)NativeMemory.AllocZeroed(sizeof(int));
+        SSL_set_msg_callback(ssl, &OnMessage);
+        SSL_set_msg_callback_arg(ssl, _serverKeyUpdates);
+    }
+
+    private int* _serverKeyUpdates;
+
+    /// <summary>The KeyUpdates the server has sent, among the records read so far: those that ask for none back, as an answer is to.</summary>
+    public int ServerKeyUpdates => *_serverKeyUpdates;
+
+    [UnmanagedCallersOnly]
+    private static void OnMessage(int isWrite, int version, int contentType, byte* message, nuint length, nint ssl, void* serverKeyUpdates)
+    {
+        if (isWrite == 0 && contentType == 22 && message[0] == 24 && message[4] == 0)
+        {
+            ++*(int*)serverKeyUpdates;
+        }
     }
 
     /// <summary>The server's close_notify was read.</summary>
@@ -139,11 +158,12 @@ public sealed unsafe class RawTlsStream : Stream
     /// <summary>
     /// As <see cref="Connect"/>, but the client's last handshake flight, its Finished, goes out in one write with
     /// <paramref name="request"/> in a record of its own, then <paramref name="after"/>, as a client's first records
-    /// pipelined with it do; less the last <paramref name="holdBack"/> bytes, which <see cref="SendHeld"/> sends. Reads go
-    /// over the socket from then on.
+    /// pipelined with it do; less the last <paramref name="holdBack"/> bytes, which <see cref="SendHeld"/> sends. With
+    /// <paramref name="askForKeys"/>, a KeyUpdate that asks for the server's goes ahead of the request. Reads go over the
+    /// socket from then on.
     /// </summary>
     public static RawTlsStream ConnectWithFinished(int port, ReadOnlySpan<byte> after, ReadOnlySpan<byte> request = default,
-        string? alpn = null, int holdBack = 0)
+        string? alpn = null, int holdBack = 0, bool askForKeys = false)
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         socket.Connect(IPAddress.Loopback, port);
@@ -194,6 +214,10 @@ public sealed unsafe class RawTlsStream : Stream
             if (BIO_ctrl_pending(rbio) != 0)
             {
                 throw new IOException("the server sent more than its handshake ahead of the client's Finished");
+            }
+            if (askForKeys)
+            {
+                stream.KeyUpdate(requested: true);
             }
             fixed (byte* p = request)
             {
@@ -298,10 +322,13 @@ public sealed unsafe class RawTlsStream : Stream
         }
     }
 
-    /// <summary>Queues a TLS 1.3 KeyUpdate that asks the server for none back. It goes out ahead of the next write.</summary>
-    public void KeyUpdate()
+    /// <summary>
+    /// Queues a TLS 1.3 KeyUpdate, which asks the server for one back when <paramref name="requested"/>. It goes out ahead of
+    /// the next write.
+    /// </summary>
+    public void KeyUpdate(bool requested = false)
     {
-        if (SSL_key_update(_ssl, 0) != 1)   // SSL_KEY_UPDATE_NOT_REQUESTED
+        if (SSL_key_update(_ssl, requested ? 1 : 0) != 1)   // SSL_KEY_UPDATE_REQUESTED, _NOT_REQUESTED
         {
             throw new IOException("SSL_key_update failed");
         }
@@ -407,6 +434,7 @@ public sealed unsafe class RawTlsStream : Stream
             ClientSecrets.TryRemove(_ssl, out _);
             SSL_free(_ssl);
             _ssl = 0;
+            NativeMemory.Free(_serverKeyUpdates);
         }
         if (_ctx != 0)
         {

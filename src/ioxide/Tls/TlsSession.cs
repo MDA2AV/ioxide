@@ -26,7 +26,10 @@ public sealed unsafe class TlsSession : IDisposable
     private GCHandle _handle;   // roots this session so the keylog callback can reach it via SSL ex_data
     private readonly TcpConnection _conn;
 
-    /// <summary>The captured TLS 1.3 server traffic secret (set by the keylog callback during the handshake).</summary>
+    /// <summary>
+    /// The captured TLS 1.3 server traffic secret (set by the keylog callback during the handshake). Under kTLS send, the one
+    /// behind the kernel's key, or behind the key it gets once the KeyUpdate on its way is out.
+    /// </summary>
     internal byte[]? ServerSecret;
 
     /// <summary>The client traffic secret - the RX half, needed only when kTLS decrypts inbound.</summary>
@@ -50,6 +53,24 @@ public sealed unsafe class TlsSession : IDisposable
     /// the handler's hands.
     /// </remarks>
     public bool KernelTx { get; private set; }
+
+    // The client asked for new keys (RFC 8446 4.6.3): under kTLS send the next flush goes after a KeyUpdate of ours, which
+    // BoringSSL makes too, but nothing of its is sent. Until the kernel has the first key BoringSSL still answers.
+    internal bool KeyUpdateAsked;
+    internal bool KeyUpdateDue => KeyUpdateAsked && KernelTx;
+
+    /// <summary>
+    /// For a KeyUpdate of ours about to go: the secret of the key the kernel gets after it. A copy, as this session can be
+    /// disposed, and its secret zeroed, while its connection's last flush is still on its way.
+    /// </summary>
+    internal byte[] NextSendSecret()
+    {
+        KeyUpdateAsked = false;
+        byte[] next = Ktls.NextSecret(ServerSecret!);
+        CryptographicOperations.ZeroMemory(ServerSecret);
+        ServerSecret = next;
+        return [.. next];
+    }
 
     internal void MarkKernelRx()
     {
@@ -607,8 +628,7 @@ public sealed unsafe class TlsSession : IDisposable
             _conn.Tls = null;   // the connection's end has nothing left to dispose
         }
 
-        // The traffic secrets exist for the kTLS handoff; by teardown they are either programmed
-        // into the kernel (and zeroed there) or were never needed. Do not leave them on the heap.
+        // The traffic secrets exist for the kTLS handoff and the kernel's next send key. Do not leave them on the heap.
         ZeroSecrets();
 
         BoringSsl.SSL_free(_ssl);   // frees both BIOs

@@ -20,6 +20,7 @@ internal static unsafe class Ktls
     private const ushort TLS_1_3_VERSION = 0x0304;
     private const ushort TLS_CIPHER_AES_GCM_128 = 51;
     private const byte TLS_RECORD_TYPE_ALERT = 21;
+    private const byte TLS_RECORD_TYPE_HANDSHAKE = 22;
 
     [DllImport("libc", SetLastError = true)]
     private static extern int setsockopt(int fd, int level, int optname, void* optval, uint optlen);
@@ -125,12 +126,16 @@ internal static unsafe class Ktls
     /// <summary>Enable kTLS TX with keys derived from the TLS 1.3 server traffic secret.</summary>
     /// <remarks>
     /// On a socket <see cref="Attach"/> took, and before RX: a socket with RX enabled and TX not
-    /// would send cleartext.
+    /// would send cleartext. Again after each KeyUpdate of ours, with the <see cref="NextSecret"/>, which Linux takes from
+    /// 6.14 on (EBUSY before).
     /// </remarks>
     public static void EnableTx(int fd, byte[] serverTrafficSecret)
         // Record sequence 0: session tickets are disabled under kTLS, so no server record went out
-        // under the application traffic key before the handoff.
+        // under the application traffic key before the handoff. A next key starts there too.
         => Program(fd, TLS_TX, "TLS_TX", serverTrafficSecret, recordSequence: 0);
+
+    /// <summary>The traffic secret that follows <paramref name="secret"/> in the same direction (RFC 8446 7.2).</summary>
+    public static byte[] NextSecret(byte[] secret) => ExpandLabel(secret, "traffic upd", 32);
 
     /// <summary>
     /// Reads the record a kTLS RX socket's recv stopped at with EIO, one that isn't application data: true when it is the
@@ -208,30 +213,34 @@ internal static unsafe class Ktls
         }
     }
 
-    /// <summary>
-    /// The kTLS close_notify alert as a msghdr for a SENDMSG on the ring, whose cmsg makes its record an alert. One for the
-    /// process, never freed: the kernel only reads it.
-    /// </summary>
-    internal static readonly nint CloseNotifyMsg = BuildCloseNotifyMsg();
+    /// <summary>The kTLS close_notify alert, for a SENDMSG on the ring.</summary>
+    internal static readonly nint CloseNotifyMsg = BuildRecordMsg(TLS_RECORD_TYPE_ALERT, [1, 0]);   // warning, close_notify
 
-    private static nint BuildCloseNotifyMsg()
+    /// <summary>The KeyUpdate that answers a client's under kTLS send, for a SENDMSG on the ring.</summary>
+    internal static readonly nint KeyUpdateMsg = BuildRecordMsg(TLS_RECORD_TYPE_HANDSHAKE, KeyUpdate);
+
+    // key_update, its length (3 bytes), update_not_requested.
+    private static ReadOnlySpan<byte> KeyUpdate => [24, 0, 0, 1, 0];
+    internal static int KeyUpdateLength => KeyUpdate.Length;
+
+    // One record as a msghdr, whose cmsg gives the kernel its type. One for the process, never freed: the kernel only reads it.
+    private static nint BuildRecordMsg(byte recordType, ReadOnlySpan<byte> content)
     {
-        // msghdr (56) | iovec (16) | cmsg (CMSG_SPACE(1) = 24) | the alert (2), in one zeroed block.
-        byte* block = (byte*)NativeMemory.AllocZeroed(56 + 16 + 24 + 8);
+        // msghdr (56) | iovec (16) | cmsg (CMSG_SPACE(1) = 24) | the content, in one zeroed block.
+        byte* block = (byte*)NativeMemory.AllocZeroed((nuint)(56 + 16 + 24 + content.Length));
         var msg = (Native.msghdr*)block;
         var iov = (Native.iovec*)(block + 56);
         byte* control = block + 72;
-        byte* alert = block + 96;
+        byte* data = block + 96;
 
-        alert[0] = 1;   // level: warning
-        alert[1] = 0;   // description: close_notify
+        content.CopyTo(new Span<byte>(data, content.Length));
         *(nuint*)(control + 0) = 17;                    // cmsg_len: CMSG_LEN(1)
         *(int*)(control + 8) = SOL_TLS;                 // cmsg_level
         *(int*)(control + 12) = TLS_SET_RECORD_TYPE;    // cmsg_type
-        control[16] = TLS_RECORD_TYPE_ALERT;            // CMSG_DATA[0]: this record is an alert
+        control[16] = recordType;                       // CMSG_DATA[0]
 
-        iov->iov_base = alert;
-        iov->iov_len = 2;
+        iov->iov_base = data;
+        iov->iov_len = (nuint)content.Length;
         msg->msg_iov = iov;
         msg->msg_iovlen = 1;
         msg->msg_control = control;
