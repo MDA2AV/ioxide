@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using ioxide;
 
@@ -189,6 +190,46 @@ internal static class UdpTests
 
             using var probe = new TcpClient();
             probe.Connect("127.0.0.1", tcpPort);   // the owning reactor is still alive
+        });
+
+        runner.Test("core: udp sends that fail are logged at most once a second, with how many there were since the last line", () =>
+        {
+            const int failing = 100;
+            (_, int udpPort) = TestServer.StartDatagram(static (Reactor r, in UdpDatagram d) =>
+            {
+                short port = Marshal.ReadInt16(d.PeerAddr, 2);
+                Marshal.WriteInt16(d.PeerAddr, 2, 0);   // nothing can be sent to port 0
+                for (int i = 0; i < failing && d.Payload.SequenceEqual("fail"u8); i++)
+                {
+                    r.UdpSendTo(d.SocketFd, d.PeerAddr, d.PeerAddrLen, d.Payload);
+                }
+                Marshal.WriteInt16(d.PeerAddr, 2, port);
+                r.UdpSendTo(d.SocketFd, d.PeerAddr, d.PeerAddrLen, d.Payload);
+            });
+
+            using var client = new UdpClient();
+            client.Client.ReceiveTimeout = 4000;
+            client.Connect(IPAddress.Loopback, udpPort);
+            IPEndPoint? from = null;
+            using var stderr = new StderrCapture();
+            for (int second = 0; second < 3; second++)
+            {
+                Thread.Sleep(second == 0 ? 0 : 1100);
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    Thread.Sleep(200 * pass);   // later in the same second, where nothing more is logged
+                    foreach (string datagram in new[] { "fail", "then" })   // by the second answer, the reactor has seen the first one's sends fail
+                    {
+                        client.Send(Encoding.ASCII.GetBytes(datagram));
+                        Assert.Equal(datagram, Encoding.ASCII.GetString(client.Receive(ref from)));
+                    }
+                }
+
+                string[] lines = stderr.Text.Split('\n').Where(line => line.Contains("IOX-UDP-005")).ToArray();
+                string since = second == 0 ? "" : $"; {2 * failing - 1} other sends failed since the last such line";
+                Assert.True(lines.Length == second + 1 && lines[second].EndsWith($"(Invalid argument){since}"),
+                    $"in second {second}, {2 * failing} failed sends logged: {string.Join(" / ", lines.Skip(second))}");
+            }
         });
 
         runner.Test("core: a udp bind that fails closes its socket, so a pin retried every sweep leaks no descriptor", () =>
