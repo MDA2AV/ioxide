@@ -32,13 +32,15 @@ public sealed partial class Nghttp3Connection
         }
     }
 
+    // Set by a pull whose stream had nothing to send.
+    private bool _streamDeferred;
+
     // Pump nghttp3's egress (SETTINGS, QPACK prefaces, response frames) into the QUIC engine.
-    private unsafe bool PumpEgress()
+    private unsafe void PumpEgress()
     {
-        bool producedAnything = false;
         if (_nghttp3Handle == 0)
         {
-            return producedAnything;
+            return;
         }
         fixed (byte* egressPointer = _egress)
         {
@@ -49,7 +51,7 @@ public sealed partial class Nghttp3Connection
                 // PumpEgress again on the next inbound datagram (acks drain retention), so it resumes.
                 if (!_quicConnection.CanQueueSend)
                 {
-                    return producedAnything;
+                    return;
                 }
 
                 long streamId;
@@ -59,16 +61,18 @@ public sealed partial class Nghttp3Connection
                 {
                     Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-009 writev failed: {Nghttp3.StrError((int)producedBytes)}");
                     FailProtocol((int)producedBytes);
-                    return producedAnything;
-                }
-                if (producedBytes > 0)
-                {
-                    producedAnything = true;
+                    return;
                 }
 
                 if (producedBytes == 0 && streamId == -1)
                 {
-                    return producedAnything;
+                    // nghttp3 asks one stream a call: others may have what this one had not.
+                    if (_streamDeferred)
+                    {
+                        _streamDeferred = false;
+                        continue;
+                    }
+                    return;
                 }
                 _quicConnection.SendStream(streamId, _egress.AsSpan(0, (int)producedBytes), fin != 0);
             }

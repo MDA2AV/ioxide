@@ -251,9 +251,10 @@ public sealed unsafe class H3TestClient : IDisposable
 
     /// <summary>
     /// GET every path at once on this connection, each on its own stream, and wait for all of the
-    /// responses. Returns each one's status and body length, in path order.
+    /// responses, or the first <paramref name="enough"/> of them. Returns each one's status and body length, in path order.
     /// </summary>
-    public (int Status, long BodyLength)[] GetConcurrent(string[] paths, int timeoutMs)
+    public (int Status, long BodyLength)[] GetConcurrent(string[] paths, int timeoutMs,
+        (string Name, string Value)[]? extraHeaders = null, int enough = int.MaxValue)
     {
         EnsureH3Session();
         for (int settle = 0; settle < 10; settle++)
@@ -270,7 +271,7 @@ public sealed unsafe class H3TestClient : IDisposable
             Assert.True(streams[i] >= 0, "failed to open request stream");
             _concurrent[streams[i]] = new Response();
 
-            byte[] headers = PackHeaders([(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", paths[i])]);
+            byte[] headers = PackHeaders([(":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", paths[i]), .. extraHeaders ?? []]);
             fixed (byte* p = headers)
             {
                 Assert.True(ih3_submit_request(_h3, streams[i], p, (nuint)headers.Length, null, 0) == 0, "submit_request failed");
@@ -278,7 +279,7 @@ public sealed unsafe class H3TestClient : IDisposable
         }
 
         long deadline = Environment.TickCount64 + timeoutMs;
-        while (Environment.TickCount64 < deadline && !_peerClosed && streams.Any(sid => !_concurrent[sid].Done))
+        while (Environment.TickCount64 < deadline && !_peerClosed && streams.Count(sid => _concurrent[sid].Done) < Math.Min(enough, streams.Length))
         {
             DrainH3Out();
             FlushOut();

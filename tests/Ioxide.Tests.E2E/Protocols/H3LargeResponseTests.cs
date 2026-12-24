@@ -1,3 +1,4 @@
+using System.Text;
 using ioxide;
 using ioxide.http3;
 using ioxide.nghttp3;
@@ -92,9 +93,87 @@ internal static class H3LargeResponseTests
             Assert.True(status == 200 && body.Length == Chunks * 64 * 1024,
                 $"got status {status} and {body.Length} of {Chunks * 64 * 1024} bytes: the response stalled at the high-water");
         });
+
+        foreach (string stack in new[] { "ioxide.http3", "nghttp3" })
+        {
+            string s = stack;
+
+            foreach (int flush in new[] { 1_000, 4_000, 16_000, 50_000 })
+            {
+                int size = flush;
+
+                runner.Test($"h3 streamed ({s}): responses in flushes of {size} bytes, past the send retention, arrive whole", () =>
+                {
+                    // Where the retention fills with the end of a chunk, nothing is left to send once there is room again,
+                    // until the writer is told to go on.
+                    using H3TestClient client = ConnectStreamed(s, (_, write) => WriteTotal(write, size));
+                    (int status, string body) = client.Get("/", timeoutMs: 5_000);
+                    Assert.True(status == 200 && body.Length == Total, $"alone: {body.Length} of {Total} bytes");
+
+                    (int Status, long BodyLength)[] both = client.GetConcurrent(["/a", "/b"], timeoutMs: 5_000, TakeTurns);
+                    Assert.True(both.All(r => r.Status == 200 && r.BodyLength == Total),
+                        $"two at once: {both[0].BodyLength} and {both[1].BodyLength} of {Total} bytes");
+                });
+            }
+
+            runner.Test($"h3 streamed ({s}): a response past the send retention ends while another one pauses", () =>
+            {
+                var never = new TaskCompletionSource();
+                using H3TestClient client = ConnectStreamed(s, async (path, write) =>
+                {
+                    await WriteTotal(write, 4_000);
+                    if (path == "/pauses")
+                    {
+                        await never.Task;
+                    }
+                });
+
+                (int Status, long BodyLength) ends = client.GetConcurrent(["/pauses", "/ends"], timeoutMs: 5_000, TakeTurns, enough: 1)[1];
+                Assert.True(ends.Status == 200 && ends.BodyLength == Total, $"{ends.BodyLength} of {Total} bytes");
+            });
+        }
     }
 
-    private static H3TestClient Connect(string stack, byte[] body)
+    private const int Total = 2_000_000;
+
+    // RFC 9218: by default a server sends one response after the other. Browsers ask for some of theirs side by side.
+    private static readonly (string, string)[] TakeTurns = [("priority", "u=3, i")];
+
+    private static async Task WriteTotal(Func<int, Task> write, int size)
+    {
+        for (int i = 0; i < Total / size; i++)
+        {
+            await write(size);
+        }
+    }
+
+    private static H3TestClient ConnectStreamed(string stack, Func<string, Func<int, Task>, Task> respond)
+        => Connect(stack == "ioxide.http3"
+            ? conn => new Http3Connection(conn).RunAsync(async (request, writer) =>
+            {
+                writer.WriteHeaders(new Http3Response { Status = 200 });
+                await respond(Encoding.ASCII.GetString(request.Path.Span), async size =>
+                {
+                    writer.GetSpan(size)[..size].Fill((byte)'x');
+                    writer.Advance(size);
+                    await writer.FlushAsync();
+                });
+            })
+            : conn => new Nghttp3Connection(conn).RunAsync(async (request, writer) =>
+            {
+                writer.WriteHeaders(new Nghttp3Response { Status = 200 });
+                await respond(Encoding.ASCII.GetString(request.Path.Span), async size =>
+                {
+                    writer.GetSpan(size)[..size].Fill((byte)'x');
+                    writer.Advance(size);
+                    await writer.FlushAsync();
+                });
+            }),
+            static options => options with { SendRetentionBytes = 256L << 10, SendRetentionCeilingBytes = 512L << 10 });
+
+    private static H3TestClient Connect(string stack, byte[] body) => Connect(ServeBuffered(stack, body));
+
+    private static H3TestClient Connect(Func<QuicConnection, Task> serve, Func<QuicOptions, QuicOptions>? options = null)
     {
         (string certPath, string keyPath) = TestCert.Ensure();
         var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8, alpn: ["h3"]));
@@ -102,7 +181,8 @@ internal static class H3LargeResponseTests
         (_, int udpPort) = TestServer.StartDatagram(
             onDatagram: null,
             quicFactory: engine.CreateFactory(),
-            quicHandle: ServeBuffered(stack, body));
+            quicHandle: serve,
+            quicOptions: options);
 
         var client = new H3TestClient("127.0.0.1", udpPort);
         client.Connect();
