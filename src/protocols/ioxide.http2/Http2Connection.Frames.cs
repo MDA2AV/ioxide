@@ -440,12 +440,13 @@ public sealed partial class Http2Connection
         }
         pending.RequestEnded = true;
         reader.End();
+        CloseIfEnded(pending);
     }
 
     /// <summary>
     /// Hand this request over the moment its headers are in, with the body still to come. The
-    /// stream stays in <c>_streams</c> - unlike the buffered path, later DATA frames still have
-    /// somewhere to go - and is retired when the handler finishes instead.
+    /// stream stays in <c>_streams</c> until both sides have ended it - unlike the buffered path,
+    /// later DATA frames still have somewhere to go - and is retired when the handler finishes.
     /// </summary>
     private void BeginStreamedBody(PendingRequest pending, bool ended)
     {
@@ -681,6 +682,7 @@ public sealed partial class Http2Connection
         // stream is retired by whoever is serving it, not here.
         if (pending.BodyReader is not null)
         {
+            CloseIfEnded(pending);
             return;
         }
 
@@ -961,6 +963,7 @@ public sealed partial class Http2Connection
         public int StreamId;
         public bool HeadersDone;
         public bool RequestEnded;
+        public bool AnswerEnded;   // its END_STREAM is staged, and its handler may still be running
         public bool HasBody;   // what Http2Request.HasBody reports: the opening HEADERS did not end the stream
 
         // What this request's header blocks have decoded to so far.
@@ -1252,6 +1255,7 @@ public sealed partial class Http2Connection
             StreamId = 0;
             HeadersDone = false;
             RequestEnded = false;
+            AnswerEnded = false;
             HasBody = false;
             SendWindow = 65535;
             Method = Path = Scheme = Authority = _body = default;

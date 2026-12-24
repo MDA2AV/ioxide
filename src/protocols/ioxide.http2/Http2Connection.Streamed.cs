@@ -16,6 +16,11 @@ public sealed partial class Http2Connection
 {
     private readonly Stack<Http2ResponseWriter> _writerPool = new();
 
+    // Handlers running with a writer. One may go on after its answer, where its stream no longer counts, so these have a
+    // limit of their own: with twice MaxConcurrentStreams running, a request waits in _ready for one to return.
+    private int _handlersRunning;
+    private bool _dispatching;
+
     /// <summary>
     /// The peer's per-stream send window for each RESPONSE in flight, buffered or streamed, from the
     /// moment its request is ready.
@@ -55,12 +60,14 @@ public sealed partial class Http2Connection
     /// </summary>
     private void DispatchStreamed(Func<Http2Request, Http2ResponseWriter, ValueTask> handler)
     {
-        while (_ready.TryDequeue(out PendingRequest? pending))
+        _dispatching = true;
+        while (_handlersRunning / 2 < _options.MaxConcurrentStreams && _ready.TryDequeue(out PendingRequest? pending))
         {
             try
             {
                 Http2Request request = pending.Freeze();
                 Http2ResponseWriter writer = RentWriter(request.StreamId);
+                _handlersRunning++;
                 _ = ServeStreamedAsync(handler, request, writer, pending);   // the writer owns this stream, and retires it when done
             }
             catch
@@ -69,6 +76,7 @@ public sealed partial class Http2Connection
                 throw;
             }
         }
+        _dispatching = false;
     }
 
     private async Task ServeStreamedAsync(Func<Http2Request, Http2ResponseWriter, ValueTask> handler,
@@ -102,6 +110,12 @@ public sealed partial class Http2Connection
             _responseWindows.Remove(writer.StreamId);
             RetireStream(pending);
             _writerPool.Push(writer);
+        }
+
+        // Requests may have waited for this one to return. Inside DispatchStreamed its loop goes on to them.
+        if (_handlersRunning-- / 2 >= _options.MaxConcurrentStreams && !_dispatching)
+        {
+            DispatchStreamed(handler);
         }
     }
 
@@ -155,6 +169,23 @@ public sealed partial class Http2Connection
         else if (_streams.TryGetValue(streamId, out PendingRequest? pending))
         {
             pending.SendWindow -= body.Length;
+        }
+
+        if (endStream && _streamBodies && _streams.TryGetValue(streamId, out PendingRequest? answered))
+        {
+            answered.AnswerEnded = true;
+            CloseIfEnded(answered);
+        }
+    }
+
+    // Once both sides have ended a stream, the client may open another in its place (RFC 9113 5.1.2), so it stops counting
+    // here. Its handler may still be running, and the request is its own until it returns (RetireStream).
+    private void CloseIfEnded(PendingRequest pending)
+    {
+        if (pending.RequestEnded && pending.AnswerEnded)
+        {
+            _streams.Remove(pending.StreamId);
+            RememberClosed(pending.StreamId, ClosedByPeer);
         }
     }
 
