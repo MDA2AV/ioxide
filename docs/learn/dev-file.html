@@ -196,7 +196,7 @@ public void Dispose()
 }</code></pre>
 
     <h2>AssetReader &middot; <span class="dim">AssetReader.cs</span></h2>
-    <p>One unit of file-serving capacity: a <code>RingOpSource</code> plus a native read buffer. It reads
+    <p>One unit of file-serving capacity: a native read buffer and one read at a time into it. It reads
     any descriptor (typically an <code>AssetCache</code> fd) at an offset, resumed inline.
     <code>CreatePool</code> builds a per-reactor <code>RingPool&lt;AssetReader&gt;</code> so concurrent
     requests don't serialize on one in-flight read; handlers rent with
@@ -204,20 +204,71 @@ public void Dispose()
     on. One <code>ReadAsync</code> returns up to
     <code>Capacity</code> bytes at the given offset; for a file larger than the buffer the caller loops
     at advancing offsets until the whole file is sent (so big files aren't truncated).</p>
-<p class="src"><b>AssetReader.cs</b> · one positional read on the ring, resumed inline</p>
-<pre><code class="language-csharp">public ValueTask&lt;int&gt; ReadAsync(int fd, long offset)
+    <p>The read itself is <code>RingRead</code>'s, which <code>RingFile</code> uses too: a
+    <code>RingOpSource</code>, and a state that lets one read run at a time and holds a
+    <code>Dispose</code> back until it has ended and its caller has been resumed. The ring takes a read only
+    at the end of the reactor's pass, and a buffer is the read's until it completes: one freed, or a file
+    closed, before that could be somebody else's by then.</p>
+<p class="src"><b>RingRead.cs</b> · one positional read on the ring, resumed inline, and the release that waits for it</p>
+<pre><code class="language-csharp">public ValueTask&lt;int&gt; ReadAsync(int fd, nint buffer, int length, long offset)
 {
-    ValueTask&lt;int&gt; pending = _read.Prepare();
-    _host.SubmitRead(fd, Buffer, Capacity, offset, _read);   // positional IORING_OP_READ
-    return pending;                                          // caller loops offset += n for big files
+    int state = Interlocked.CompareExchange(ref _state, Reading, Idle);
+    ObjectDisposedException.ThrowIf((state &amp; Disposed) != 0, owner);
+    if (state == Reading)
+    {
+        throw new InvalidOperationException($"A read is already in flight on this {owner.GetType().Name}.");
+    }
+
+    try
+    {
+        ValueTask&lt;int&gt; pending = _read.Prepare();
+        host.SubmitRead(fd, buffer, length, offset, this);   // positional IORING_OP_READ
+        return pending;                                      // caller loops offset += n for big files
+    }
+    catch
+    {
+        if (EndRead())
+        {
+            release();
+        }
+        throw;
+    }
+}
+
+void IRingCompletion.Complete(int result)
+{
+    bool disposed = EndRead();
+    try
+    {
+        _read.Complete(result);   // the caller resumes here, and may read again
+    }
+    finally
+    {
+        if (disposed)
+        {
+            release();
+        }
+    }
+}
+
+// True if it was disposed during the read.
+private bool EndRead() =&gt; (Interlocked.And(ref _state, ~Reading) &amp; Disposed) != 0;
+
+public void Dispose()
+{
+    if (Interlocked.Or(ref _state, Disposed) == Idle)
+    {
+        release();   // the buffer's free, or the file's close
+    }
 }</code></pre>
 
     <h2>RingFile &middot; <span class="dim">RingFile.cs</span></h2>
     <p>A single file whose reads run on the host's ring: opened once (a blocking, one-time
     <code>open</code>), then each read is an <code>IORING_OP_READ</code> at an offset, resumed inline.
-    One read in flight at a time (it isn't safe to share concurrently - pool
-    <code>AssetReader</code>s over an <code>AssetCache</code> for per-reactor concurrency). The
-    minimal building block when you have a single file rather than a directory.</p>
+    One read at a time, awaited before the next is made: it isn't safe to share concurrently (pool
+    <code>AssetReader</code>s over an <code>AssetCache</code> for per-reactor concurrency). Disposed during a
+    read, it closes the file once the read has ended. The minimal building block when you have a single file
+    rather than a directory.</p>
 
     <p class="lead" style="margin-top:2rem">Reads use positional <code>IORING_OP_READ</code> (pread
     semantics) into native memory; opens are one-time and blocking (off the hot path), reads are the hot

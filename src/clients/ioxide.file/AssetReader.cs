@@ -9,9 +9,7 @@ namespace ioxide.file;
 /// </summary>
 public sealed unsafe class AssetReader : IDisposable
 {
-    private readonly IRingHost _host;
-    private readonly RingOpSource _read = new();
-    private int _disposed;
+    private readonly RingRead _reads;
 
     /// <summary>The reader's native buffer; valid until the reader is returned to its pool.</summary>
     public nint Buffer { get; }
@@ -20,9 +18,9 @@ public sealed unsafe class AssetReader : IDisposable
 
     public AssetReader(IRingHost host, int bufferBytes)
     {
-        _host = host;
         Buffer = (nint)NativeMemory.Alloc((nuint)bufferBytes);
         Capacity = bufferBytes;
+        _reads = new RingRead(this, host, () => NativeMemory.Free((void*)Buffer));
     }
 
     /// <summary>
@@ -31,12 +29,8 @@ public sealed unsafe class AssetReader : IDisposable
     /// One call never returns more than <see cref="Capacity"/> bytes - to serve a file larger than
     /// the buffer, call repeatedly at advancing offsets (<c>offset += bytesRead</c>) until done.
     /// </summary>
-    public ValueTask<int> ReadAsync(int fd, long offset)
-    {
-        ValueTask<int> pending = _read.Prepare();
-        _host.SubmitRead(fd, Buffer, Capacity, offset, _read);
-        return pending;
-    }
+    /// <exception cref="ObjectDisposedException">The reader was disposed, or the host stopped.</exception>
+    public ValueTask<int> ReadAsync(int fd, long offset) => _reads.ReadAsync(fd, Buffer, Capacity, offset);
 
     /// <summary>
     /// Build a per-reactor reader pool, which handlers rent from with <c>RingPool&lt;AssetReader&gt;.RentAsync()</c> (the
@@ -57,11 +51,10 @@ public sealed unsafe class AssetReader : IDisposable
         return pool;
     }
 
-    public void Dispose()
-    {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
-        {
-            NativeMemory.Free((void*)Buffer);
-        }
-    }
+    /// <summary>
+    /// Frees <see cref="Buffer"/>, or leaves that to the end of the read in flight, once its caller has been resumed. Safe
+    /// from any thread that knows nobody uses the buffer any more. A reactor that failed ends no read: one it had in flight
+    /// keeps the buffer.
+    /// </summary>
+    public void Dispose() => _reads.Dispose();
 }

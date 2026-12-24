@@ -289,7 +289,9 @@ finally
     <code>SubmitRead</code>/<code>SubmitWrite</code> at offsets through a
     <code>RingOpSource</code>. <code>RingFile</code> (one file) and <code>AssetReader</code> (a
     pooled buffer reading any cached descriptor) in <code>ioxide.file</code> are the reference
-    implementations - both under 100 lines.</p>
+    implementations - both under 100 lines. Release nothing an operation in flight still uses, until it
+    has completed: the ring takes it only at the end of the reactor's pass, and a descriptor closed before
+    that may be another file's by then. Both hold their <code>Dispose</code> back until the read has ended.</p>
 
     <h3>Reference implementations</h3>
     <p><code>ioxide.pg</code> is the full worked example: ring-native connect and handshake,
