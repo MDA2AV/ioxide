@@ -17,7 +17,7 @@ namespace ioxide.http3;
 /// Backpressure is real, not buffered-and-prayed: the request stream is flow-control paced, and
 /// each chunk is credited back to the peer's window only as it is handed to the handler - a slow
 /// consumer freezes the window and the PEER stops sending, so the sink never holds more than a
-/// window's worth (256 KB by engine default).
+/// window's worth (256 KB by engine default) on top of what came with the request's fields.
 ///
 /// Contract: single consumer, on any thread (a read made off the reactor is served on it), and each
 /// ReadAsync invalidates the previous chunk's memory (its pooled buffer is recycled).
@@ -27,8 +27,8 @@ public sealed class Http3BodyReader : IValueTaskSource<ReadOnlyMemory<byte>>
     private readonly Http3Connection _owner;
     private readonly long _streamId;
 
-    private readonly Queue<(byte[] Buf, int Len)> _chunks = new();
-    private (byte[]? Buf, int Len) _handedOut;
+    private readonly Queue<(byte[] Buf, int Len, int Owed)> _chunks = new();   // Owed: what was not credited on arrival
+    private byte[]? _handedOut;
     private bool _ended;
     private Exception? _fault;   // what the end is reported as, when the body was cut off
     private bool _armed;
@@ -58,10 +58,10 @@ public sealed class Http3BodyReader : IValueTaskSource<ReadOnlyMemory<byte>>
 
         ReleaseHandedOut();
 
-        if (_chunks.TryDequeue(out (byte[] Buf, int Len) chunk))
+        if (_chunks.TryDequeue(out (byte[] Buf, int Len, int Owed) chunk))
         {
-            _handedOut = chunk;
-            _owner.CreditBody(_streamId, chunk.Len);   // consumption opens the peer's window
+            _handedOut = chunk.Buf;
+            _owner.CreditBody(_streamId, chunk.Owed);   // consumption opens the peer's window
             return new ValueTask<ReadOnlyMemory<byte>>(chunk.Buf.AsMemory(0, chunk.Len));
         }
 
@@ -78,7 +78,7 @@ public sealed class Http3BodyReader : IValueTaskSource<ReadOnlyMemory<byte>>
     // Body bytes (reactor thread - the span dies at return, so copy into a pooled buffer). Never
     // completes the reader inline: the wake is deferred to FireIfReady, so a resumed handler can't
     // re-enter it mid-read.
-    internal void Push(ReadOnlySpan<byte> data)
+    internal void Push(ReadOnlySpan<byte> data, int owed)
     {
         if (data.IsEmpty)
         {
@@ -86,7 +86,7 @@ public sealed class Http3BodyReader : IValueTaskSource<ReadOnlyMemory<byte>>
         }
         byte[] buf = ArrayPool<byte>.Shared.Rent(data.Length);
         data.CopyTo(buf);
-        _chunks.Enqueue((buf, data.Length));
+        _chunks.Enqueue((buf, data.Length, owed));
         if (_armed)
         {
             _owner.NoteBodyWake(this);
@@ -135,11 +135,11 @@ public sealed class Http3BodyReader : IValueTaskSource<ReadOnlyMemory<byte>>
         {
             return;
         }
-        if (_chunks.TryDequeue(out (byte[] Buf, int Len) chunk))
+        if (_chunks.TryDequeue(out (byte[] Buf, int Len, int Owed) chunk))
         {
             _armed = false;
-            _handedOut = chunk;
-            _owner.CreditBody(_streamId, chunk.Len);
+            _handedOut = chunk.Buf;
+            _owner.CreditBody(_streamId, chunk.Owed);
             _core.SetResult(chunk.Buf.AsMemory(0, chunk.Len));
         }
         else if (_ended)
@@ -179,21 +179,21 @@ public sealed class Http3BodyReader : IValueTaskSource<ReadOnlyMemory<byte>>
 
     private void DropQueued()
     {
-        int unread = 0;
-        while (_chunks.TryDequeue(out (byte[] Buf, int Len) chunk))
+        int owed = 0;
+        while (_chunks.TryDequeue(out (byte[] Buf, int Len, int Owed) chunk))
         {
-            unread += chunk.Len;
+            owed += chunk.Owed;
             ArrayPool<byte>.Shared.Return(chunk.Buf);
         }
-        _owner.CreditBody(_streamId, unread);   // unread bytes hold the connection window until credited
+        _owner.CreditBody(_streamId, owed);   // unread bytes hold the connection window until credited
     }
 
     private void ReleaseHandedOut()
     {
-        if (_handedOut.Buf is not null)
+        if (_handedOut is not null)
         {
-            ArrayPool<byte>.Shared.Return(_handedOut.Buf);
-            _handedOut = (null, 0);
+            ArrayPool<byte>.Shared.Return(_handedOut);
+            _handedOut = null;
         }
     }
 

@@ -125,16 +125,25 @@ public abstract class QuicConnection : IValueTaskSource<QuicRecvSnapshot>
     /// <summary>
     /// Pace a stream's receive window: the engine stops auto-crediting flow control for its bytes,
     /// so the peer can send at most a window's worth beyond what <see cref="ConsumeStreamData"/>
-    /// has credited - real backpressure for slow consumers. Reactor thread only.
+    /// has credited - real backpressure for slow consumers. It holds for what arrives after the call:
+    /// what is queued of the stream by then was credited on arrival. On a stream the peer has yet to
+    /// start, the call does nothing. Reactor thread only.
     /// </summary>
     public virtual void SetStreamPaced(long streamId, bool paced) { }
 
     /// <summary>
     /// Open the peer's flow-control window (stream + connection) for consumed bytes of a paced
-    /// stream. Extending is permission, never obligation - over-crediting is harmless. Reactor
-    /// thread only.
+    /// stream. Each byte once: credited twice, it widens the connection's window for good, and never
+    /// credited, it narrows it. Reactor thread only.
     /// </summary>
     public virtual void ConsumeStreamData(long streamId, long bytes) { }
+
+    /// <summary>
+    /// Mark a request's stream as in use while the app works on the answer. In use, it counts as open for the number of
+    /// streams the peer may have, even once the peer has cancelled it: a peer that keeps cancelling has to wait for the
+    /// app. Unmark every stream you mark, closed or not, or its place is lost. Reactor thread only.
+    /// </summary>
+    public virtual void SetStreamInUse(long streamId, bool inUse) { }
 
     /// <summary>
     /// Close the connection from the application side: a CONNECTION_CLOSE carrying

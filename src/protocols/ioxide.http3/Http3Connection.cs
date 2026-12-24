@@ -30,6 +30,7 @@ public sealed partial class Http3Connection
 
     // RFC 9114 section 8.1. The code a protocol error closes the connection with.
     private const ulong H3GeneralProtocolError = 0x0101;
+    private const ulong H3InternalError = 0x0102;
     private const ulong H3ClosedCriticalStream = 0x0104;
     // RFC 9114 8.1 draws the line by WHY the frame is wrong, and the two are not interchangeable:
     // UNEXPECTED is a frame that is not permitted in this state or on this stream, ERROR is one
@@ -63,12 +64,12 @@ public sealed partial class Http3Connection
     // Request streams whose body arrived whole, kept for the next stream; capped, so a burst leaves little behind.
     private readonly Stack<ReqStream> _reqPool = new();
     private const int MaxPooledRequests = 32;
+
     private readonly List<long> _ready = [];
     private readonly List<Http3BodyReader> _bodyWakes = [];
 
     private const long FrameData = 0x0;
     private const long FrameHeaders = 0x1;
-    private const int MaxHeaderSection = 64 * 1024;
 
     private enum ParseState : byte
     {
@@ -89,17 +90,36 @@ public sealed partial class Http3Connection
         public int CarryLen;
         public long Remaining;                          // payload bytes left in the current frame
 
-        public byte[]? HeadersBuf;                      // pooled accumulation for a HEADERS frame
+        public byte[]? HeadersBuf;                      // pooled: what is in of a HEADERS frame that comes in pieces
         public int HeadersLen;
 
-        public bool HeadersDone;                        // first HEADERS decoded (later ones = trailers)
         public bool Finished;                           // fin seen and processed, or the stream reset by this side
 
-        // The stream was paced, so the engine credited none of what arrived since: the parser
-        // credits whatever it does not hand to the reader. That includes what it drops after
-        // RetireBody unpaced the stream, because bytes delivered while it was still paced can be
-        // in the ring then - over-crediting the ones that arrived after is harmless.
-        public bool Paced;
+        // A handler has it, with its body still arriving. The pass that dispatched it also paced its stream, so what came in up
+        // to the end of that pass was credited on arrival, and what comes in later was not.
+        public bool Dispatched;
+
+        /// <summary>
+        /// Adds a piece of a HEADERS frame to the ones before it, and returns them all. The buffer grows with what
+        /// arrives: the length the frame announces is only the peer's word.
+        /// </summary>
+        public ReadOnlySpan<byte> BufferHeaders(ReadOnlySpan<byte> piece)
+        {
+            int length = HeadersLen + piece.Length;
+            if (HeadersBuf is null || HeadersBuf.Length < length)
+            {
+                byte[] grown = ArrayPool<byte>.Shared.Rent(length);   // at least twice the last one, as the pool's sizes go
+                if (HeadersBuf is not null)
+                {
+                    HeadersBuf.AsSpan(0, HeadersLen).CopyTo(grown);
+                    ArrayPool<byte>.Shared.Return(HeadersBuf);
+                }
+                HeadersBuf = grown;
+            }
+            piece.CopyTo(HeadersBuf.AsSpan(HeadersLen));
+            HeadersLen = length;
+            return HeadersBuf.AsSpan(0, length);
+        }
 
         /// <summary>Fresh for the next stream, after <see cref="ReleaseParseBuffers"/>.</summary>
         public void Reset()
@@ -109,10 +129,8 @@ public sealed partial class Http3Connection
             State = ParseState.FrameHeader;
             CarryLen = 0;
             Remaining = 0;
-            HeadersLen = 0;
-            HeadersDone = false;
             Finished = false;
-            Paced = false;
+            Dispatched = false;
         }
     }
 
@@ -211,6 +229,13 @@ public sealed partial class Http3Connection
                 _quicConnection.ResetRead();
             }
         }
+        catch
+        {
+            // Nothing serves this connection from here on, and only a close tells the peer.
+            _fatal = true;
+            _fatalCode = H3InternalError;
+            throw;
+        }
         finally
         {
             TearDown();
@@ -277,6 +302,13 @@ public sealed partial class Http3Connection
                 Fatal("critical stream closed", H3ClosedCriticalStream);
             }
 
+            // Cut short, or reset before anything of it arrived: with no handler to answer it, its stream would stay open
+            // for good (RFC 9114 4.1).
+            if (item.Kind == QuicStreamEvent.Reset && (item.StreamId & 0x3) == 0x0 && dead is not { Dispatched: true })
+            {
+                _quicConnection.ResetStream(item.StreamId, H3RequestIncomplete);
+            }
+
             // A response in flight that nothing more of will be sent: its handler learns at the next
             // flush, and one parked on send capacity wakes to find that out.
             if (item.Kind is QuicStreamEvent.StopSending or QuicStreamEvent.Closed
@@ -308,6 +340,7 @@ public sealed partial class Http3Connection
             }
             rs = _reqPool.TryPop(out ReqStream? pooled) ? pooled : new ReqStream();
             rs.Request.StreamId = item.StreamId;
+            rs.Request.FieldsLeft = _options.MaxHeaderListSize;
             _requests[item.StreamId] = rs;
         }
 
@@ -317,9 +350,9 @@ public sealed partial class Http3Connection
     private void FeedRequest(long sid, ReqStream rs, ReadOnlySpan<byte> data, bool fin)
     {
         // Bytes the parser consumes that are NOT handed to the body sink (frame headers, HEADERS
-        // payload, trailers, grease, a body its handler is done with) credit the flow-control window
-        // immediately once the stream is paced; sink bytes credit as the handler pulls them.
-        int immediateCredit = 0;
+        // payload, trailers, grease, a body its handler is done with), credited below unless they
+        // were on arrival; sink bytes credit as the handler pulls them.
+        int consumed = 0;
 
         while (!data.IsEmpty && !_fatal)
         {
@@ -340,10 +373,7 @@ public sealed partial class Http3Connection
                             return;
                         }
                         rs.CarryLen = have;
-                        if (rs.Paced)
-                        {
-                            immediateCredit += take;
-                        }
+                        consumed += take;
                         data = data[take..];
                         continue;
                     }
@@ -351,15 +381,12 @@ public sealed partial class Http3Connection
                     int headerBytes = c1 + c2;
                     int fromData = headerBytes - rs.CarryLen;   // header bytes consumed from THIS chunk
                     rs.CarryLen = 0;
-                    if (rs.Paced)
-                    {
-                        immediateCredit += fromData;
-                    }
+                    consumed += fromData;
                     data = data[fromData..];
 
                     if (type == FrameData)
                     {
-                        if (!rs.HeadersDone)
+                        if (!rs.Request.HeadersDone)
                         {
                             Fatal("DATA before HEADERS", H3FrameUnexpected);
                             return;
@@ -378,13 +405,11 @@ public sealed partial class Http3Connection
                     }
                     else if (type == FrameHeaders)
                     {
-                        if (len > MaxHeaderSection)
+                        if (len > _options.MaxHeaderListSize)
                         {
-                            Fatal("header section too large", H3ExcessiveLoad);
-                            return;
+                            Refuse(sid, rs, H3ExcessiveLoad, "a HEADERS frame is longer than MaxHeaderListSize");
+                            break;
                         }
-                        rs.HeadersBuf = ArrayPool<byte>.Shared.Rent((int)len);
-                        rs.HeadersLen = 0;
                         rs.State = ParseState.HeadersPayload;
                         rs.Remaining = len;
                         if (len == 0)
@@ -409,21 +434,21 @@ public sealed partial class Http3Connection
                 case ParseState.HeadersPayload:
                 {
                     int take = (int)Math.Min(rs.Remaining, data.Length);
-                    data[..take].CopyTo(rs.HeadersBuf.AsSpan(rs.HeadersLen));
-                    rs.HeadersLen += take;
+                    ReadOnlySpan<byte> section = data[..take];
                     rs.Remaining -= take;
-                    if (rs.Paced)
-                    {
-                        immediateCredit += take;
-                    }
+                    consumed += take;
                     data = data[take..];
+
+                    if (rs.Remaining > 0 || rs.HeadersLen > 0)
+                    {
+                        section = rs.BufferHeaders(section);
+                    }
 
                     if (rs.Remaining == 0)
                     {
                         rs.State = ParseState.FrameHeader;   // first: the decode may refuse the stream
-                        OnHeadersComplete(sid, rs, endsStream: fin && data.IsEmpty);
-                        ArrayPool<byte>.Shared.Return(rs.HeadersBuf!);
-                        rs.HeadersBuf = null;
+                        OnHeadersComplete(sid, rs, section, endsStream: fin && data.IsEmpty);
+                        ReleaseParseBuffers(rs);
                     }
                     break;
                 }
@@ -433,13 +458,13 @@ public sealed partial class Http3Connection
                     int take = (int)Math.Min(rs.Remaining, data.Length);
                     if (rs.Sink is not null)
                     {
-                        rs.Sink.Push(data[..take]);   // credited on hand-out, not here
+                        rs.Sink.Push(data[..take], owed: rs.Dispatched ? take : 0);   // credited on hand-out, not here
                     }
-                    else if (rs.Paced)
+                    else if (_streamBodies)
                     {
-                        immediateCredit += take;   // its handler is done with the body: dropped, credit returned
+                        consumed += take;   // its handler is done with the body: dropped
                     }
-                    else if (!_streamBodies)
+                    else
                     {
                         rs.Request.BodyBuffer ??= new MemoryStream();
                         if (rs.Request.BodyBuffer.Length + take > _options.MaxRequestBytes)
@@ -462,10 +487,7 @@ public sealed partial class Http3Connection
                 {
                     int take = (int)Math.Min(rs.Remaining, data.Length);
                     rs.Remaining -= take;
-                    if (rs.Paced)
-                    {
-                        immediateCredit += take;
-                    }
+                    consumed += take;
                     data = data[take..];
                     if (rs.Remaining == 0)
                     {
@@ -476,19 +498,16 @@ public sealed partial class Http3Connection
 
                 case ParseState.Refused:
                 {
-                    if (rs.Paced)
-                    {
-                        immediateCredit += data.Length;
-                    }
+                    consumed += data.Length;
                     data = default;
                     break;
                 }
             }
         }
 
-        if (immediateCredit > 0)
+        if (rs.Dispatched && consumed > 0)
         {
-            _quicConnection.ConsumeStreamData(sid, immediateCredit);
+            _quicConnection.ConsumeStreamData(sid, consumed);
         }
 
         if (fin && !_fatal && !rs.Finished)
@@ -500,7 +519,7 @@ public sealed partial class Http3Connection
             }
             rs.Finished = true;
 
-            if (!rs.HeadersDone)
+            if (!rs.Request.HeadersDone)
             {
                 // Ended without a request (grease, say): nothing will answer it (RFC 9114 4.1).
                 _requests.Remove(sid);
@@ -519,30 +538,40 @@ public sealed partial class Http3Connection
             {
                 rs.Sink?.End();
             }
-            else if (rs.HeadersDone)
+            else
             {
                 _ready.Add(sid);
             }
         }
     }
 
-    // First HEADERS frame = the request's field section; later ones are trailers (validated by the
-    // frame walk, contents dropped - nothing in the surface carries them yet). endsStream: the fin
-    // came in the same chunk, right after the frame - nghttp3's test for a request without a body.
-    private void OnHeadersComplete(long sid, ReqStream rs, bool endsStream)
+    // First HEADERS frame = the request's field section; later ones are trailers (checked, contents
+    // dropped - nothing in the surface carries them yet). endsStream: the fin came in the same chunk,
+    // right after the frame - nghttp3's test for a request without a body.
+    private void OnHeadersComplete(long sid, ReqStream rs, ReadOnlySpan<byte> section, bool endsStream)
     {
-        if (rs.HeadersDone)
-        {
-            return;
-        }
-
-        if (!Qpack.TryDecodeFieldSection(rs.HeadersBuf.AsSpan(0, rs.HeadersLen), rs.Request))
+        if (!Qpack.TryDecodeFieldSection(section, rs.Request))
         {
             Fatal("malformed field section", QpackDecompressionFailed);
             return;
         }
-        rs.HeadersDone = true;
+
+        if (rs.Request.HeadersDone)
+        {
+            if (rs.Request.Malformed)
+            {
+                RefuseMalformed(sid, rs, "a field in the request's trailers is malformed or not allowed there");
+            }
+            return;
+        }
+        rs.Request.EndHeaders();
         rs.Request.HasBody = !endsStream;
+
+        if (rs.Request.FieldsLeft < 0)
+        {
+            Refuse(sid, rs, H3ExcessiveLoad, "the request's fields passed MaxHeaderListSize");
+            return;
+        }
 
         if (rs.Request.ContentLengthLeft < -1)
         {
@@ -552,7 +581,7 @@ public sealed partial class Http3Connection
 
         if (rs.Request.Malformed)
         {
-            RefuseMalformed(sid, rs, "a pseudo-header in the request is repeated, unknown or after a regular field");
+            RefuseMalformed(sid, rs, "a field in the request is malformed or not allowed, or a pseudo-header is missing or out of place");
             return;
         }
 
@@ -562,7 +591,6 @@ public sealed partial class Http3Connection
             rs.Sink = sink;
             rs.Request.BodyReader = sink;
             _quicConnection.SetStreamPaced(sid, true);
-            rs.Paced = true;
             _ready.Add(sid);
         }
     }
@@ -676,7 +704,18 @@ public sealed partial class Http3Connection
     // A streamed body is still arriving after dispatch, so its stream stays in _requests until it
     // ends; an assembled one already has, and leaves the table here as a synchronous dispatch does.
     private bool TakeReady(long sid, [NotNullWhen(true)] out ReqStream? rs)
-        => _streamBodies ? _requests.TryGetValue(sid, out rs) : _requests.Remove(sid, out rs);
+    {
+        if (!_streamBodies)
+        {
+            return _requests.Remove(sid, out rs);
+        }
+        if (!_requests.TryGetValue(sid, out rs))
+        {
+            return false;
+        }
+        rs.Dispatched = true;
+        return true;
+    }
 
     private void DispatchReadyAsync(Func<Http3Request, ValueTask<Http3Response>> handler)
     {
@@ -710,6 +749,7 @@ public sealed partial class Http3Connection
             }
             else
             {
+                _quicConnection.SetStreamInUse(sid, true);
                 _ = CompleteBufferedAsync(pending, rs);
             }
         }
@@ -735,28 +775,24 @@ public sealed partial class Http3Connection
         {
             return;
         }
-        SubmitAnswer(rs.Request.StreamId, resp);
+        if (SubmitAnswer(rs.Request.StreamId, resp))
+        {
+            _quicConnection.SetStreamInUse(rs.Request.StreamId, false);
+        }
         StopReadingIfAnsweredEarly(rs);
         Recycle(rs);
     }
 
     // A null answer has sent nothing, so it gets what a handler that threw gets.
-    private void SubmitAnswer(long streamId, Http3Response resp)
-    {
-        if (resp is null)
-        {
-            AnswerNull(streamId);
-            return;
-        }
-        Submit(streamId, resp);
-    }
+    private bool SubmitAnswer(long streamId, Http3Response resp)
+        => resp is null ? AnswerNull(streamId) : Submit(streamId, resp);
 
     // Out of line, as only a handler that answered null comes here.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private void AnswerNull(long streamId)
+    private bool AnswerNull(long streamId)
     {
         Console.Error.WriteLine($"[ioxide.http3] IOX-H3-001 request handler faulted: {new NullReferenceException().Message}");
-        Submit(streamId, new Http3Response { Status = 500 });
+        return Submit(streamId, new Http3Response { Status = 500 });
     }
 
     /// <summary>Back for the next stream once the handler is done and the response submitted.</summary>
@@ -810,12 +846,12 @@ public sealed partial class Http3Connection
 
     // Encode and send one response: its HEADERS frame and DATA frame header, then its body, in one
     // SendStream call when the body is small - the engine copies into its retention chunks either way.
-    private void Submit(long streamId, Http3Response resp)
+    // False when some of it has to wait: its stream stays in use until that is sent.
+    private bool Submit(long streamId, Http3Response resp)
     {
         if (resp.HeadIsValid)
         {
-            SendSubmitted(streamId, resp, resp.EncodedHead!, resp.EncodedHeadLen);
-            return;
+            return SendSubmitted(streamId, resp, resp.EncodedHead!, resp.EncodedHeadLen);
         }
 
         byte[] fields = Qpack.EncodeResponseFields(resp, out int fieldsLen);
@@ -872,19 +908,19 @@ public sealed partial class Http3Connection
         resp.EncodedForBodyLength = resp.Body.Length;
         ArrayPool<byte>.Shared.Return(head);
 
-        SendSubmitted(streamId, resp, resp.EncodedHead, w);
+        return SendSubmitted(streamId, resp, resp.EncodedHead, w);
     }
 
     // Small bodies ride WITH the head in one send: a second SendStream costs a trip through the QUIC
     // send path, more than copying a few hundred bytes does. Large bodies still go on their own.
     private const int InlineBodyLimit = 4 * 1024;
 
-    private void SendSubmitted(long streamId, Http3Response resp, byte[] head, int headLen)
+    private bool SendSubmitted(long streamId, Http3Response resp, byte[] head, int headLen)
     {
         if (resp.Body.Length == 0)
         {
             _quicConnection.SendStream(streamId, head.AsSpan(0, headLen), fin: true);
-            return;
+            return true;
         }
 
         if (resp.Body.Length <= InlineBodyLimit)
@@ -895,11 +931,11 @@ public sealed partial class Http3Connection
             resp.Body.Span.CopyTo(one.AsSpan(headLen));
             _quicConnection.SendStream(streamId, one.AsSpan(0, total), fin: true);
             ArrayPool<byte>.Shared.Return(one);
-            return;
+            return true;
         }
 
         _quicConnection.SendStream(streamId, head.AsSpan(0, headLen), fin: false);
-        SendBody(streamId, resp.Body);
+        return SendBody(streamId, resp.Body);
     }
 
     // A large body goes in pieces while the connection takes them, and the rest as acks free
@@ -915,17 +951,19 @@ public sealed partial class Http3Connection
 
     private readonly Queue<PendingBody> _pendingBodies = new();
 
-    private void SendBody(long streamId, ReadOnlyMemory<byte> body)
+    private bool SendBody(long streamId, ReadOnlyMemory<byte> body)
     {
         if (_pendingBodies.Count == 0)
         {
             body = SendWhileCapacity(streamId, body);
             if (body.IsEmpty)
             {
-                return;
+                return true;
             }
         }
         _pendingBodies.Enqueue(new PendingBody(streamId, body));   // after the ones already waiting
+        _quicConnection.SetStreamInUse(streamId, true);
+        return false;
     }
 
     private ReadOnlyMemory<byte> SendWhileCapacity(long streamId, ReadOnlyMemory<byte> body)
@@ -949,12 +987,19 @@ public sealed partial class Http3Connection
                 return;   // at the high-water again: the next capacity signal carries on
             }
             _pendingBodies.Dequeue();
+            _quicConnection.SetStreamInUse(next.StreamId, false);
         }
     }
 
     // --- streaming plumbing --------------------------------------------------------------------
 
-    internal void CreditBody(long streamId, int bytes) => _quicConnection.ConsumeStreamData(streamId, bytes);
+    internal void CreditBody(long streamId, int bytes)
+    {
+        if (bytes > 0)
+        {
+            _quicConnection.ConsumeStreamData(streamId, bytes);
+        }
+    }
 
     internal Reactor Reactor => _quicConnection.Reactor;
 
@@ -1016,6 +1061,7 @@ public sealed partial class Http3Connection
         {
             ArrayPool<byte>.Shared.Return(rs.HeadersBuf);
             rs.HeadersBuf = null;
+            rs.HeadersLen = 0;
         }
     }
 }

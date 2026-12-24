@@ -91,17 +91,31 @@ static void FuzzVarint(Rng rng, int _)
 
 // QPACK's prefixed integer, the encoding every field line starts with. The continuation bytes are
 // unbounded on the wire, so this is the natural place for a length to run away.
-static void FuzzQpackInt(Rng rng, int _)
+static void FuzzQpackInt(Rng rng, int iteration)
 {
     Span<byte> buf = stackalloc byte[24];
     int len = rng.Next(0, buf.Length + 1);
     rng.Fill(buf[..len]);
+    if ((iteration & 1) == 0)
+    {
+        ToEdges(rng, buf[..len]);
+    }
     int prefixBits = rng.Next(1, 9);
 
     if (Qpack.TryReadInt(buf[..len], prefixBits, out long value, out int consumed))
     {
         if (consumed <= 0 || consumed > len) Fail($"qpack int consumed {consumed} of {len}");
-        if (value < 0) Fail($"qpack int decoded a negative value: {value}");
+        if (value is < 0 or >= 1L << 62) Fail($"qpack int decoded a value past 62 bits: {value}");   // RFC 9204 4.1.1
+    }
+}
+
+// The bytes integers go wrong at: an int that wraps is ones nearly throughout, which random bytes never are.
+static void ToEdges(Rng rng, Span<byte> buf)
+{
+    ReadOnlySpan<byte> edges = [0xFF, 0xFF, 0x7F, 0x80, 0x00];
+    foreach (ref byte b in buf)
+    {
+        b = edges[rng.Next(0, edges.Length)];
     }
 }
 
@@ -128,6 +142,12 @@ static void FuzzQpackFieldSection(Rng rng, int iteration)
         for (int e = 0; e < edits && len > 0; e++)
         {
             buf[rng.Next(0, len)] = (byte)rng.Next(0, 256);
+        }
+        if (rng.Next(0, 4) == 0)
+        {
+            int at = rng.Next(0, len);
+            len = Math.Min(buf.Length, Math.Max(len, at + 12));
+            ToEdges(rng, buf[at..Math.Min(len, at + 12)]);
         }
         if (rng.Next(0, 3) == 0)
         {

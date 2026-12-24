@@ -178,6 +178,17 @@ var quic = new QuicOptions { Port = 8443, ConnectionFactory = engine.CreateFacto
     <code>Contains("/CN=admin.internal")</code> check happily accepts, while being an entirely
     different principal. The structural field exists to make that class of bug impossible.</div>
 
+    <h2>When many new clients arrive at once</h2>
+    <p>A handshake takes memory before the server knows that the client's address is its own. So once
+    a reactor has 128 handshakes open, the next new client gets a <code>Retry</code>: it comes back
+    with the token inside, which proves the address, and has its connection a round trip later.
+    Nothing is kept for it in between. <code>OpenHandshakesBeforeRetry</code> sets the number, and 0
+    asks every client:</p>
+    <pre><code class="language-csharp">using var engine = new QuicEngine(cert, key, alpn: ["h3"])
+{
+    OpenHandshakesBeforeRetry = 0,
+};</code></pre>
+
     <h2>When the client changes address</h2>
     <p>This is what QUIC's connection ids are for, and it is far more ordinary than "the user
     switched from wifi to cellular". Home and mobile NATs recycle UDP mappings after fairly short
@@ -376,8 +387,9 @@ reactor.QuicHandle = conn => new Nghttp3Connection(conn, h3Options).RunAsync(
       <code>LocalCidLength</code> bytes this endpoint mints. The DCID is looked up in the reactor's
       <code>_quicConns</code> dictionary.</li>
       <li><b>Adopt or route.</b> A known DCID goes straight to its connection. An unknown
-      <em>long-header</em> packet is a new handshake: the factory runs <code>iq_accept</code>
-      (validates the Initial, creates the ngtcp2 conn, mints our SCID), the reactor snapshots the
+      <em>long-header</em> packet is a new handshake: the factory runs <code>iq_check_initial</code>
+      (validates the Initial, or has it answered with a <code>Retry</code>) and
+      <code>iq_accept</code> (creates the ngtcp2 conn, mints our SCID), the reactor snapshots the
       peer address, registers the CIDs, inits the two-owner refcount, and launches your
       <code>QuicHandle</code> fault-observed. An unknown <em>short-header</em> packet is either
       stale traffic from a dead connection or a live one whose client changed address - see
@@ -419,6 +431,8 @@ reactor.QuicHandle = async conn =>
         {
             if (item.Kind == QuicStreamEvent.Data)
                 conn.SendStream(item.StreamId, item.AsSpan(), item.Fin);  // echo
+            else if (item.Kind == QuicStreamEvent.Reset)
+                conn.ResetStream(item.StreamId, item.AppError);  // cut short: the echo ends too
             conn.ReturnBuffer(in item);   // pooled buffer back to the pool
         }
 
@@ -426,6 +440,14 @@ reactor.QuicHandle = async conn =>
         conn.ResetRead();
     }
 };   // returned or thrown, the reactor releases the handler's ref</code></pre>
+    <p>A client may have 100 streams of each direction open, and opens the next once one of them has
+    closed. A bidirectional stream closes when both sides have ended it, so end yours when the client
+    resets its own before the end: left open, it counts against the 100 for good. If your work on one
+    can go on once the client has cancelled it, call <code>SetStreamInUse</code> with
+    <code>true</code> when it starts and with <code>false</code> when it is done, as both HTTP/3
+    stacks do: a client that keeps cancelling then waits for that work. The queue behind
+    <code>ReadAsync</code> holds 512 items, so that a single packet can end every stream that is
+    open.</p>
     <p>Lifecycle is a two-owner refcount, as on TCP: the transport holds one reference, the
     handler the other - released by the reactor when the handler's task ends. Teardown (freeing the
     peer-address block, unrouting CIDs) does not wait for it; what waits for both is returning the

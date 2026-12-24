@@ -61,9 +61,16 @@ public sealed partial class Nghttp3Connection
         try
         {
             Nghttp3Connection connection = From(user);
-            if (!connection._requests.TryGetValue(streamId, out Nghttp3Request? request) || request.HeadersDone)
+            if (!connection._requests.TryGetValue(streamId, out Nghttp3Request? request) || request.HeadersDone || request.Refused)
             {
                 return;   // trailer fields: not surfaced (and never appended into a live request)
+            }
+
+            request.FieldsLeft -= (long)(nameLen + valueLen) + 32;
+            if (request.FieldsLeft < 0)
+            {
+                connection.Refuse(request, H3ExcessiveLoad);
+                return;
             }
 
             // Copy now - nghttp3 reclaims both rcbufs when this callback returns. Pseudo-headers
@@ -82,6 +89,10 @@ public sealed partial class Nghttp3Connection
             (int Off, int Len) nameRange = request.Append(name, (int)nameLen);
             (int Off, int Len) valueDataRange = request.Append(value, (int)valueLen);
             request.HeaderRanges.Add((nameRange.Off, nameRange.Len, valueDataRange.Off, valueDataRange.Len));
+            if (headerName.SequenceEqual("host"u8))
+            {
+                request.HostR = valueDataRange;
+            }
         }
         catch (Exception e)
         {
@@ -105,7 +116,12 @@ public sealed partial class Nghttp3Connection
             // came with the HEADERS and one sent on its own after them can no longer be told apart.
             request.HasBody = fin == 0;
 
-            if (!connection._streamBodies)
+            if (request.IsMalformed && !request.Refused)
+            {
+                connection.Refuse(request, H3MessageError);
+            }
+
+            if (!connection._streamBodies || request.Refused)
             {
                 return;   // buffered: body (if any) follows via CallbackData; dispatch at CallbackEndStream
             }
@@ -121,7 +137,10 @@ public sealed partial class Nghttp3Connection
                 var sink = new Nghttp3BodyReader(connection, streamId, ended: false);
                 request.BodyReader = sink;
                 connection._sinks[streamId] = sink;
-                connection._quicConnection.SetStreamPaced(streamId, true);
+                if (!connection._held.ContainsKey(streamId))   // that one is paced already
+                {
+                    connection.Pace(streamId);
+                }
             }
 
             request.Complete = true;
@@ -139,20 +158,25 @@ public sealed partial class Nghttp3Connection
         try
         {
             Nghttp3Connection connection = From(user);
-            if (connection._streamBodies)
+            connection._bodyBytes += (long)dataLen;
+            long owed = connection.Owed(streamId, (long)dataLen);
+            if (connection._sinks.TryGetValue(streamId, out Nghttp3BodyReader? sink))
             {
-                if (connection._sinks.TryGetValue(streamId, out Nghttp3BodyReader? sink))
-                {
-                    sink.Push(new ReadOnlySpan<byte>(data, (int)dataLen));
-                }
+                sink.Push(new ReadOnlySpan<byte>(data, (int)dataLen), (int)owed);   // credited as the handler reads it
                 return;
             }
 
-            if (connection._requests.TryGetValue(streamId, out Nghttp3Request? request) && !request.Overflowed)
+            connection.CreditBody(streamId, owed);
+            if (connection._streamBodies)
+            {
+                return;   // its handler is done with the body: dropped
+            }
+
+            if (connection._requests.TryGetValue(streamId, out Nghttp3Request? request) && !request.Refused)
             {
                 if (request.BodyLen + (long)dataLen > connection._options.MaxRequestBytes)
                 {
-                    connection.RefuseOverflowed(request);
+                    connection.Refuse(request, H3ExcessiveLoad);
                     return;
                 }
                 request.AppendBody(new ReadOnlySpan<byte>(data, (int)dataLen));
@@ -179,7 +203,7 @@ public sealed partial class Nghttp3Connection
                 return;
             }
 
-            if (connection._requests.TryGetValue(streamId, out Nghttp3Request? request) && !request.Complete && !request.Overflowed)
+            if (connection._requests.TryGetValue(streamId, out Nghttp3Request? request) && !request.Complete && !request.Refused)
             {
                 request.Complete = true;
                 connection._readyStreamIds.Add(streamId);
@@ -191,18 +215,14 @@ public sealed partial class Nghttp3Connection
         }
     }
 
-    // nghttp3 consumed bytes internally for a sync-blocked stream; on a paced stream the app owns
-    // the crediting, so forward them to the window.
+    // Bytes nghttp3 held back and has now read, but for a body's, which CallbackData was given.
     [UnmanagedCallersOnly]
     private static unsafe void CallbackDeferredConsume(void* user, long streamId, nuint consumed)
     {
         try
         {
             Nghttp3Connection connection = From(user);
-            if (connection._sinks.ContainsKey(streamId))
-            {
-                connection._quicConnection.ConsumeStreamData(streamId, (long)consumed);
-            }
+            connection.CreditBody(streamId, connection.Owed(streamId, (long)consumed));
         }
         catch (Exception e)
         {

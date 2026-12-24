@@ -314,6 +314,7 @@ public sealed class Nghttp3ResponseWriter : IBufferWriter<byte>
         // Mark the end and hand back. Waiting here for nghttp3 to actually take the last chunk
         // would cost a reactor round trip on every response, and the staged buffer stays alive
         // until the stream closes, so there is nothing to keep the handler around for.
+        _connection.AnswerEnded(_streamId);
         _completed = true;
         if (_gone)
         {
@@ -385,6 +386,7 @@ public sealed class Nghttp3ResponseWriter : IBufferWriter<byte>
             return;
         }
 
+        _connection.AnswerEnded(_streamId);
         _streamReset = true;
         _staged = 0;
         _unsent = null;
