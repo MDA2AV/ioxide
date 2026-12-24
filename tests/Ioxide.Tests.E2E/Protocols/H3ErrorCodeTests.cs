@@ -34,6 +34,7 @@ internal static class H3ErrorCodeTests
     // RFC 9114 section 8.1, plus RFC 9204 section 8.3 for the QPACK space.
     private const ulong H3NoError                = 0x0100;
     private const ulong H3GeneralProtocolError   = 0x0101;
+    private const ulong H3InternalError          = 0x0102;
     internal const ulong H3ClosedCriticalStream  = 0x0104;
     private const ulong H3FrameUnexpected        = 0x0105;
     private const ulong H3FrameError             = 0x0106;
@@ -42,10 +43,11 @@ internal static class H3ErrorCodeTests
     private const ulong H3MessageError           = 0x010e;
     private const ulong QpackDecompressionFailed = 0x0200;
 
-    // A GET framed by hand: HEADERS(len 6), field-section prefix 00 00 (Required Insert Count 0,
-    // base 0), then static-table indexed lines :method GET (17), :scheme https (23), :path / (1),
-    // :authority "" (0). Static-only on purpose - the server advertises QPACK capacity 0.
-    internal static readonly byte[] WellFormedGet = [0x01, 0x06, 0x00, 0x00, 0xD1, 0xD7, 0xC1, 0xC0];
+    // A GET framed by hand: HEADERS(len 16), field-section prefix 00 00 (Required Insert Count 0,
+    // base 0), then static-table indexed lines :method GET (17), :scheme https (23), :path / (1), and
+    // :authority as a literal on its static name (0). Static-only on purpose - the server advertises
+    // QPACK capacity 0.
+    internal static readonly byte[] WellFormedGet = [0x01, 0x10, 0x00, 0x00, 0xD1, 0xD7, 0xC1, 0x50, 0x09, .. "localhost"u8];
 
     // SETTINGS(len 0) - legal only on a control stream; on a request stream RFC 9114 section 7.2.4
     // demands H3_FRAME_ERROR. Two bytes of malformed h3 that both stacks must refuse.
@@ -63,17 +65,19 @@ internal static class H3ErrorCodeTests
 
     private static void RegisterCodeSeam(Runner runner)
     {
-        // RFC 9114 4.3. Hand-framed like WellFormedGet: 0xD1 :method GET, 0xD7 :scheme https, 0xC1 :path /, 0xC0 :authority "".
+        // RFC 9114 4.3. Hand-framed like WellFormedGet: 0xD1 :method GET, 0xD7 :scheme https, 0xC1 :path /.
         byte[] field = [0x23, (byte)'x', (byte)'-', (byte)'a', 0x01, (byte)'v'];
         byte[] admin = [0x51, 6, .. "/admin"u8.ToArray()];   // :path, as a literal on its static name
+        byte[] authority = [0x50, 9, .. "localhost"u8.ToArray()];
+        byte[] get = [0xD1, 0xD7, 0xC1, .. authority];
         foreach ((string name, byte[] fields) in new[]
         {
-            ("a repeated :method", (byte[])[0xD1, 0xD7, 0xC1, 0xC0, 0xD1]),
-            ("a repeated :scheme", (byte[])[0xD1, 0xD7, 0xC1, 0xC0, 0xD7]),
-            ("a repeated :path", (byte[])[0xD1, 0xD7, 0xC1, 0xC0, .. admin]),
-            ("a repeated :authority", (byte[])[0xD1, 0xD7, 0xC1, 0xC0, 0xC0]),
-            ("a pseudo-header after a regular field", (byte[])[0xD1, 0xD7, 0xC1, .. field, 0xC0]),
-            ("an unknown pseudo-header", (byte[])[0xD1, 0xD7, 0xC1, 0xC0, 0x22, (byte)':', (byte)'x', 0x01, (byte)'v']),
+            ("a repeated :method", (byte[])[.. get, 0xD1]),
+            ("a repeated :scheme", (byte[])[.. get, 0xD7]),
+            ("a repeated :path", (byte[])[.. get, .. admin]),
+            ("a repeated :authority", (byte[])[.. get, .. authority]),
+            ("a pseudo-header after a regular field", (byte[])[0xD1, 0xD7, 0xC1, .. field, .. authority]),
+            ("an unknown pseudo-header", (byte[])[.. get, 0x22, (byte)':', (byte)'x', 0x01, (byte)'v']),
         })
         {
             string shape = name;
@@ -177,15 +181,14 @@ internal static class H3ErrorCodeTests
             AssertClosedWith(quic, H3FrameError, "H3_FRAME_ERROR");
         });
 
-        runner.Test("http3/codes: a header section past the limit closes with H3_EXCESSIVE_LOAD", () =>
+        runner.Test("http3/codes: a header section past the limit resets its stream with H3_EXCESSIVE_LOAD", () =>
         {
             var quic = new RecordingQuic();
-            Task run = StartPure(quic, out Served served, closeTransport: false,
+            StartPure(quic, out Served served, closeTransport: true,
                 (0, new byte[] { 0x01, 0x80, 0x01, 0x00, 0x01 }, false));   // HEADERS(len 65537) > 64 KiB
 
-            Assert.True(run.IsCompleted, "a fatal protocol error must end the run loop");
             Assert.Equal(0, served.Count);
-            AssertClosedWith(quic, H3ExcessiveLoad, "H3_EXCESSIVE_LOAD");
+            Assert.True(quic.ClosedWith is null && quic.Resets.SequenceEqual([(0L, H3ExcessiveLoad)]), $"resets: {string.Join(", ", quic.Resets)}, closed with 0x{quic.ClosedWith:x}");
         });
 
         runner.Test("http3/codes: a dynamic-table reference closes with QPACK_DECOMPRESSION_FAILED", () =>
@@ -366,11 +369,8 @@ internal static class H3ErrorCodeTests
 
         runner.Test("h3/codes: nghttp3 - a non-h3 ALPN closes with H3_GENERAL_PROTOCOL_ERROR on every run loop, unless already closed", () =>
         {
-            // The pure-C# twin above closes with the same code. The GET names an :authority (a
-            // literal on static name 0) because nghttp3 refuses WellFormedGet's empty one, so a
-            // loop that skipped the check would serve it.
-            byte[] get = [0x01, 0x10, 0x00, 0x00, 0xD1, 0xD7, 0xC1, 0x50, 0x09, .. "localhost"u8];
-
+            // The pure-C# twin above closes with the same code. A loop that skipped the check would
+            // serve the GET.
             var loops = new (string Name, Func<RecordingQuic, Served, Task> Start)[]
             {
                 ("buffered", (q, s) => new Nghttp3Connection(q).RunAsync(_ =>
@@ -399,7 +399,7 @@ internal static class H3ErrorCodeTests
             foreach ((string name, Func<RecordingQuic, Served, Task> start) in loops)
             {
                 var quic = new RecordingQuic(alpn: "echo");
-                Assert.True(quic.EnqueueStreamData(0, get, true), "the recv ring rejected the item");
+                Assert.True(quic.EnqueueStreamData(0, WellFormedGet, true), "the recv ring rejected the item");
 
                 var served = new Served();
                 Task run = start(quic, served);
@@ -416,6 +416,19 @@ internal static class H3ErrorCodeTests
             Task drained = new Nghttp3Connection(evicted).RunAsync(static _ => Nghttp3Response.Text("ok"));
             Assert.True(drained.IsCompleted, "the closed wake must end the run loop");
             Assert.True(evicted.CloseCalls == 0, $"an evicted connection was closed with 0x{evicted.ClosedWith:x}");
+        });
+
+        runner.Test("h3/codes: nghttp3 - an open connection that opens no control stream is closed with H3_INTERNAL_ERROR, and has its line", () =>
+        {
+            using var log = new StderrCapture();
+            var quic = new RecordingQuic { OpensStreams = false };
+            Assert.True(quic.EnqueueStreamData(0, WellFormedGet, true), "the recv ring rejected the item");
+
+            Task run = new Nghttp3Connection(quic).RunAsync(static _ => Nghttp3Response.Text("ok"));
+
+            Assert.True(run.IsCompleted, "the failed set-up must end the run loop");
+            AssertClosedWith(quic, H3InternalError, "H3_INTERNAL_ERROR");
+            Assert.True(log.Text.Contains("IOX-NGH3-005", StringComparison.Ordinal), $"stderr has: {log.Text}");
         });
     }
 
@@ -478,6 +491,58 @@ internal static class H3ErrorCodeTests
         public int CloseCalls;
         private long _nextUni = 3;   // server-initiated uni ids: 3, 7, 11, ...
 
+        /// <summary>Runs ahead of each send; a test throws from it for a transport that fails.</summary>
+        public Action? OnSend { get; init; }
+
+        /// <summary>The connection holds all it is willing to of what the peer has not acknowledged.</summary>
+        public bool Full;
+
+        public override bool CanQueueSend => !Full;
+
+        /// <summary>The streams the h3 layer paces now, and what it credited of each.</summary>
+        public readonly HashSet<long> Paced = [];
+        public readonly Dictionary<long, long> Credited = [];
+
+        /// <summary>What arrived of each stream, and what of that was credited on arrival: all of it until the stream is paced, as the engine does.</summary>
+        public readonly Dictionary<long, (long Bytes, long Credited)> Arrived = [];
+
+        /// <summary>What a packet brings of a stream. The run loop sees it once it is signalled.</summary>
+        public void Deliver(long streamId, byte[] bytes, bool fin)
+        {
+            (long all, long credited) = Arrived.GetValueOrDefault(streamId);
+            Arrived[streamId] = (all + bytes.Length, credited + (Paced.Contains(streamId) ? 0 : bytes.Length));
+            Assert.True(EnqueueStreamData(streamId, bytes, fin), "the recv ring rejected the item");
+        }
+
+        public override void SetStreamPaced(long streamId, bool paced)
+        {
+            if (!paced)
+            {
+                Paced.Remove(streamId);
+                return;
+            }
+            Paced.Add(streamId);
+        }
+
+        public override void ConsumeStreamData(long streamId, long bytes)
+            => Credited[streamId] = Credited.GetValueOrDefault(streamId) + bytes;
+
+        /// <summary>The streams the h3 layer says it still works on, and those it was done with, each time it was.</summary>
+        public readonly HashSet<long> InUse = [];
+        public readonly List<long> DoneWith = [];
+
+        public override void SetStreamInUse(long streamId, bool inUse)
+        {
+            if (inUse)
+            {
+                InUse.Add(streamId);
+            }
+            else if (InUse.Remove(streamId))
+            {
+                DoneWith.Add(streamId);
+            }
+        }
+
         public RecordingQuic(string? alpn = "h3")
         {
             NegotiatedProtocol = alpn;
@@ -489,13 +554,23 @@ internal static class H3ErrorCodeTests
         public override void OnEvicted(QuicEvictReason reason) { }
 
         public override void SendStream(long streamId, ReadOnlySpan<byte> data, bool fin)
-            => Sent.Add((streamId, data.ToArray(), fin));
+        {
+            OnSend?.Invoke();
+            Sent.Add((streamId, data.ToArray(), fin));
+        }
 
         public override void ResetStream(long streamId, ulong applicationErrorCode)
             => Resets.Add((streamId, applicationErrorCode));
 
+        /// <summary>False for a connection that opens none, as one that has ended does.</summary>
+        public bool OpensStreams { get; init; } = true;
+
         public override long OpenUniStream()
         {
+            if (!OpensStreams)
+            {
+                return -1;
+            }
             long id = _nextUni;
             _nextUni += 4;
             return id;

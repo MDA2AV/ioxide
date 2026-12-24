@@ -58,6 +58,7 @@ public unsafe partial class QuicEngineConnection
         {
             c.SettleResponse(streamId);
             c.PurgeOutStream(streamId);
+            c.ReturnStreamPlace(streamId);
             c.EnqueueLifecycle(streamId, QuicStreamEvent.Closed, appError);
             c.OnStreamClosed(streamId, appError);
         }
@@ -82,8 +83,11 @@ public unsafe partial class QuicEngineConnection
 
         try
         {
-            c.SettleResponse(streamId);
-            c.EnqueueLifecycle(streamId, QuicStreamEvent.Reset, appError);
+            // Behind the peer's FIN it takes nothing back, and an answer may be on its way (RFC 9000 3.2).
+            if (!c.ArrivedWhole(streamId))
+            {
+                c.EnqueueLifecycle(streamId, QuicStreamEvent.Reset, appError);
+            }
         }
         catch (Exception e) { c.OnCallbackFault(e, nameof(CbStreamReset)); }
     }

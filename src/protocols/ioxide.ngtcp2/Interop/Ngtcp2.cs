@@ -100,7 +100,7 @@ internal static unsafe class Ngtcp2
     [DllImport(Lib)] internal static extern uint iq_abi();
 
     /// <summary>What this managed binding was written against. Bump both together.</summary>
-    internal const uint Abi = 8;
+    internal const uint Abi = 10;
 
     /// <summary>
     /// Refuse to run against a native library this binding was not built for: a stale
@@ -127,16 +127,20 @@ internal static unsafe class Ngtcp2
         }
     }
 
-    /// <summary>ngtcp2's own test of a first datagram, which iq_accept also runs; the bundle exports it.</summary>
-    [DllImport(Lib)] private static extern int ngtcp2_accept(void* dest, byte* pkt, nuint pktLen);
+    /// <summary>
+    /// A new client's first datagram, before anything is built for it. 0: it starts a connection, so call
+    /// <see cref="iq_accept"/>. Negative: drop it. Positive: the length of the one packet to answer it with, in
+    /// <paramref name="dest"/>: a Retry, which <paramref name="requireToken"/> asks for, or the close of a bad token.
+    /// </summary>
+    [DllImport(Lib)] internal static extern nint iq_check_initial(
+        nint engine,
+        void* remoteSa, nuint remoteSaLen,
+        byte* pkt, nuint pktLen, int requireToken,
+        uint shard, uint shardCount, ulong ts,
+        byte* dest, nuint destLen);
 
-    internal static bool IsAcceptableInitial(ReadOnlySpan<byte> packet)
-    {
-        fixed (byte* p = packet)
-        {
-            return ngtcp2_accept(null, p, (nuint)packet.Length) == 0;
-        }
-    }
+    /// <summary>Holds any answer of <see cref="iq_check_initial"/>: neither reaches 200 bytes.</summary>
+    internal const int InitialAnswerLength = 256;
 
     [DllImport(Lib)] internal static extern nint iq_accept(
         nint engine,
@@ -175,6 +179,9 @@ internal static unsafe class Ngtcp2
     [DllImport(Lib)] internal static extern nint iq_conn_close(
         nint conn, ulong appErrorCode, byte* dest, nuint destLen, ulong ts);
 
+    /// <summary>The alert this side's TLS refused the peer with (RFC 8446 6), or 0.</summary>
+    [DllImport(Lib)] internal static extern int iq_conn_tls_alert(nint conn);
+
     [DllImport(Lib)] internal static extern nint iq_conn_close_liberr(
         nint conn, int libError, byte* dest, nuint destLen, ulong ts);
 
@@ -192,6 +199,8 @@ internal static unsafe class Ngtcp2
     [DllImport(Lib)] internal static extern long  iq_conn_open_uni(nint conn);
     [DllImport(Lib)] internal static extern void  iq_conn_set_stream_paced(nint conn, long streamId, int on);
     [DllImport(Lib)] internal static extern void  iq_conn_consume(nint conn, long streamId, ulong n);
+    /// <summary>Lets the peer open more bidirectional streams. A stream that closes doesn't by itself.</summary>
+    [DllImport(Lib)] internal static extern void  iq_conn_extend_max_streams_bidi(nint conn, ulong n);
     [DllImport(Lib)] internal static extern nuint iq_conn_get_alpn(nint conn, byte* buf, nuint bufLen);
 
     // --- client side (ioxide.httpclient / QuicClientEngine) ---------------------------------
@@ -235,6 +244,7 @@ internal static unsafe class Ngtcp2
     internal const int NGTCP2_ERR_CLOSING               = -223;
     internal const int NGTCP2_ERR_DRAINING              = -224;
     internal const int NGTCP2_ERR_INTERNAL              = -228;
+    internal const int NGTCP2_ERR_RETRY                 = -231;
     internal const int NGTCP2_ERR_IDLE_CLOSE            = -238;
 
     internal static string StrError(int liberr) => Marshal.PtrToStringUTF8(iq_strerror(liberr)) ?? liberr.ToString();

@@ -208,7 +208,7 @@ internal static class Http3RequestReuseTests
     // A GET framed by hand, as the test client sends at most 64 fields: the static table, then literal "x-a" lines.
     private static byte[] Get(int lines, int value = 1)
     {
-        var block = new List<byte> { 0x00, 0x00, 0xD1, 0xD7, 0xC1, 0xC0 };
+        var block = new List<byte>([0x00, 0x00, 0xD1, 0xD7, 0xC1, 0x50, 0x09, .. "localhost"u8]);
         for (int i = 0; i < lines; i++)
         {
             block.AddRange([0x23, (byte)'x', (byte)'-', (byte)'a']);

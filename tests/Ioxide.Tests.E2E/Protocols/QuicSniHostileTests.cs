@@ -358,6 +358,7 @@ internal static class QuicSniHostileTests
         var parts = new List<string>();
         if (r.SawHelloRetryRequest) parts.Add("sent a HelloRetryRequest");
         if (r.SawServerHello) parts.Add("sent a ServerHello");
+        if (r.SawRetry) parts.Add("sent a Retry");
         if (r.Closed) parts.Add($"closed with 0x{r.CloseError:x}" + (r.CloseReason.Length > 0 ? $" ({r.CloseReason})" : ""));
         if (parts.Count == 0) parts.Add($"answered {r.Datagrams} datagram(s) with nothing this reads");
         return string.Join(" and ", parts);
@@ -423,13 +424,12 @@ internal sealed class RawInitial : IDisposable
     ];
 
     private readonly Socket _sock;
-    private readonly byte[] _odcid;      // the DCID of the first Initial: what the keys come from
-    private readonly Keys _tx;
-    private readonly Keys _rx;
+    private Keys _tx;                    // both come from the DCID of the first Initial, or of the first after a Retry
+    private Keys _rx;
     private readonly ECDiffieHellman _ecdh = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
 
     private byte[] _dcid;                // what goes in the header; the server renames it once
-    private readonly byte[] _token;      // address-validation token, empty unless a test asks for one
+    private byte[] _token;               // address-validation token, empty unless a test asks for one or a Retry gave it
     private uint _pn;
     private long _ackLargest = -1;
     private int _txCryptoOff;            // where the next hello sits in the client's CRYPTO stream
@@ -467,13 +467,9 @@ internal sealed class RawInitial : IDisposable
         ECParameters p = _ecdh.ExportParameters(false);
         KeyShare = [0x04, .. p.Q.X!, .. p.Q.Y!];
 
-        _odcid = dcidLength == 0 ? [] : RandomNumberGenerator.GetBytes(dcidLength);
-        _dcid = _odcid;
-        _token = tokenLength == 0 ? [] : RandomNumberGenerator.GetBytes(tokenLength);
-
-        byte[] initial = HKDF.Extract(HashAlgorithmName.SHA256, _odcid, InitialSalt);
-        _tx = Keys.From(ExpandLabel(initial, "client in", 32));
-        _rx = Keys.From(ExpandLabel(initial, "server in", 32));
+        _dcid = dcidLength == 0 ? [] : RandomNumberGenerator.GetBytes(dcidLength);
+        _token = tokenLength == 0 ? [] : [0x36, .. RandomNumberGenerator.GetBytes(tokenLength - 1)];   // 0x36: ngtcp2's NEW_TOKEN
+        DeriveKeys();
 
         _sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         _sock.Bind(new IPEndPoint(IPAddress.Loopback, 0));
@@ -481,9 +477,31 @@ internal sealed class RawInitial : IDisposable
         _sock.ReceiveTimeout = 250;
     }
 
+    private void DeriveKeys()
+    {
+        byte[] initial = HKDF.Extract(HashAlgorithmName.SHA256, _dcid, InitialSalt);
+        _tx = Keys.From(ExpandLabel(initial, "client in", 32));
+        _rx = Keys.From(ExpandLabel(initial, "server in", 32));
+    }
+
+    /// <summary>
+    /// Does what a Retry asks (RFC 9000 17.2.5.2): from here on the server is addressed by the ID the Retry gave, the keys
+    /// come from that ID, and every Initial brings the token.
+    /// </summary>
+    public void Follow(Reply retry)
+    {
+        _dcid = retry.RetryId;
+        _token = retry.RetryToken;
+        _txCryptoOff = 0;   // the hello is sent again, from its start
+        DeriveKeys();
+    }
+
     /// <summary>What the server said back, as far as the Initial packet number space shows it.</summary>
     internal sealed class Reply
     {
+        public bool SawRetry;
+        public byte[] RetryId = [];
+        public byte[] RetryToken = [];
         public int Datagrams;
         public bool Closed;
         public ulong CloseError;
@@ -500,7 +518,12 @@ internal sealed class RawInitial : IDisposable
     public Reply Exchange(byte[] clientHello, int timeoutMs = 5_000)
     {
         Send(clientHello);
+        return Receive(timeoutMs);
+    }
 
+    /// <summary>What comes back for the packets already sent, as <see cref="Exchange"/> collects it.</summary>
+    public Reply Receive(int timeoutMs = 5_000)
+    {
         var reply = new Reply();
         long deadline = Environment.TickCount64 + timeoutMs;
         byte[] buf = new byte[2048];
@@ -519,13 +542,12 @@ internal sealed class RawInitial : IDisposable
 
             reply.Datagrams++;
 
-            // A datagram can coalesce several packets; only the Initial ones are readable here.
-            int off = 0;
-            while (off < n && TryOpen(buf.AsSpan(off, n - off), out byte[] payload, out int consumed))
+            if (TryReadRetry(buf.AsSpan(0, n), reply))
             {
-                Ingest(payload, reply, _crypto);
-                off += consumed;
+                return reply;
             }
+
+            ReadInitials(buf.AsSpan(0, n), reply);
 
             foreach ((byte type, byte[] body) in _crypto.TakeNew())
             {
@@ -550,6 +572,16 @@ internal sealed class RawInitial : IDisposable
         }
 
         return reply;
+    }
+
+    // A datagram can coalesce several packets; only the Initial ones are readable here.
+    internal void ReadInitials(ReadOnlySpan<byte> datagram, Reply reply)
+    {
+        while (!datagram.IsEmpty && TryOpen(datagram, out byte[] payload, out int consumed))
+        {
+            Ingest(payload, reply, _crypto);
+            datagram = datagram[consumed..];
+        }
     }
 
     private void Send(byte[] clientHello)
@@ -579,12 +611,43 @@ internal sealed class RawInitial : IDisposable
         _sock.Send(Protect([.. frames]));
     }
 
+    /// <summary>An Initial of its own for part of a ClientHello, which starts at <paramref name="offset"/> of it.</summary>
+    public byte[] PacketFor(ReadOnlySpan<byte> part, int offset = 0)
+    {
+        var frames = new List<byte> { 0x06 };   // CRYPTO
+        frames.AddRange(Varint((ulong)offset));
+        frames.AddRange(Varint((ulong)part.Length));
+        frames.AddRange(part);
+        return Protect([.. frames]);
+    }
+
+    public void SendPacket(byte[] packet) => _sock.Send(packet);
+
+    // RFC 9000 17.2.5: a long header of type 3, both connection IDs, then the token up to the 16-byte integrity tag.
+    internal static bool TryReadRetry(ReadOnlySpan<byte> packet, Reply reply)
+    {
+        if (packet.Length < 7 || (packet[0] & 0xf0) != 0xf0)
+        {
+            return false;
+        }
+
+        int o = 5;
+        o += 1 + packet[o];
+        int idLength = packet[o++];
+        reply.RetryId = packet.Slice(o, idLength).ToArray();
+        o += idLength;
+        reply.RetryToken = packet[o..^16].ToArray();
+        reply.SawRetry = true;
+        return true;
+    }
+
     // RFC 9000 14.1: a datagram carrying a client Initial is padded to at least 1200 bytes.
     private const int DatagramSize = 1252;
 
     private byte[] Protect(byte[] frames)
     {
-        int header = 1 + 4 + 1 + _dcid.Length + 1 + Scid.Length + 1 + _token.Length + 2 + 4;
+        byte[] tokenLength = [.. Varint((ulong)_token.Length)];
+        int header = 1 + 4 + 1 + _dcid.Length + 1 + Scid.Length + tokenLength.Length + _token.Length + 2 + 4;
         int room = DatagramSize - header - 16;
 
         if (frames.Length > room)
@@ -603,8 +666,8 @@ internal sealed class RawInitial : IDisposable
         pkt[o++] = 0x00; pkt[o++] = 0x00; pkt[o++] = 0x00; pkt[o++] = 0x01;   // version 1
         pkt[o++] = (byte)_dcid.Length; _dcid.CopyTo(pkt, o); o += _dcid.Length;
         pkt[o++] = (byte)Scid.Length; Scid.CopyTo(pkt, o); o += Scid.Length;
-        // Token length as a varint - one byte while it stays under 64, which every caller here does.
-        pkt[o++] = (byte)_token.Length; _token.CopyTo(pkt, o); o += _token.Length;
+        tokenLength.CopyTo(pkt, o); o += tokenLength.Length;
+        _token.CopyTo(pkt, o); o += _token.Length;
 
         int length = 4 + plain.Length + 16;
         pkt[o++] = (byte)(0x40 | (length >> 8)); pkt[o++] = (byte)length;
@@ -662,7 +725,7 @@ internal sealed class RawInitial : IDisposable
 
         if (type == 3 || o >= dg.Length)
         {
-            return false;   // Retry has no Length field; nothing here can continue past one
+            return false;   // Retry has no Length field; TryReadRetry takes those
         }
         if (type == 0)
         {
