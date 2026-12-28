@@ -4,17 +4,12 @@ using System.Runtime.InteropServices;
 namespace ioxide.ngtcp2;
 
 /// <summary>
-/// How many bidirectional streams the peer may open in all: one more for each that closes. A stream the app still works
-/// on closes too when the peer cancels it. Past <see cref="ClosedInUseAllowance"/> of those the number stays as it is
-/// until the app is done with one, so the peer waits.
+/// How many bidirectional streams the peer may open in all: one more for each that closes, once the app is done with it.
+/// A stream the peer cancels closes while the app may still work on it, and the peer waits until the app is done.
 /// </summary>
 public unsafe partial class QuicEngineConnection
 {
-    // A browser that leaves a page cancels what it has open, and asks for the next page at once.
-    private const int ClosedInUseAllowance = 100;
-
     private readonly Dictionary<long, bool> _streamsInUse = [];   // and whether each has closed
-    private int _closedInUse;
 
     /// <inheritdoc />
     public override void SetStreamInUse(long streamId, bool inUse)
@@ -32,12 +27,6 @@ public unsafe partial class QuicEngineConnection
         {
             return;   // its close returns the place
         }
-
-        _closedInUse--;
-        if (_closedInUse < ClosedInUseAllowance)
-        {
-            return;   // its close did return it
-        }
         Ngtcp2.iq_conn_extend_max_streams_bidi(_conn, 1);
 
         // Off-cycle nothing would tell the peer, which may have nothing left to send.
@@ -47,7 +36,7 @@ public unsafe partial class QuicEngineConnection
         }
     }
 
-    // A stream closed, and its place goes back to the peer unless the app still works on it and the allowance is used up.
+    // A stream closed, and its place goes back to the peer: now, or once the app is done with it.
     private void ReturnStreamPlace(long streamId)
     {
         if (!IsPeerBidi(streamId))
@@ -59,11 +48,7 @@ public unsafe partial class QuicEngineConnection
         if (!Unsafe.IsNullRef(ref closed))
         {
             closed = true;
-            _closedInUse++;
-            if (_closedInUse > ClosedInUseAllowance)
-            {
-                return;
-            }
+            return;
         }
         Ngtcp2.iq_conn_extend_max_streams_bidi(_conn, 1);
     }

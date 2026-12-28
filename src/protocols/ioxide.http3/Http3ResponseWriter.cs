@@ -241,11 +241,6 @@ public sealed class Http3ResponseWriter : IBufferWriter<byte>
             await _connection.WaitForSendCapacityAsync();
         }
 
-        if (fin)
-        {
-            _connection.AnswerEnded(_streamId);
-        }
-
         if (_connection.IsBroken || _gone)
         {
             _staged = 0;   // nobody to send it to

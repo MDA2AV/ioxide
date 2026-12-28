@@ -7,8 +7,8 @@ using static Ioxide.Tests.H3FieldSectionTests;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// Requests that wait for their answer. When a client cancels one, its stream closes and its handler runs on, so the stack
-/// tells the transport which streams are in use: from a request's dispatch until its answer ends or its handler does.
+/// Requests whose handler still runs. When a client cancels one or has its answer, its stream closes and the handler may run
+/// on, so the stack tells the transport which streams are in use: from a request's dispatch until its handler returns.
 /// QuicStreamsInUseTests has what the transport makes of it.
 /// </summary>
 internal static class H3UnansweredTests
@@ -24,14 +24,14 @@ internal static class H3UnansweredTests
             bool reader = withReader, writer = withWriter;
             string form = $"{stack}/unanswered ({(reader ? "a body reader" : "the whole request")}, {(writer ? "a response writer" : "a whole response")})";
 
-            runner.Test($"{form}: a request's stream is in use until its answer ends or its handler does, cancelled or not", () =>
+            runner.Test($"{form}: a request's stream is in use until its handler returns, cancelled or not", () =>
             {
                 var rig = new Rig(stack, reader, writer);
                 long other = rig.Ask();   // each end gives back its own stream and no other
                 string[] endings = !writer ? ["returns", "returns a large body", "throws", "answers null"]
                     : ["returns", "throws", "throws past its headers", "completes", "completes and throws", .. stack == "nghttp3" ? (string[])["resets"] : []];
                 foreach (string how in endings)
-                foreach (bool cancelled in how == "resets" ? [true] : new[] { false, true })   // a reset its client still has to learn of needs a reactor
+                foreach (bool cancelled in stack == "nghttp3" && how is "resets" or "throws past its headers" ? [true] : new[] { false, true })   // a reset its client still has to learn of needs a reactor
                 {
                     string what = $"a handler that {how}, its request {(cancelled ? "" : "not ")}cancelled";
                     long stream = rig.Ask();
@@ -42,14 +42,16 @@ internal static class H3UnansweredTests
                         AssertInUse(rig.Quic, $"{what}: once it is cancelled", other, stream);
                     }
                     rig.End(stream, how);
-                    AssertInUse(rig.Quic, $"{what}: at its end", other);
+                    bool runsOn = how is "completes" or "resets";
+                    AssertInUse(rig.Quic, $"{what}: once it has", runsOn ? [other, stream] : [other]);
                     if (!cancelled)
                     {
                         rig.Close(stream);
                     }
-                    if (how is "completes" or "resets")
+                    if (runsOn)
                     {
-                        rig.End(stream, "");   // it ran on
+                        AssertInUse(rig.Quic, $"{what}: its stream closed, and it runs on", other, stream);
+                        rig.End(stream, "");
                     }
                     AssertInUse(rig.Quic, $"{what}: after it", other);
                 }
