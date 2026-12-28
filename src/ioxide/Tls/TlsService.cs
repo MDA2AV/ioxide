@@ -1263,6 +1263,16 @@ public sealed class TlsService
     /// </summary>
     public async ValueTask<TlsSession> AcceptAsync(TcpConnection conn)
     {
+        // The handshake's deadline goes into _handshakes, which SweepHandshakes drains from the
+        // reactor's ticker: enqueuing or settling it from another thread races the sweep on the
+        // queue, which can lose or double an entry or leave a null at its head (#683). Every await
+        // below resumes inline on the reactor, so the caller has to be on it to start.
+        if (!conn.Reactor.OnReactorThread)
+        {
+            throw new InvalidOperationException(
+                "TlsService.AcceptAsync drives a BoringSSL handshake, whose deadline the reactor's ticker sweeps: call it on the reactor thread.");
+        }
+
         // Read once, here: whichever certificates are in force when this connection starts are the
         // ones it uses. SSL_new takes its own reference, so a rotation a moment later cannot pull
         // the context out from under a handshake already running on it.
