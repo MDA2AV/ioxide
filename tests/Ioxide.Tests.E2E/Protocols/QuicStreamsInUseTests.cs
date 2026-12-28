@@ -8,24 +8,23 @@ using static Ioxide.Tests.H3FieldSectionTests;
 namespace Ioxide.Tests;
 
 /// <summary>
-/// Streams a client cancels while the server still works on them. They close, but keep their place among those the client
-/// may have open, all except the first 100: a client that keeps cancelling waits, and nothing it asks for is refused.
+/// Streams that close while the server still works on them, cancelled by the client or answered. They keep their place among
+/// those the client may have open: a client that keeps asking waits, and nothing it asks for is refused.
 /// H3UnansweredTests has which streams the HTTP/3 stacks call in use.
 /// </summary>
 internal static class QuicStreamsInUseTests
 {
-    // The streams a client may have open, and how many more it gets for the ones it cancels in use.
+    // The streams a client may have open.
     private const int Streams = 1024;
-    private const int Allowance = 100;
 
     public static void Register(Runner runner)
     {
-        runner.Test("quic: a client that cancels streams in use gets 100 more, and then one for each the server is done with", () =>
+        runner.Test("quic: a client that cancels streams in use can open one more for each the server is done with", () =>
         {
             var server = new Server();
             using CreditProbeClient client = Connect(server.Handle, "echo");
 
-            // The ones the server is done with before they close return their place then, and use up none of the 100.
+            // The ones the server is done with before they close return their place then.
             const int Answered = 150;
             for (int i = 0; i < Answered; i++)
             {
@@ -36,7 +35,7 @@ internal static class QuicStreamsInUseTests
             PumpUntil(client, () => client.ClosedCount == Answered + 1 && server.Seen == Answered + 1, "the first streams did not all close");
             client.Pump(waitMs: 50);
 
-            OpenAndCancel(client, Streams + Allowance, "q"u8.ToArray(), fin: false, () => server.Seen - Answered - 1);
+            OpenAll(client, "q"u8.ToArray(), fin: false, () => server.Seen - Answered - 1);
             const long First = 4 * Answered;
 
             // The client has nothing left to say, so the server tells it on its own.
@@ -56,7 +55,7 @@ internal static class QuicStreamsInUseTests
             // Those three are open now, so when the server is done with all of them that leaves the others.
             server.OnReactor(conn =>
             {
-                for (long i = 0; i < Streams + Allowance; i++)
+                for (long i = 0; i < Streams; i++)
                 {
                     conn.SetStreamInUse(First + 4 * i, false);
                 }
@@ -68,7 +67,7 @@ internal static class QuicStreamsInUseTests
         {
             var server = new Server();
             using CreditProbeClient client = Connect(server.Handle, "echo");
-            OpenAndCancel(client, Streams + Allowance, "q"u8.ToArray(), fin: false, () => server.Seen);
+            OpenAll(client, "q"u8.ToArray(), fin: false, () => server.Seen);
             server.OnReactor(conn =>
             {
                 conn.Close(0);
@@ -80,15 +79,21 @@ internal static class QuicStreamsInUseTests
         foreach (string stack in new[] { "http3", "nghttp3" })
         foreach (bool withReader in new[] { false, true })
         foreach (bool withWriter in new[] { false, true })
+        foreach (string ending in !withWriter ? ["cancelled"] : stack == "http3" ? ["cancelled", "answered"] : new[] { "cancelled", "answered", "reset" })
         {
             bool reader = withReader, writer = withWriter;
             string form = $"{(reader ? "a body reader" : "the whole request")}, {(writer ? "a response writer" : "a whole response")}";
-            runner.Test($"{stack}/streams in use ({form}): a client that cancels what it asks for waits for the handlers, and none of it is refused", () =>
+            runner.Test($"{stack}/streams in use ({form}): a client whose requests are all {ending} waits for the handlers that run on, and is refused nothing", () =>
             {
-                var handlers = new Handlers();
+                var handlers = new Handlers { Ending = ending };
                 using CreditProbeClient client = Connect(conn => handlers.Serve(conn, stack, reader, writer), "h3");
 
-                OpenAndCancel(client, Streams + Allowance, Headers(Get), fin: true, () => handlers.Started);
+                OpenAll(client, Headers(Get), fin: true, () => handlers.Started, ending switch
+                {
+                    "answered" => () => client.FinCount,
+                    "reset" => () => client.Resets.Count,
+                    _ => null,
+                });
                 Assert.True(client.Resets.Values.All(static code => code == 0x10c), $"the server reset streams with 0x{string.Join(", 0x", client.Resets.Values.Distinct().Select(static c => $"{c:x}"))}");
 
                 handlers.EndAll();
@@ -100,11 +105,11 @@ internal static class QuicStreamsInUseTests
         }
     }
 
-    // Opens streams and cancels each once the server has it. The server lets it open exactly as many, and no more.
-    private static void OpenAndCancel(CreditProbeClient client, int streams, byte[] request, bool fin, Func<int> seen)
+    // Opens streams, and once the server has them cancels them, or waits for the server to end them. It can open Streams of them, and no more.
+    private static void OpenAll(CreditProbeClient client, byte[] request, bool fin, Func<int> seen, Func<int>? ended = null)
     {
         int opened = 0;
-        for (var last = Stopwatch.StartNew(); opened <= streams && last.ElapsedMilliseconds < (opened < streams ? 5000 : 300);)
+        for (var last = Stopwatch.StartNew(); opened <= Streams && last.ElapsedMilliseconds < (opened < Streams ? 5000 : 300);)
         {
             var batch = new List<long>();
             for (long stream; batch.Count < 32 && (stream = client.TryOpenBidi()) >= 0;)
@@ -120,14 +125,18 @@ internal static class QuicStreamsInUseTests
 
             opened += batch.Count;
             PumpUntil(client, () => seen() == opened, $"the server has {seen()} of {opened} streams");
-            foreach (long stream in batch)
+            if (ended is null)
             {
-                client.Cancel(stream);
+                batch.ForEach(client.Cancel);
+            }
+            else
+            {
+                PumpUntil(client, () => ended() == opened, $"the server did not end all {opened} streams");
             }
             client.Pump(waitMs: 1);
             last.Restart();
         }
-        Assert.True(opened == streams, $"a client that cancels what it opens could open {opened} streams, expected {streams}");
+        Assert.True(opened == Streams, $"the client could open {opened} streams, expected {Streams}");
     }
 
     // Exactly as many, and not one more a while later. It sends nothing on them: they stay open.
@@ -231,6 +240,9 @@ internal static class QuicStreamsInUseTests
 
         public int Started => Volatile.Read(ref _started);
 
+        /// <summary>How a request ends ahead of its handler: "cancelled" by the client, or "answered" or "reset" by the handler, which waits then.</summary>
+        public required string Ending;
+
         public void EndAll() => _end.SetResult();
 
         public Task Serve(QuicConnection conn, string stack, bool reader, bool writer)
@@ -244,11 +256,7 @@ internal static class QuicStreamsInUseTests
             if (stack == "http3")
             {
                 var http3 = new Http3Connection(conn);
-                async ValueTask Managed(Http3ResponseWriter to)
-                {
-                    await Run();
-                    to.WriteHeaders(new Http3Response { Status = 200 });
-                }
+                ValueTask Managed(Http3ResponseWriter to) => Streamed(() => to.WriteHeaders(new Http3Response { Status = 200 }), to.CompleteAsync);
                 return (reader, writer) switch
                 {
                     (false, false) => http3.RunAsync((Http3Request _) => Whole(Http3Response.Text("ok"))),
@@ -259,11 +267,7 @@ internal static class QuicStreamsInUseTests
             }
 
             var nghttp3 = new Nghttp3Connection(conn);
-            async ValueTask Native(Nghttp3ResponseWriter to)
-            {
-                await Run();
-                to.WriteHeaders(new Nghttp3Response { Status = 200 });
-            }
+            ValueTask Native(Nghttp3ResponseWriter to) => Streamed(() => to.WriteHeaders(new Nghttp3Response { Status = 200 }), to.CompleteAsync, () => to.ResetStreamAsync(Nghttp3ErrorCode.RequestCancelled));
             return (reader, writer) switch
             {
                 (false, false) => nghttp3.RunAsync((Nghttp3Request _) => Whole(Nghttp3Response.Text("ok"))),
@@ -271,6 +275,28 @@ internal static class QuicStreamsInUseTests
                 (false, true)  => nghttp3.RunAsync((Nghttp3Request _, Nghttp3ResponseWriter to) => Native(to)),
                 _              => nghttp3.RunAsync((_, _, to) => Native(to)),
             };
+        }
+
+        private async ValueTask Streamed(Action writeHeaders, Func<ValueTask> complete, Func<ValueTask>? reset = null)
+        {
+            bool waitsLast = Ending != "cancelled" && !_end.Task.IsCompleted;
+            if (!waitsLast)
+            {
+                await Run();
+            }
+            if (waitsLast && Ending == "reset")
+            {
+                await reset!();
+            }
+            else
+            {
+                writeHeaders();
+                await complete();
+            }
+            if (waitsLast)
+            {
+                await Run();
+            }
         }
 
         private Task Run()
