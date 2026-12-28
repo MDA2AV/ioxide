@@ -18,6 +18,7 @@ internal static class Program
         bool ktls = Sidecars.KtlsAvailable();
         Console.WriteLine($"kTLS {(ktls ? "available" : "absent - sudo modprobe tls")}\n");
 
+        OffReactorAcceptTests.Register(runner);
         TlsTests.Register(runner, ktls);
         DecryptFaultTests.Register(runner, ktls);
         TlsPipeTests.Register(runner, ktls);
