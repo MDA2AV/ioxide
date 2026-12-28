@@ -60,17 +60,20 @@ internal static class H3UnansweredTests
                 rig.AssertOpen();
             });
 
-            runner.Test($"{form}: a handler that answers at once leaves no stream in use", () =>
+            foreach (bool throws in new[] { false, true })
             {
-                var rig = new Rig(stack, reader, writer) { AtOnce = true };
-                for (int i = 0; i < 3; i++)
+                runner.Test($"{form}: a handler that {(throws ? "throws" : "answers")} at once leaves no stream in use", () =>
                 {
-                    long stream = rig.Ask();
-                    AssertInUse(rig.Quic, $"request {i}");
-                    Assert.True(rig.Quic.Sent.Any(s => s.StreamId == stream && s.Fin), $"control: request {i} was not answered");
-                }
-                rig.AssertOpen();
-            });
+                    var rig = new Rig(stack, reader, writer) { AtOnce = true, Throws = throws };
+                    for (int i = 0; i < 3; i++)
+                    {
+                        long stream = rig.Ask();
+                        AssertInUse(rig.Quic, $"request {i}");
+                        Assert.True(rig.Quic.Sent.Any(s => s.StreamId == stream && s.Fin), $"control: request {i} was not answered");
+                    }
+                    rig.AssertOpen();
+                });
+            }
         }
 
         foreach (string form in new[] { "a handler that returns", "a handler that answers at once", "a handler that awaits", "a body reader" })
@@ -166,11 +169,12 @@ internal static class H3UnansweredTests
         quic.SignalDataArrived();
     }
 
-    /// <summary>A connection whose handlers wait until the test tells each how to end, or answer at once.</summary>
+    /// <summary>A connection whose handlers wait until the test tells each how to end, or answer or throw at once.</summary>
     private sealed class Rig
     {
         public readonly RecordingQuic Quic = new();
         public bool AtOnce;
+        public bool Throws;   // out of the call itself, with no task to carry it
         private readonly Dictionary<long, TaskCompletionSource<string>> _running = [];
         private readonly Task _run;
         private readonly bool _withReader;
@@ -221,19 +225,23 @@ internal static class H3UnansweredTests
 
         private Task<string> Wait(long stream) => AtOnce ? Task.FromResult("") : (_running[stream] = new TaskCompletionSource<string>()).Task;
 
-        private async ValueTask<T> Whole<T>(long stream, Func<byte[], T> answer) => await Wait(stream) switch
+        private static InvalidOperationException Failed() => new("the handler failed, for the test");
+
+        private ValueTask<T> Whole<T>(long stream, Func<byte[], T> answer) => Throws ? throw Failed() : Answer(stream, answer);
+
+        private async ValueTask<T> Answer<T>(long stream, Func<byte[], T> answer) => await Wait(stream) switch
         {
-            "throws" => throw new InvalidOperationException("the handler failed, for the test"),
+            "throws" => throw Failed(),
             "answers null" => default!,
             "returns a large body" => answer(new byte[5000]),
             _ => answer("ok"u8.ToArray()),
         };
 
         private ValueTask Managed(Http3ResponseWriter writer)
-            => Streamed(writer.StreamId, () => writer.WriteHeaders(new Http3Response { Status = 200 }), writer.CompleteAsync, reset: null);
+            => Throws ? throw Failed() : Streamed(writer.StreamId, () => writer.WriteHeaders(new Http3Response { Status = 200 }), writer.CompleteAsync, reset: null);
 
         private ValueTask Native(Nghttp3ResponseWriter writer)
-            => Streamed(writer.StreamId, () => writer.WriteHeaders(new Nghttp3Response { Status = 200 }), writer.CompleteAsync, () => writer.ResetStreamAsync());
+            => Throws ? throw Failed() : Streamed(writer.StreamId, () => writer.WriteHeaders(new Nghttp3Response { Status = 200 }), writer.CompleteAsync, () => writer.ResetStreamAsync());
 
         private async ValueTask Streamed(long stream, Action writeHeaders, Func<ValueTask> complete, Func<ValueTask>? reset)
         {
@@ -252,7 +260,7 @@ internal static class H3UnansweredTests
             }
             if (how.Contains("throws"))
             {
-                throw new InvalidOperationException("the handler failed, for the test");
+                throw Failed();
             }
             if (how is "completes" or "resets")
             {
