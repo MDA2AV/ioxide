@@ -104,6 +104,11 @@ for (int id = 0; id < threads.Length; id++)
                 {
                     conn.SendStream(delivery.StreamId, delivery.AsSpan(), fin: delivery.Fin);
                 }
+                else if (delivery.Kind == QuicStreamEvent.Reset)
+                {
+                    // Cut short: the echo ends too, or the stream would stay open for good.
+                    conn.ResetStream(delivery.StreamId, delivery.AppError);
+                }
                 conn.ReturnBuffer(in delivery);
             }
 

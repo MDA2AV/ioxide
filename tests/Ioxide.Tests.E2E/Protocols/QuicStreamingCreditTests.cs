@@ -134,6 +134,7 @@ internal static class QuicStreamingCreditTests
                         obs.Add(item.Len);
                         if (++items <= 2)
                         {
+                            conn.SetStreamInUse(item.StreamId, true);   // a mark of its own, which has no say in this
                             conn.SetStreamPaced(item.StreamId, items == 1);
                         }
                         if (item.Fin)
@@ -179,6 +180,8 @@ internal static class QuicStreamingCreditTests
                     if (item.Kind == QuicStreamEvent.Data && paced.Add(item.StreamId))
                     {
                         conn.SetStreamPaced(item.StreamId, true);
+                        conn.SetStreamInUse(item.StreamId, true);   // a mark of its own, and gone again: the stream stays paced
+                        conn.SetStreamInUse(item.StreamId, false);
                     }
                     else if (item.Kind == QuicStreamEvent.Data && item.StreamId == last)
                     {

@@ -20,13 +20,14 @@ public unsafe partial class QuicEngineConnection
         public long End;       // queued up to this offset
         public bool Fin;       // fin follows the last queued byte
         public bool FinSent;
+        public bool AnswersWhole;   // the peer's fin was in when ours was queued
         public bool Dead;      // reset/refused: stop feeding; chunks freed at stream close
         public bool Pending;   // in the replay list
 
         public void Reset()
         {
             Base = Sent = End = 0;
-            Fin = FinSent = Dead = Pending = false;
+            Fin = FinSent = AnswersWhole = Dead = Pending = false;
         }
     }
 
@@ -75,9 +76,10 @@ public unsafe partial class QuicEngineConnection
             return;
         }
 
+        bool answersWhole = false;
         if (fin)
         {
-            SettleResponse(streamId);
+            answersWhole = SettleResponse(streamId);
             if (!_inEngineCycle)
             {
                 ApplyKeepAlive();
@@ -103,6 +105,7 @@ public unsafe partial class QuicEngineConnection
             _outRetained += data.Length;
         }
         os.Fin |= fin;
+        os.AnswersWhole |= answersWhole;
 
         if (_outRetained >= _maxSendRetention)
         {
@@ -203,6 +206,26 @@ public unsafe partial class QuicEngineConnection
             return -1;
         }
         return Ngtcp2.iq_conn_open_uni(_conn);
+    }
+
+    /// <inheritdoc />
+    public override bool SetStreamInUse(long streamId, bool inUse)
+    {
+        if (_closed)
+        {
+            return false;
+        }
+        if (Ngtcp2.iq_conn_set_stream_in_use(_conn, streamId, inUse ? 1 : 0) == 0)
+        {
+            return true;
+        }
+
+        // Its place just went back to the peer, which nothing would tell off-cycle: the peer may have nothing left to send.
+        if (!inUse && !_inEngineCycle)
+        {
+            FlushConnection();
+        }
+        return false;
     }
 
     /// <summary>Stop auto-crediting this stream's receive window; the app credits via

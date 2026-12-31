@@ -155,7 +155,7 @@ public sealed class Http3ResponseWriter : IBufferWriter<byte>
     /// connection is gone, as a TCP pipe writer reports a closed peer: nothing written from then on
     /// reaches anyone.
     /// </returns>
-    public ValueTask<FlushResult> FlushAsync() => FlushCore(fin: false);
+    public ValueTask<FlushResult> FlushAsync() => _completed ? new(PeerGone) : FlushCore(fin: false);
 
     /// <summary>The peer will read no more of this stream: from here on nothing is sent on it.</summary>
     internal void OnPeerGone() => _gone = true;

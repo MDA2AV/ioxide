@@ -93,8 +93,8 @@ internal static class QuicDeferredFaultTests
         {
             // The other way a fault is recorded, and the only one that needs no user code to throw:
             // OnStreamData drops the delivery and writes "recv queue overflow" into the same field.
-            // The handler parks without ever reading, so the 256-entry queue fills and the peer's
-            // 257th single-byte STREAM frame overflows it.
+            // The handler parks without ever reading, so the 512-entry queue fills and the peer's
+            // 513th single-byte STREAM frame overflows it.
             (string certPath, string keyPath) = TestCert.Ensure();
             var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8));
 
@@ -110,12 +110,12 @@ internal static class QuicDeferredFaultTests
                 client.Connect();
                 Assert.True(client.CompleteHandshake(timeoutMs: 5000), "handshake did not complete");
 
-                int frames = client.SendSingleByteFrames(600, timeoutMs: 20_000);
+                int frames = client.SendSingleByteFrames(1_000, timeoutMs: 20_000);
 
                 // Vacuity guard: a client that gave up at 40 frames proves nothing about a queue of
-                // 256, and "the connection closed" would still be true - for the wrong reason.
-                Assert.True(frames > 256,
-                    $"only {frames} frames reached the server, which cannot have overflowed a 256-entry queue");
+                // 512, and "the connection closed" would still be true - for the wrong reason.
+                Assert.True(frames > 512,
+                    $"only {frames} frames reached the server, which cannot have overflowed a 512-entry queue");
 
                 Assert.True(client.WaitForClose(timeoutMs: 5000),
                     "an overflowed recv queue must close the connection with a CONNECTION_CLOSE - the "

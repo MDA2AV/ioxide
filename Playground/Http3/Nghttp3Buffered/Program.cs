@@ -44,6 +44,7 @@ Env.OverrideQuic(ref quicPort, ref reactors);
 
 // ── QuicEngine: the per-endpoint QUIC/TLS state, shared by every connection ───────────────────
 uint cidLength = 8;                            // connection-id length this endpoint mints (1..20)
+int openHandshakesBeforeRetry = 128;           // open handshakes per reactor before a new client has to prove its address; 0 = always
 
 // ── QuicOptions: the listener ─────────────────────────────────────────────────────────────────
 int readTimeoutMs = 60_000;                    // close a connection whose peer is silent this long; 0 = off
@@ -76,7 +77,10 @@ Env.OverrideTlsCert(ref certOverride, ref keyOverride);
 
 (string certPath, string keyPath) = QuicCert.Ensure(certOverride, keyOverride);
 
-using var engine = new QuicEngine(certPath, keyPath, cidLength, alpn: ["h3"]);
+using var engine = new QuicEngine(certPath, keyPath, cidLength, alpn: ["h3"])
+{
+    OpenHandshakesBeforeRetry = openHandshakesBeforeRetry,
+};
 
 var config = new ServerConfig
 {
