@@ -122,6 +122,7 @@ public sealed partial class Nghttp3Connection
             }
             else
             {
+                _quicConnection.SetStreamInUse(streamId, true);
                 _ = CompleteBufferedAsync(pending, request);
             }
         }
@@ -145,6 +146,7 @@ public sealed partial class Nghttp3Connection
         }
 
         await new ReactorSwitch(Reactor);   // back on the reactor, wherever the handler finished
+        _quicConnection.SetStreamInUse(request.StreamId, false);
         request.HandlerDone = true;
         RetireBody(request);
 

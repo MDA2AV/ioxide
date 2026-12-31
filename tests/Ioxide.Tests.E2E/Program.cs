@@ -72,6 +72,8 @@ internal static class Program
         QuicUnansweredStreamTests.Register(runner);
         QuicDeferredFaultTests.Register(runner);
         QuicStreamAllowanceTests.Register(runner);
+        QuicStreamsInUseTests.Register(runner);
+        H3UnansweredTests.Register(runner);
         QuicSendStreamTests.Register(runner);
         QuicTimerTests.Register(runner);
         QuicSniHostileTests.Register(runner);
