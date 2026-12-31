@@ -246,7 +246,8 @@ static nghttp3_ssize ih3_read_body_streamed(nghttp3_conn *conn, int64_t stream_i
 /* ---- API -------------------------------------------------------------------------------- */
 
 static ih3_conn *ih3_new(ih3_callbacks cbs, void *user, int server,
-                         uint64_t qpack_max_dtable_capacity, uint64_t qpack_blocked_streams)
+                         uint64_t qpack_max_dtable_capacity, uint64_t qpack_blocked_streams,
+                         uint64_t max_field_section_size)
 {
     ih3_conn *c = calloc(1, sizeof(*c));
     if (c == NULL) {
@@ -275,6 +276,10 @@ static ih3_conn *ih3_new(ih3_callbacks cbs, void *user, int server,
      * on an unacknowledged insertion. */
     settings.qpack_max_dtable_capacity = (size_t)qpack_max_dtable_capacity;
     settings.qpack_blocked_streams     = (size_t)qpack_blocked_streams;
+    if (server) {
+        /* Told to the client. Past it nghttp3 gives the stream up, through ih3_cb_abort_stream. */
+        settings.max_field_section_size = max_field_section_size;
+    }
 
     int rv = server
         ? nghttp3_conn_server_new(&c->conn, &callbacks, &settings, nghttp3_mem_default(), c)
@@ -287,15 +292,16 @@ static ih3_conn *ih3_new(ih3_callbacks cbs, void *user, int server,
 }
 
 ih3_conn *ih3_server_new(ih3_callbacks cbs, void *user,
-                         uint64_t qpack_max_dtable_capacity, uint64_t qpack_blocked_streams)
+                         uint64_t qpack_max_dtable_capacity, uint64_t qpack_blocked_streams,
+                         uint64_t max_field_section_size)
 {
-    return ih3_new(cbs, user, 1, qpack_max_dtable_capacity, qpack_blocked_streams);
+    return ih3_new(cbs, user, 1, qpack_max_dtable_capacity, qpack_blocked_streams, max_field_section_size);
 }
 
 /* Client conn (test drivers): same event surface, requests out instead of responses. */
 ih3_conn *ih3_client_new(ih3_callbacks cbs, void *user)
 {
-    return ih3_new(cbs, user, 0, 0, 0);   /* test drivers: no decode-side dynamic table */
+    return ih3_new(cbs, user, 0, 0, 0, 0);   /* test drivers: no decode-side dynamic table */
 }
 
 void ih3_free(ih3_conn *c)

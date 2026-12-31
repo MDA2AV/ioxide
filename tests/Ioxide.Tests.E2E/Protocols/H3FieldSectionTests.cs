@@ -1,4 +1,5 @@
 using System.Text;
+using ioxide;
 using ioxide.http3;
 using ioxide.nghttp3;
 using static Ioxide.Tests.H3ErrorCodeTests;
@@ -198,32 +199,52 @@ internal static class H3FieldSectionTests
             }
         });
 
-        runner.Test("http3/fields: trailers longer than MaxHeaderListSize have their stream reset under its handler, whose read fails", () =>
+        foreach (string stack in new[] { "http3", "nghttp3" })
         {
-            var quic = new RecordingQuic();
-            string outcome = "never ended";
-            Task run = new Http3Connection(quic, new Http3Options { MaxHeaderListSize = 1000 }).RunAsync(async (_, body) =>
+            bool native = stack == "nghttp3";
+            runner.Test($"{stack}/fields: trailers past MaxHeaderListSize have their stream reset under its handler, whose read fails, and the connection serves on", () =>
             {
-                try
+                var quic = new RecordingQuic();
+                var bodies = new List<string>();
+                async ValueTask Drain(long stream, Func<ValueTask<ReadOnlyMemory<byte>>> read)
                 {
-                    while (!(await body.ReadAsync()).IsEmpty)
+                    try
                     {
+                        while (!(await read()).IsEmpty)
+                        {
+                        }
+                        bodies.Add($"{stream} whole");
                     }
-                    outcome = "read the body to its end";
+                    catch (IOException)
+                    {
+                        bodies.Add($"{stream} failed");
+                    }
                 }
-                catch (IOException)
-                {
-                    outcome = "failed";
-                }
-                return Http3Response.Text("ok");
-            });
-            Feed(quic, 0, [.. Headers(Get), 0x00, 0x05, .. "hello"u8], fin: false);
-            Feed(quic, 0, Headers(Field("x-a", new string('v', 1000))), fin: true);
-            quic.MarkClosed();
+                Task run = native
+                    ? new Nghttp3Connection(quic, new Nghttp3Options { MaxHeaderListSize = 1000 }).RunAsync(async (request, body) =>
+                    {
+                        await Drain(request.StreamId, body.ReadAsync);
+                        return Nghttp3Response.Text("ok");
+                    })
+                    : new Http3Connection(quic, new Http3Options { MaxHeaderListSize = 1000 }).RunAsync(async (request, body) =>
+                    {
+                        await Drain(request.StreamId, body.ReadAsync);
+                        return Http3Response.Text("ok");
+                    });
 
-            AssertOnlyReset(quic, run, stream: 0);
-            Assert.Equal("failed", outcome);
-        });
+                byte[] Upload(int trailers) => [.. Headers(Get), 0x00, 0x05, .. "hello"u8, .. Headers(Field("x-a", new string('v', trailers - 3 - 32)))];
+                Feed(quic, 0, Upload(trailers: 1100), fin: true);
+                foreach ((long stream, ulong code) in quic.Resets.ToArray())
+                {
+                    Assert.True(quic.EnqueueStreamEvent(stream, QuicStreamEvent.StopSending, code), "the recv ring rejected the item");   // as the engine does for a reset
+                }
+                Feed(quic, 4, Upload(trailers: 1000), fin: true);
+
+                Assert.True(bodies.SequenceEqual(["0 failed", "4 whole"]), $"the bodies ended: {string.Join(", ", bodies)}");
+                quic.MarkClosed();
+                AssertOnlyReset(quic, run, stream: 0);
+            });
+        }
 
         runner.Test("http3/fields: a value of 300,000 bytes is served under a limit of 400,000", () =>
         {
@@ -238,7 +259,8 @@ internal static class H3FieldSectionTests
     private static void AssertOnlyReset(RecordingQuic quic, Task run, long stream)
     {
         Assert.True(run.IsCompletedSuccessfully && quic.ClosedWith is null, $"the connection ended: {run.Status}, 0x{quic.ClosedWith:x}");
-        Assert.True(quic.Resets.SequenceEqual([(stream, H3ExcessiveLoad)]), $"expected stream {stream} alone reset with H3_EXCESSIVE_LOAD, got [{string.Join(", ", quic.Resets)}]");
+        // Distinct, as nghttp3 gives up the two directions of a stream one by one, and each time both are reset.
+        Assert.True(quic.Resets.Distinct().SequenceEqual([(stream, H3ExcessiveLoad)]), $"expected stream {stream} alone reset with H3_EXCESSIVE_LOAD, got [{string.Join(", ", quic.Resets)}]");
     }
 
     /// <summary>Serve over <paramref name="quic"/> and list the streams the handler was handed. A limit of 0 is the default.</summary>

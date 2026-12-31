@@ -39,7 +39,7 @@ internal static unsafe class Nghttp3
 
     /// <summary>Create the server-side nghttp3 connection; request events fire through
     /// <paramref name="callbacks"/> with <paramref name="user"/> passed back. 0 on failure.</summary>
-    [DllImport(Lib)] internal static extern nint ih3_server_new(Callbacks callbacks, void* user, ulong qpackMaxDtableCapacity, ulong qpackBlockedStreams);
+    [DllImport(Lib)] internal static extern nint ih3_server_new(Callbacks callbacks, void* user, ulong qpackMaxDtableCapacity, ulong qpackBlockedStreams, ulong maxFieldSectionSize);
 
     /// <summary>Free the connection and every live stream's retained state (queued response
     /// bodies included). Null-tolerant.</summary>
