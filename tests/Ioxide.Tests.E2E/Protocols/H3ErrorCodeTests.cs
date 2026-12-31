@@ -507,6 +507,32 @@ internal static class H3ErrorCodeTests
             ClosedWith ??= applicationErrorCode;
             MarkClosed();   // what the real engine does: parked reads resume with a closed snapshot
         }
+
+        /// <summary>The connection holds all it is willing to of what the peer has not acknowledged.</summary>
+        public bool Full;
+
+        public override bool CanQueueSend => !Full;
+
+        /// <summary>The streams the h3 layer still works on, and those it was done with once more than it had them in use.</summary>
+        public readonly HashSet<long> InUse = [];
+        public readonly List<long> UnmarkedTwice = [];
+
+        /// <summary>The streams that have closed. As with the engine, one of them can't be marked any more.</summary>
+        public readonly HashSet<long> Gone = [];
+
+        public override bool SetStreamInUse(long streamId, bool inUse)
+        {
+            bool gone = Gone.Contains(streamId);
+            if (inUse && !gone)
+            {
+                InUse.Add(streamId);
+            }
+            else if (!inUse && !InUse.Remove(streamId))
+            {
+                UnmarkedTwice.Add(streamId);
+            }
+            return !gone;
+        }
     }
 
     /// <summary>
