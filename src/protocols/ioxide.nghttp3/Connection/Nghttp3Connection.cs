@@ -54,6 +54,9 @@ public sealed partial class Nghttp3Connection : IDisposable
     // RFC 9114 H3_EXCESSIVE_LOAD: what a request whose assembled body passed MaxRequestBytes is reset with.
     private const ulong H3ExcessiveLoad = 0x107;
 
+    // RFC 9114 H3_MESSAGE_ERROR: what a malformed request that nghttp3 lets through is reset with.
+    private const ulong H3MessageError = 0x10e;
+
     // What the peer must be told, or null when there is nothing to tell it. Deliberately NOT
     // _protocolFailed: that flag also means "stop looping", and TearDownStreamed sets it on a
     // perfectly clean streamed response purely to unpark waiters. A connection that dies without a
@@ -298,7 +301,11 @@ public sealed partial class Nghttp3Connection : IDisposable
         long qpackDecoderStreamId = _quicConnection.OpenUniStream();
         if (controlStreamId < 0 || qpackEncoderStreamId < 0 || qpackDecoderStreamId < 0)
         {
-            Console.Error.WriteLine("[ioxide.nghttp3] IOX-NGH3-005 failed to open control/QPACK uni streams");
+            // An ended connection opens none: its handshake failed, most often, which any client can bring about.
+            if (!_quicConnection.IsClosed)
+            {
+                Console.Error.WriteLine("[ioxide.nghttp3] IOX-NGH3-005 failed to open control/QPACK uni streams");
+            }
             return false;
         }
 
@@ -326,7 +333,7 @@ public sealed partial class Nghttp3Connection : IDisposable
         };
 
         _nghttp3Handle = Nghttp3.ih3_server_new(callbacks, (void*)GCHandle.ToIntPtr(_self),
-            (ulong)_options.QpackDynamicTableCapacity, (ulong)_options.QpackBlockedStreams);
+            (ulong)_options.QpackDynamicTableCapacity, (ulong)_options.QpackBlockedStreams, (ulong)_options.MaxHeaderListSize);
         if (_nghttp3Handle == 0)
         {
             Console.Error.WriteLine("[ioxide.nghttp3] IOX-NGH3-004 engine init failed");
