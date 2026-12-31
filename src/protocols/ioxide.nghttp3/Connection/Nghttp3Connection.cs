@@ -51,7 +51,7 @@ public sealed partial class Nghttp3Connection : IDisposable
     // RFC 9114 H3_GENERAL_PROTOCOL_ERROR: what a connection that did not negotiate h3 is refused with.
     private const ulong H3GeneralProtocolError = 0x101;
 
-    // RFC 9114 H3_EXCESSIVE_LOAD: what a request whose fields or assembled body passed their limit is reset with.
+    // RFC 9114 H3_EXCESSIVE_LOAD: what a request whose assembled body passed MaxRequestBytes is reset with.
     private const ulong H3ExcessiveLoad = 0x107;
 
     // RFC 9114 H3_MESSAGE_ERROR: what a malformed request that nghttp3 lets through is reset with.
@@ -268,11 +268,10 @@ public sealed partial class Nghttp3Connection : IDisposable
         {
             request.Pooled = false;
             request.StreamId = streamId;
-            request.FieldsLeft = _options.MaxHeaderListSize;
 
             return request;
         }
-        return new Nghttp3Request { StreamId = streamId, FieldsLeft = _options.MaxHeaderListSize };
+        return new Nghttp3Request { StreamId = streamId };
     }
 
     // Legal exactly when the valid-until-return contract has ended (sync: handler returned;
@@ -334,7 +333,7 @@ public sealed partial class Nghttp3Connection : IDisposable
         };
 
         _nghttp3Handle = Nghttp3.ih3_server_new(callbacks, (void*)GCHandle.ToIntPtr(_self),
-            (ulong)_options.QpackDynamicTableCapacity, (ulong)_options.QpackBlockedStreams);
+            (ulong)_options.QpackDynamicTableCapacity, (ulong)_options.QpackBlockedStreams, (ulong)_options.MaxHeaderListSize);
         if (_nghttp3Handle == 0)
         {
             Console.Error.WriteLine("[ioxide.nghttp3] IOX-NGH3-004 engine init failed");

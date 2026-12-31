@@ -493,7 +493,7 @@ reactor.QuicHandle = async conn =>
       picotls, statically linked; the only system dependency is <code>libcrypto.so.3</code>.
       Exports <code>iq_*</code>: engine/accept/read/write, uni-stream open, ALPN, expiry.
       Built by <code>scripts/build-ngtcp2-native.sh</code>.</li>
-      <li><code>libioxide_nghttp3.so</code> (~244&nbsp;KB) - nghttp3, statically linked, zero external
+      <li><code>libioxide_nghttp3.so</code> (~260&nbsp;KB) - nghttp3, statically linked, zero external
       dependencies (it does no I/O and no crypto). Exports <code>ih3_*</code>: conn create/bind,
       read_stream, submit_response, writev, shutdown/close. Built by
       <code>scripts/build-nghttp3-native.sh</code>.</li>
