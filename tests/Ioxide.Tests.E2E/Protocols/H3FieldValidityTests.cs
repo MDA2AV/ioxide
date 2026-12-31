@@ -1,3 +1,4 @@
+using ioxide;
 using ioxide.http3;
 using static Ioxide.Tests.H3ErrorCodeTests;
 using static Ioxide.Tests.H3FieldSectionTests;
@@ -63,7 +64,7 @@ internal static class H3FieldValidityTests
             ("a :scheme with more behind it", [Method, .. SchemeName, 9, .. "https://a"u8, Path, .. Authority]),
             ("a slash in :authority", [Method, Scheme, Path, 0x50, 3, .. "a/b"u8]),
             ("a userinfo in :authority", [Method, Scheme, Path, 0x50, 3, .. "u@h"u8]),
-            ("a space in host", [.. Get, .. Field("host", "a b")]),
+            ("a space in host", [Method, Scheme, Path, .. Field("host", "a b")]),
             ("a repeated host", [.. Get, .. Field("host", "localhost"), .. Field("host", "localhost")]),
             ("a host that is not the :authority", [.. Get, .. Field("host", "evil")]),
             ("a host that is only the start of the :authority", [.. Get, .. Field("host", "local")]),
@@ -110,6 +111,7 @@ internal static class H3FieldValidityTests
                     var quic = new RecordingQuic();
                     List<string> served = Serve(quic, reader, out Task run, native: true);
                     Feed(quic, 0, Headers(section), fin: true);
+                    Assert.True(quic.EnqueueStreamEvent(0, QuicStreamEvent.Closed, H3MessageError), "the recv ring rejected the item");   // its request object serves stream 4
                     Feed(quic, 4, Headers([.. Get, .. Field("host", "localhost")]), fin: true);
                     Feed(quic, 8, Headers([Method, Scheme, Path, 0x50, 9, .. "[::1]:443"u8]), fin: true);   // the host before it is not its own
                     quic.MarkClosed();
