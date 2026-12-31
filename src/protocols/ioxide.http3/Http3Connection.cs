@@ -64,7 +64,6 @@ public sealed partial class Http3Connection
     // Request streams whose body arrived whole, kept for the next stream; capped, so a burst leaves little behind.
     private readonly Stack<ReqStream> _reqPool = new();
     private const int MaxPooledRequests = 32;
-
     private readonly List<long> _ready = [];
     private readonly List<Http3BodyReader> _bodyWakes = [];
 
@@ -749,7 +748,6 @@ public sealed partial class Http3Connection
             }
             else
             {
-                _quicConnection.SetStreamInUse(sid, true);
                 _ = CompleteBufferedAsync(pending, rs);
             }
         }
@@ -775,24 +773,28 @@ public sealed partial class Http3Connection
         {
             return;
         }
-        if (SubmitAnswer(rs.Request.StreamId, resp))
-        {
-            _quicConnection.SetStreamInUse(rs.Request.StreamId, false);
-        }
+        SubmitAnswer(rs.Request.StreamId, resp);
         StopReadingIfAnsweredEarly(rs);
         Recycle(rs);
     }
 
     // A null answer has sent nothing, so it gets what a handler that threw gets.
-    private bool SubmitAnswer(long streamId, Http3Response resp)
-        => resp is null ? AnswerNull(streamId) : Submit(streamId, resp);
+    private void SubmitAnswer(long streamId, Http3Response resp)
+    {
+        if (resp is null)
+        {
+            AnswerNull(streamId);
+            return;
+        }
+        Submit(streamId, resp);
+    }
 
     // Out of line, as only a handler that answered null comes here.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool AnswerNull(long streamId)
+    private void AnswerNull(long streamId)
     {
         Console.Error.WriteLine($"[ioxide.http3] IOX-H3-001 request handler faulted: {new NullReferenceException().Message}");
-        return Submit(streamId, new Http3Response { Status = 500 });
+        Submit(streamId, new Http3Response { Status = 500 });
     }
 
     /// <summary>Back for the next stream once the handler is done and the response submitted.</summary>
@@ -846,12 +848,12 @@ public sealed partial class Http3Connection
 
     // Encode and send one response: its HEADERS frame and DATA frame header, then its body, in one
     // SendStream call when the body is small - the engine copies into its retention chunks either way.
-    // False when some of it has to wait: its stream stays in use until that is sent.
-    private bool Submit(long streamId, Http3Response resp)
+    private void Submit(long streamId, Http3Response resp)
     {
         if (resp.HeadIsValid)
         {
-            return SendSubmitted(streamId, resp, resp.EncodedHead!, resp.EncodedHeadLen);
+            SendSubmitted(streamId, resp, resp.EncodedHead!, resp.EncodedHeadLen);
+            return;
         }
 
         byte[] fields = Qpack.EncodeResponseFields(resp, out int fieldsLen);
@@ -908,19 +910,19 @@ public sealed partial class Http3Connection
         resp.EncodedForBodyLength = resp.Body.Length;
         ArrayPool<byte>.Shared.Return(head);
 
-        return SendSubmitted(streamId, resp, resp.EncodedHead, w);
+        SendSubmitted(streamId, resp, resp.EncodedHead, w);
     }
 
     // Small bodies ride WITH the head in one send: a second SendStream costs a trip through the QUIC
     // send path, more than copying a few hundred bytes does. Large bodies still go on their own.
     private const int InlineBodyLimit = 4 * 1024;
 
-    private bool SendSubmitted(long streamId, Http3Response resp, byte[] head, int headLen)
+    private void SendSubmitted(long streamId, Http3Response resp, byte[] head, int headLen)
     {
         if (resp.Body.Length == 0)
         {
             _quicConnection.SendStream(streamId, head.AsSpan(0, headLen), fin: true);
-            return true;
+            return;
         }
 
         if (resp.Body.Length <= InlineBodyLimit)
@@ -931,11 +933,11 @@ public sealed partial class Http3Connection
             resp.Body.Span.CopyTo(one.AsSpan(headLen));
             _quicConnection.SendStream(streamId, one.AsSpan(0, total), fin: true);
             ArrayPool<byte>.Shared.Return(one);
-            return true;
+            return;
         }
 
         _quicConnection.SendStream(streamId, head.AsSpan(0, headLen), fin: false);
-        return SendBody(streamId, resp.Body);
+        SendBody(streamId, resp.Body);
     }
 
     // A large body goes in pieces while the connection takes them, and the rest as acks free
@@ -951,19 +953,17 @@ public sealed partial class Http3Connection
 
     private readonly Queue<PendingBody> _pendingBodies = new();
 
-    private bool SendBody(long streamId, ReadOnlyMemory<byte> body)
+    private void SendBody(long streamId, ReadOnlyMemory<byte> body)
     {
         if (_pendingBodies.Count == 0)
         {
             body = SendWhileCapacity(streamId, body);
             if (body.IsEmpty)
             {
-                return true;
+                return;
             }
         }
         _pendingBodies.Enqueue(new PendingBody(streamId, body));   // after the ones already waiting
-        _quicConnection.SetStreamInUse(streamId, true);
-        return false;
     }
 
     private ReadOnlyMemory<byte> SendWhileCapacity(long streamId, ReadOnlyMemory<byte> body)
@@ -987,7 +987,6 @@ public sealed partial class Http3Connection
                 return;   // at the high-water again: the next capacity signal carries on
             }
             _pendingBodies.Dequeue();
-            _quicConnection.SetStreamInUse(next.StreamId, false);
         }
     }
 

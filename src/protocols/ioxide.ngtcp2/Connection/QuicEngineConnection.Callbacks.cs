@@ -58,7 +58,6 @@ public unsafe partial class QuicEngineConnection
         {
             c.SettleResponse(streamId);
             c.PurgeOutStream(streamId);
-            c.ReturnStreamPlace(streamId);
             c.EnqueueLifecycle(streamId, QuicStreamEvent.Closed, appError);
             c.OnStreamClosed(streamId, appError);
         }

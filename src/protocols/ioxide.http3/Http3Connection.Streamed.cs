@@ -74,7 +74,6 @@ public sealed partial class Http3Connection
                 writer.OnPeerGone();
             }
             _writers[rs.Request.StreamId] = writer;
-            _quicConnection.SetStreamInUse(rs.Request.StreamId, true);
             _ = ServeAsync(handler, rs, writer);
         }
         _ready.Clear();
@@ -102,7 +101,6 @@ public sealed partial class Http3Connection
         finally
         {
             _writers.Remove(writer.StreamId);
-            _quicConnection.SetStreamInUse(writer.StreamId, false);
             _writerPool.Push(writer);
             Recycle(rs);
         }
