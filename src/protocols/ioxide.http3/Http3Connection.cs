@@ -64,7 +64,6 @@ public sealed partial class Http3Connection
     // Request streams whose body arrived whole, kept for the next stream; capped, so a burst leaves little behind.
     private readonly Stack<ReqStream> _reqPool = new();
     private const int MaxPooledRequests = 32;
-
     private readonly List<long> _ready = [];
     private readonly List<Http3BodyReader> _bodyWakes = [];
 

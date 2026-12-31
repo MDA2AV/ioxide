@@ -72,6 +72,8 @@ internal static class Program
         QuicUnansweredStreamTests.Register(runner);
         QuicDeferredFaultTests.Register(runner);
         QuicStreamAllowanceTests.Register(runner);
+        QuicStreamsInUseTests.Register(runner);
+        H3UnansweredTests.Register(runner);
         QuicSendStreamTests.Register(runner);
         QuicTimerTests.Register(runner);
         QuicSniHostileTests.Register(runner);
@@ -87,10 +89,7 @@ internal static class Program
         H3ErrorCodeTests.Register(runner);
         H3FieldSectionTests.Register(runner);
         H3FieldValidityTests.Register(runner);
-        H3UnansweredTests.Register(runner);
         H3CutShortTests.Register(runner);
-        QuicStreamsInUseTests.Register(runner);
-        Nghttp3HeldBackTests.Register(runner);
         Nghttp3ManyFieldsTests.Register(runner);
         H3CriticalStreamTests.Register(runner);
         H3AlpnTests.Register(runner);

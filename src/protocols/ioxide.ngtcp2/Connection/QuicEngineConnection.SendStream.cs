@@ -208,6 +208,26 @@ public unsafe partial class QuicEngineConnection
         return Ngtcp2.iq_conn_open_uni(_conn);
     }
 
+    /// <inheritdoc />
+    public override bool SetStreamInUse(long streamId, bool inUse)
+    {
+        if (_closed)
+        {
+            return false;
+        }
+        if (Ngtcp2.iq_conn_set_stream_in_use(_conn, streamId, inUse ? 1 : 0) == 0)
+        {
+            return true;
+        }
+
+        // Its place just went back to the peer, which nothing would tell off-cycle: the peer may have nothing left to send.
+        if (!inUse && !_inEngineCycle)
+        {
+            FlushConnection();
+        }
+        return false;
+    }
+
     /// <summary>Stop auto-crediting this stream's receive window; the app credits via
     /// <see cref="ConsumeStreamData"/> as it consumes (the streaming-body backpressure seam). Once the
     /// stream has started: on one whose first byte is still to come it does nothing.</summary>

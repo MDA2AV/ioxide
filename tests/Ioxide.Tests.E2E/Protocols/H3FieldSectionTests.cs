@@ -270,7 +270,7 @@ internal static class H3FieldSectionTests
     /// <summary>One read of its own, which the run loop serves before this returns.</summary>
     internal static void Feed(RecordingQuic quic, long stream, byte[] bytes, bool fin)
     {
-        quic.Deliver(stream, bytes, fin);
+        Assert.True(quic.EnqueueStreamData(stream, bytes, fin), "the recv ring rejected the item");
         quic.SignalDataArrived();
     }
 
