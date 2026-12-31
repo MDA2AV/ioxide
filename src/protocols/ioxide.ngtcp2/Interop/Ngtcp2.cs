@@ -199,8 +199,8 @@ internal static unsafe class Ngtcp2
     [DllImport(Lib)] internal static extern long  iq_conn_open_uni(nint conn);
     [DllImport(Lib)] internal static extern void  iq_conn_set_stream_paced(nint conn, long streamId, int on);
     [DllImport(Lib)] internal static extern void  iq_conn_consume(nint conn, long streamId, ulong n);
-    /// <summary>Lets the peer open more bidirectional streams. A stream that closes doesn't by itself.</summary>
-    [DllImport(Lib)] internal static extern void  iq_conn_extend_max_streams_bidi(nint conn, ulong n);
+    /// <summary>0, or -1 when the stream is gone: unmarked then, it has just given its place back to the peer.</summary>
+    [DllImport(Lib)] internal static extern int   iq_conn_set_stream_in_use(nint conn, long streamId, int on);
     [DllImport(Lib)] internal static extern nuint iq_conn_get_alpn(nint conn, byte* buf, nuint bufLen);
 
     // --- client side (ioxide.httpclient / QuicClientEngine) ---------------------------------

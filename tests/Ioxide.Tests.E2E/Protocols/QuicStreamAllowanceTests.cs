@@ -241,9 +241,9 @@ internal static class QuicStreamAllowanceTests
             Assert.Equal(1, Volatile.Read(ref obs.Connections));
         });
 
-        runner.Test("quic client: closed bidi streams return allowance - one connection takes 1064 streams the server opens (window 1024)", () =>
+        foreach ((bool uni, int streams, int window) in new[] { (false, 1064, 1024), (true, 130, 100) })
+        runner.Test($"quic client: closed {(uni ? "uni" : "bidi")} streams return allowance - one connection takes {streams} streams the server opens (window {window})", () =>
         {
-            const int Streams = 1064;
             const int MaxInFlight = 32;
             int opened = 0;
             var all = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -259,10 +259,10 @@ internal static class QuicStreamAllowanceTests
                     Task? opening = null;
                     async Task OpenAll()
                     {
-                        while (opened < Streams)
+                        while (opened < streams)
                         {
                             long sid;
-                            while (opened < Streams && opened - closed < MaxInFlight && (sid = ((QuicEngineConnection)conn).OpenBidiStream()) >= 0)
+                            while (opened < streams && opened - closed < MaxInFlight && (sid = uni ? conn.OpenUniStream() : ((QuicEngineConnection)conn).OpenBidiStream()) >= 0)
                             {
                                 conn.SendStream(sid, "a"u8, fin: true);
                                 opened++;
@@ -274,7 +274,7 @@ internal static class QuicStreamAllowanceTests
                     return ForEachDelivery(conn, item =>
                     {
                         opening ??= OpenAll();
-                        closed += item.Kind == QuicStreamEvent.Closed ? 1 : 0;
+                        closed += item.Kind == QuicStreamEvent.Closed && (item.StreamId & 0x1) == 0x1 ? 1 : 0;   // opened by the server
                     });
                 });
 
@@ -285,7 +285,7 @@ internal static class QuicStreamAllowanceTests
                 conn.HandshakeCompleted = () => conn.SendStream(conn.OpenBidiStream(), "go"u8, fin: true);
                 _ = ForEachDelivery(conn, item =>
                 {
-                    if (item.Fin)
+                    if (item.Fin && (item.StreamId & 0x2) == 0)
                     {
                         conn.SendStream(item.StreamId, "b"u8, fin: true);
                     }
@@ -630,6 +630,9 @@ internal sealed unsafe class CreditProbeClient : IDisposable
     /// <summary>As a client whose upload failed: RESET_STREAM alone, at the next <see cref="Pump"/>. The shim has no call for it, and its connection starts with ngtcp2's.</summary>
     public void Reset(long sid) => Assert.True(ngtcp2_conn_shutdown_stream_write(*(nint*)_conn, 0, sid, 0x10c) == 0, $"stream {sid} could not be reset");
 
+    /// <summary>As a client that goes on with its request and wants no answer: STOP_SENDING, at the next <see cref="Pump"/>.</summary>
+    public void RefuseAnswer(long sid) => iq_conn_shutdown_stream_read(_conn, sid, 0x10c);
+
     /// <summary>
     /// Write the whole payload, with FIN unless told otherwise, pumping while the engine is congestion- or
     /// flow-control-blocked. False only when no byte was accepted for the whole timeout - the
@@ -824,6 +827,7 @@ internal sealed unsafe class CreditProbeClient : IDisposable
     [DllImport(Lib)] private static extern int iq_conn_shutdown_stream(nint conn, long streamId, ulong appErrorCode);
     [DllImport(Lib)] private static extern ulong ngtcp2_conn_get_max_data_left(nint conn);
     [DllImport(Lib)] private static extern int ngtcp2_conn_shutdown_stream_write(nint conn, uint flags, long streamId, ulong appErrorCode);
+    [DllImport(Lib)] private static extern int iq_conn_shutdown_stream_read(nint conn, long streamId, ulong appErrorCode);
     [DllImport(Lib)] private static extern nint iq_client_engine_new_mtls(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string alpn,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? certPath,

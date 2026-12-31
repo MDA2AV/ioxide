@@ -45,7 +45,7 @@ internal static class H3CutShortTests
                         Task run = Serve(quic, stack, reader, writer, () => handled++);
                         if (sent.Length > 0)
                         {
-                            quic.Deliver(0, sent, fin: false);
+                            Assert.True(quic.EnqueueStreamData(0, sent, false), "the recv ring rejected the item");
                         }
                         if (!atOnce)
                         {

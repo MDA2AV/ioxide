@@ -3,7 +3,7 @@ using ioxide;
 using ioxide.http3;
 using ioxide.nghttp3;
 using ioxide.ngtcp2;
-using static Ioxide.Tests.H3FieldSectionTests;
+using static Ioxide.Tests.H3UnansweredTests;
 
 namespace Ioxide.Tests;
 
@@ -29,10 +29,10 @@ internal static class QuicStreamsInUseTests
             for (int i = 0; i < Answered; i++)
             {
                 Assert.True(client.TrySendAll(client.TryOpenBidi(), "answer"u8.ToArray(), timeoutMs: 10_000), "a stream took nothing");
-                PumpUntil(client, () => client.FinCount == i + 1, $"stream {i} was not answered");
+                PumpUntil(client, () => client.FinCount == 2 * (i + 1), $"stream {i} was not answered, or the server's own did not end");
             }
             Assert.True(client.TrySendAll(client.TryOpenUni(), "q"u8.ToArray(), timeoutMs: 10_000), "the unidirectional stream took nothing");
-            PumpUntil(client, () => client.ClosedCount == Answered + 1 && server.Seen == Answered + 1, "the first streams did not all close");
+            PumpUntil(client, () => client.ClosedCount == 2 * Answered + 1 && server.Seen == Answered + 1, "the first streams did not all close");
             client.Pump(waitMs: 50);
 
             OpenAll(client, "q"u8.ToArray(), fin: false, () => server.Seen - Answered - 1);
@@ -42,25 +42,27 @@ internal static class QuicStreamsInUseTests
             server.OnReactor(conn => conn.SetStreamInUse(First, false));
             AssertCanOpen(client, 1, "the server was done with one");
 
+            bool marked = true;
             server.OnReactor(conn =>
             {
-                conn.SetStreamInUse(First, false);      // done with it already
-                conn.SetStreamInUse(400_000, false);    // never at work on this one
-                conn.SetStreamInUse(First + 4, true);   // still at work on this one, and then done
+                marked = conn.SetStreamInUse(First, true);   // gone, and none of the server's business any more
+                conn.SetStreamInUse(First + 4, true);        // still at work on this one, and then done
                 conn.SetStreamInUse(First + 4, false);
                 conn.SetStreamInUse(First + 8, false);
             });
+            Assert.True(!marked, "a stream that is gone could be marked");
             AssertCanOpen(client, 2, "the server was done with two more");
 
-            // Those three are open now, so when the server is done with all of them that leaves the others.
+            // The client has three open now, so when the server is done with the others that leaves those.
             server.OnReactor(conn =>
             {
-                for (long i = 0; i < Streams; i++)
+                for (long i = 3; i < Streams; i++)
                 {
                     conn.SetStreamInUse(First + 4 * i, false);
                 }
             });
             AssertCanOpen(client, Streams - 3, "the server was done with all of them");
+            AssertCanOpen(client, 100, "none of its unidirectional streams is open, and those the server opened are no business of its limit", uni: true);
         });
 
         runner.Test("quic: a server that is done with a client's streams only once the connection is closed can say so", () =>
@@ -76,6 +78,24 @@ internal static class QuicStreamsInUseTests
             });
         });
 
+        runner.Test("quic: a server can say as a stream closes that it is done with it, or still at work on it", () =>
+        {
+            var server = new Server();
+            using CreditProbeClient client = Connect(server.Handle, "echo", static engine => new DecidesAtClose(engine));
+            foreach (int i in new[] { 0, 1 })
+            {
+                long stream = client.TryOpenBidi();
+                Assert.True(client.TrySendAll(stream, "q"u8.ToArray(), timeoutMs: 10_000, fin: false), $"stream {stream} took nothing");
+                PumpUntil(client, () => server.Seen == i + 1, $"the server did not get stream {stream}");
+                client.Cancel(stream);
+            }
+            PumpUntil(client, () => client.ClosedCount == 2, "the two streams did not close");
+            AssertCanOpen(client, Streams - 1, "the server is at work on one");
+
+            server.OnReactor(static conn => conn.SetStreamInUse(DecidesAtClose.StillInUse, false));
+            AssertCanOpen(client, 1, "the server was done with that one too");
+        });
+
         foreach (string stack in new[] { "http3", "nghttp3" })
         foreach (bool withReader in new[] { false, true })
         foreach (bool withWriter in new[] { false, true })
@@ -88,7 +108,7 @@ internal static class QuicStreamsInUseTests
                 var handlers = new Handlers { Ending = ending };
                 using CreditProbeClient client = Connect(conn => handlers.Serve(conn, stack, reader, writer), "h3");
 
-                OpenAll(client, Headers(Get), fin: true, () => handlers.Started, ending switch
+                OpenAll(client, Get, fin: true, () => handlers.Started, ending switch
                 {
                     "answered" => () => client.FinCount,
                     "reset" => () => client.Resets.Count,
@@ -97,10 +117,40 @@ internal static class QuicStreamsInUseTests
                 Assert.True(client.Resets.Values.All(static code => code == 0x10c), $"the server reset streams with 0x{string.Join(", 0x", client.Resets.Values.Distinct().Select(static c => $"{c:x}"))}");
 
                 handlers.EndAll();
-                long next = -1;
-                PumpUntil(client, () => (next = client.TryOpenBidi()) >= 0, "the handlers ended, and the client can still not open a stream");
-                Assert.True(client.TrySendAll(next, Headers(Get), timeoutMs: 10_000), "the next request was not taken");
-                PumpUntil(client, () => client.TryGetEcho(next, out _, out _, out bool fin) && fin, "the next request was not answered");
+                AssertServed(client, AssertCanOpen(client, Streams, "the handlers ended"));
+            });
+        }
+
+        // The server's side ends first here, so the end of the request closes the stream: a handler would start on one that is gone.
+        foreach (string stack in new[] { "http3", "nghttp3" })
+        foreach (bool withReader in new[] { false, true })
+        {
+            bool reader = withReader;
+            runner.Test($"{stack}/streams in use ({(reader ? "a body reader" : "the whole request")}): a request whose end closes its stream has no handler, and its place goes back once", () =>
+            {
+                var handlers = new Handlers { Ending = "cancelled" };
+                using CreditProbeClient client = Connect(conn => handlers.Serve(conn, stack, reader, writer: false), "h3");
+                byte[] request = Get;
+                const int Requests = 3;
+                for (int i = 0; i < Requests; i++)
+                {
+                    long stream = client.TryOpenBidi();
+                    Assert.True(client.TrySendAll(stream, request[..1], timeoutMs: 10_000, fin: false), $"stream {stream} took nothing");
+                    client.RefuseAnswer(stream);
+                    PumpUntil(client, () => client.Resets.ContainsKey(stream), $"the server did not end its side of stream {stream}");
+                    for (var sinceReset = Stopwatch.StartNew(); sinceReset.ElapsedMilliseconds < 50;)
+                    {
+                        client.Pump(waitMs: 5);
+                    }
+                    client.Pump(waitMs: 0);   // past the 25 ms it may hold an ACK back: the server learns that its reset is in ahead of the rest
+                    Assert.True(client.TrySendAll(stream, request[1..], timeoutMs: 10_000), $"stream {stream} did not take the rest");
+                }
+                PumpUntil(client, () => client.ClosedCount == Requests, "the streams did not close");
+                long next = AssertCanOpen(client, Streams, "none is open");
+                Assert.Equal(0, handlers.Started);
+
+                handlers.EndAll();
+                AssertServed(client, next);
             });
         }
     }
@@ -139,27 +189,39 @@ internal static class QuicStreamsInUseTests
         Assert.True(opened == Streams, $"the client could open {opened} streams, expected {Streams}");
     }
 
-    // Exactly as many, and not one more a while later. It sends nothing on them: they stay open.
-    private static void AssertCanOpen(CreditProbeClient client, int streams, string when)
+    // Exactly as many, and not one more a while later. It sends nothing on them: they stay open. Returns the last one.
+    private static long AssertCanOpen(CreditProbeClient client, int streams, string when, bool uni = false)
     {
         int opened = 0;
+        long stream = -1;
         for (var last = Stopwatch.StartNew(); last.ElapsedMilliseconds < (opened < streams ? 5000 : 200);)
         {
             client.Pump(waitMs: 1);
-            while (client.TryOpenBidi() >= 0)
+            for (long next; (next = uni ? client.TryOpenUni() : client.TryOpenBidi()) >= 0;)
             {
                 opened++;
+                stream = next;
                 last.Restart();
             }
         }
         Assert.True(opened == streams, $"{when}: the client could open {opened} streams, expected {streams}");
+        return stream;
     }
 
-    private static CreditProbeClient Connect(Func<QuicConnection, Task> handle, string alpn)
+    private static void AssertServed(CreditProbeClient client, long stream)
+    {
+        Assert.True(client.TrySendAll(stream, Get, timeoutMs: 10_000), "the next request was not taken");
+        PumpUntil(client, () => client.TryGetEcho(stream, out _, out _, out bool fin) && fin, "the next request was not answered");
+    }
+
+    private static CreditProbeClient Connect(Func<QuicConnection, Task> handle, string alpn, Func<QuicEngine, QuicEngineConnection>? accept = null)
     {
         (string certPath, string keyPath) = TestCert.Ensure();
         var engine = TestServer.Own(new QuicEngine(certPath, keyPath, cidLength: 8, alpn: [alpn]));
-        var client = new CreditProbeClient("127.0.0.1", TestServer.StartDatagram(onDatagram: null, quicFactory: engine.CreateFactory(), quicHandle: handle).UdpPort);
+        var client = new CreditProbeClient("127.0.0.1", TestServer.StartDatagram(
+            onDatagram: null,
+            quicFactory: accept is null ? engine.CreateFactory() : engine.CreateFactory(_ => accept(engine)),
+            quicHandle: handle).UdpPort);
         client.Connect(alpn);
         Assert.True(client.CompleteHandshake(timeoutMs: 5000), "handshake did not complete");
         return client;
@@ -175,7 +237,7 @@ internal static class QuicStreamsInUseTests
         }
     }
 
-    /// <summary>A raw handler that calls every bidirectional stream in use. It is done with those that ask for an answer once that is sent, with the rest when the test says so.</summary>
+    /// <summary>A raw handler that calls every bidirectional stream in use. It is done with those that ask for an answer once that is sent, and opens a stream of its own for each, with the rest when the test says so.</summary>
     private sealed class Server
     {
         private QuicConnection? _conn;
@@ -213,10 +275,13 @@ internal static class QuicStreamsInUseTests
                 return;
             }
             conn.SetStreamInUse(item.StreamId, true);
+            conn.SetStreamPaced(item.StreamId, true);    // a mark beside the other one, which stays as it is
+            conn.SetStreamPaced(item.StreamId, false);
             if (item.AsSpan().SequenceEqual("answer"u8))
             {
                 conn.SendStream(item.StreamId, "a"u8, fin: true);
                 conn.SetStreamInUse(item.StreamId, false);
+                conn.SendStream(conn.OpenUniStream(), "a"u8, fin: true);
             }
         }
 
@@ -230,6 +295,14 @@ internal static class QuicStreamsInUseTests
             }, null);
             Assert.True(done.Wait(10_000), "the reactor did not run it");
         }
+    }
+
+    /// <summary>Done with every stream as it closes, but for one.</summary>
+    private sealed class DecidesAtClose(QuicEngine engine) : QuicEngineConnection(engine)
+    {
+        public const long StillInUse = 4;
+
+        protected override void OnStreamClosed(long streamId, ulong appErrorCode) => SetStreamInUse(streamId, streamId == StillInUse);
     }
 
     /// <summary>Handlers that wait until all are told to end; the ones that start later answer at once.</summary>

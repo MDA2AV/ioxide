@@ -56,7 +56,7 @@ static ptls_key_exchange_algorithm_t *iq_client_key_exchanges[] = {
  *   6 - iq_conn_writev added
  *   7 - iq_conn_peer_certificate added
  *   8 - iq_conn_shutdown_stream_read added
- *   9 - iq_conn_extend_max_streams_bidi added, which a closed bidirectional stream now needs
+ *   9 - iq_conn_set_stream_in_use added
  *  10 - iq_check_initial added */
 #define IQ_ABI 10
 
@@ -759,6 +759,10 @@ static int iq_cb_handshake_completed(ngtcp2_conn *conn, void *user_data)
     return 0;
 }
 
+/* What the app marks a stream with: bits of its user data, which ngtcp2 keeps until the stream closes. */
+#define IQ_STREAM_PACED  1
+#define IQ_STREAM_IN_USE 2
+
 static int iq_cb_recv_stream_data(ngtcp2_conn *conn, uint32_t flags, int64_t stream_id,
                                   uint64_t offset, const uint8_t *data, size_t datalen,
                                   void *user_data, void *stream_user_data)
@@ -768,7 +772,7 @@ static int iq_cb_recv_stream_data(ngtcp2_conn *conn, uint32_t flags, int64_t str
 
     /* Consume connection + stream flow-control credit for what we just took - unless the
      * app paces this stream, in which case it credits via iq_conn_consume as it reads. */
-    if (stream_user_data == NULL) {
+    if (((uintptr_t)stream_user_data & IQ_STREAM_PACED) == 0) {
         ngtcp2_conn_extend_max_offset(conn, datalen);
         ngtcp2_conn_extend_max_stream_offset(conn, stream_id, datalen);
     }
@@ -780,6 +784,20 @@ static int iq_cb_recv_stream_data(ngtcp2_conn *conn, uint32_t flags, int64_t str
     return 0;
 }
 
+/* Replenish the peer's stream allowance: initial_max_streams_* is a WINDOW, not a lifetime
+ * cap - without this a connection stalls for good after its first 100 streams. */
+static void iq_return_stream_place(ngtcp2_conn *conn, int64_t stream_id)
+{
+    if (ngtcp2_conn_is_local_stream(conn, stream_id)) {
+        return;
+    }
+    if ((stream_id & 0x2) == 0) {
+        ngtcp2_conn_extend_max_streams_bidi(conn, 1);
+    } else {
+        ngtcp2_conn_extend_max_streams_uni(conn, 1);
+    }
+}
+
 static int iq_cb_stream_close(ngtcp2_conn *conn, uint32_t flags, int64_t stream_id,
                               uint64_t app_error_code, void *user_data, void *stream_user_data)
 {
@@ -788,16 +806,13 @@ static int iq_cb_stream_close(ngtcp2_conn *conn, uint32_t flags, int64_t stream_
     if (!(flags & NGTCP2_STREAM_CLOSE_FLAG_APP_ERROR_CODE_SET)) {
         app_error_code = 0;
     }
-
-    /* Replenish the peer's stream allowance: initial_max_streams_* is a WINDOW, not a lifetime
-     * cap - without this a connection stalls for good after its first 100 streams. The bidirectional
-     * ones are the app's to replenish, with iq_conn_extend_max_streams_bidi: it may still be at work on
-     * one that the peer cancelled. */
-    if ((stream_id & 0x3) == 0x2) {
-        ngtcp2_conn_extend_max_streams_uni(conn, 1);
-    }
-
     if (c->cbs.on_stream_close) c->cbs.on_stream_close(c->user, stream_id, app_error_code);
+
+    /* One the app still works on keeps its place: iq_conn_set_stream_in_use returns it. Read only now, as
+     * the app may have marked or unmarked it in the callback. */
+    if (((uintptr_t)ngtcp2_conn_get_stream_user_data(conn, stream_id) & IQ_STREAM_IN_USE) == 0) {
+        iq_return_stream_place(conn, stream_id);
+    }
     return 0;
 }
 
@@ -2275,21 +2290,35 @@ int iq_conn_shutdown_stream_read(iq_conn *c, int64_t stream_id, uint64_t app_err
     return ngtcp2_conn_shutdown_stream_read(c->conn, 0, stream_id, app_error_code);
 }
 
-/* Let the peer open n more bidirectional streams, which the next packet tells it. Reactor thread only,
- * also from inside a callback. */
-void iq_conn_extend_max_streams_bidi(iq_conn *c, uint64_t n)
+/* Fails on a stream that has yet to start, or is gone. */
+static int iq_mark_stream(iq_conn *c, int64_t stream_id, uintptr_t mark, int on)
 {
-    ngtcp2_conn_extend_max_streams_bidi(c->conn, (size_t)n);
+    uintptr_t marks = (uintptr_t)ngtcp2_conn_get_stream_user_data(c->conn, stream_id);
+    marks = on ? marks | mark : marks & ~mark;
+    return ngtcp2_conn_set_stream_user_data(c->conn, stream_id, (void *)marks);
+}
+
+/* Mark/unmark a stream as in use by the app, which may still work on one the peer cancelled: once it has
+ * closed, unmarking returns its place, which the next packet tells the peer. 0, or -1 when the stream is gone.
+ * One that was gone when marked isn't to be unmarked, and any other exactly once. Reactor thread only. */
+int iq_conn_set_stream_in_use(iq_conn *c, int64_t stream_id, int on)
+{
+    if (iq_mark_stream(c, stream_id, IQ_STREAM_IN_USE, on) == 0) {
+        return 0;
+    }
+    if (!on) {
+        iq_return_stream_place(c->conn, stream_id);
+    }
+    return -1;
 }
 
 /* ---- app-paced receive windows ----------------------------------------------------------- */
 
 /* Mark/unmark a stream as app-paced: iq_cb_recv_stream_data skips the auto-credit, and the app opens the
- * window with iq_conn_consume as it consumes. The mark is the stream's user data, which has no other use
- * here, so every stream a peer opens can carry one. Reactor thread only. */
+ * window with iq_conn_consume as it consumes. Reactor thread only. */
 void iq_conn_set_stream_paced(iq_conn *c, int64_t stream_id, int on)
 {
-    ngtcp2_conn_set_stream_user_data(c->conn, stream_id, on ? c : NULL);   /* fails on a stream that has yet to start, or is gone */
+    iq_mark_stream(c, stream_id, IQ_STREAM_PACED, on);
 }
 
 /* Open the peer's flow-control window (stream + connection) for bytes the app consumed on a
