@@ -155,12 +155,12 @@ public sealed partial class Nghttp3Connection
         try
         {
             Nghttp3Connection connection = From(user);
-            connection._bodyBytes += (long)dataLen;
-            connection._sinks.TryGetValue(streamId, out Nghttp3BodyReader? sink);
-            connection.CreditHeldBack(streamId, (long)dataLen, toReader: sink is not null);
             if (connection._streamBodies)
             {
-                sink?.Push(new ReadOnlySpan<byte>(data, (int)dataLen));
+                if (connection._sinks.TryGetValue(streamId, out Nghttp3BodyReader? sink))
+                {
+                    sink.Push(new ReadOnlySpan<byte>(data, (int)dataLen));
+                }
                 return;
             }
 
@@ -207,31 +207,22 @@ public sealed partial class Nghttp3Connection
         }
     }
 
-    // Bytes nghttp3 held back and has now read, but for a body's, which CallbackData was given.
+    // nghttp3 consumed bytes internally for a sync-blocked stream; on a paced stream the app owns
+    // the crediting, so forward them to the window.
     [UnmanagedCallersOnly]
     private static unsafe void CallbackDeferredConsume(void* user, long streamId, nuint consumed)
     {
         try
         {
-            From(user).CreditHeldBack(streamId, (long)consumed);
+            Nghttp3Connection connection = From(user);
+            if (connection._sinks.ContainsKey(streamId))
+            {
+                connection._quicConnection.ConsumeStreamData(streamId, (long)consumed);
+            }
         }
         catch (Exception e)
         {
             Fault(user, e);
-        }
-    }
-
-    // nghttp3 read bytes of a stream: credited here if it ever held it back, but for what a body reader credits as it is read.
-    private void CreditHeldBack(long streamId, long bytes, bool toReader = false)
-    {
-        if (_held.Count == 0 || !_held.TryGetValue(streamId, out (long Held, long Advance) held))
-        {
-            return;
-        }
-        _held[streamId] = held with { Held = Math.Max(0, held.Held - bytes) };
-        if (!toReader)
-        {
-            CreditBody(streamId, bytes);
         }
     }
 

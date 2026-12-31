@@ -2,7 +2,6 @@ using ioxide;
 using ioxide.http3;
 using ioxide.nghttp3;
 using static Ioxide.Tests.H3ErrorCodeTests;
-using static Ioxide.Tests.H3FieldSectionTests;
 
 namespace Ioxide.Tests;
 
@@ -14,6 +13,9 @@ namespace Ioxide.Tests;
 internal static class H3UnansweredTests
 {
     private const ulong H3RequestCancelled = 0x010c;
+
+    /// <summary>A GET framed by hand, like WellFormedGet but with an :authority, as nghttp3 refuses an empty one.</summary>
+    internal static readonly byte[] Get = [0x01, 0x10, 0x00, 0x00, 0xD1, 0xD7, 0xC1, 0x50, 0x09, .. "localhost"u8];
 
     public static void Register(Runner runner)
     {
@@ -98,21 +100,22 @@ internal static class H3UnansweredTests
                     "a handler that awaits" => connection.RunAsync(_ => AwaitAndAnswer()),
                     _ => connection.RunAsync((_, _) => AwaitAndAnswer()),
                 };
-                foreach (long stream in new long[] { 0, 4, 8 })
+                foreach (long stream in new long[] { 0, 4, 8, 12 })
                 {
-                    Feed(quic, stream, Headers(Get), fin: true);
+                    Feed(quic, stream, fin: true);
                 }
-                AssertInUse(quic, "all three asked for", 0, 4, 8);
+                AssertInUse(quic, "all four asked for", 0, 4, 8, 12);
+                Cancel(quic, 12);
+                AssertInUse(quic, "the last one cancelled", 0, 4, 8, 12);
                 ready.ForEach(static own => own.SetResult());
-                Assert.Equal(3, quic.Sent.Count(static s => s.StreamId % 4 == 0));   // control: the head of each, and no body
-                AssertInUse(quic, "all three answered, and no body sent", 0, 4, 8);
+                Assert.Equal(4, quic.Sent.Count(static s => s.StreamId % 4 == 0));   // control: the head of each, and no body
+                AssertInUse(quic, "all four answered, and no body sent", 0, 4, 8, 12);
                 Cancel(quic, 4);
-                AssertInUse(quic, "the second one cancelled", 0, 4, 8);
+                AssertInUse(quic, "the second one cancelled", 0, 4, 8, 12);
 
                 quic.Full = false;
                 quic.OnSendCapacityAvailable!();
                 AssertInUse(quic, "the connection drained");
-                Assert.Equal("0, 4, 8", string.Join(", ", quic.DoneWith));   // each once: a cancelled one can't be taken back
                 Assert.True(new long[] { 0, 8 }.All(stream => quic.Sent.Any(s => s.StreamId == stream && s.Fin)), "an answer was not sent");
                 Assert.True(!run.IsCompleted && quic.ClosedWith is null, $"the connection ended: {run.Status}, 0x{quic.ClosedWith:x}");
             });
@@ -128,7 +131,7 @@ internal static class H3UnansweredTests
                 await writer.CompleteAsync();
                 ended = true;
             });
-            Feed(quic, 0, Headers(Get), fin: true);
+            Feed(quic, 0, fin: true);
             Assert.True(!ended, "control: the end did not wait, so this proves nothing");
             AssertInUse(quic, "the end waits", 0);
             Cancel(quic, 0);
@@ -148,7 +151,7 @@ internal static class H3UnansweredTests
                 writer.Advance(4);
                 completed = (await writer.FlushAsync()).IsCompleted;
             });
-            Feed(quic, 0, Headers(Get), fin: true);
+            Feed(quic, 0, fin: true);
 
             Assert.Equal(true, completed);
             var answer = quic.Sent.Where(s => s.StreamId == 0).ToList();
@@ -156,12 +159,24 @@ internal static class H3UnansweredTests
         });
     }
 
+    // And each stream unmarked once: another time would give its place to the client again.
     private static void AssertInUse(RecordingQuic quic, string when, params long[] streams)
-        => Assert.True(quic.InUse.SetEquals(streams), $"{when}: expected streams [{string.Join(", ", streams)}] in use, got [{string.Join(", ", quic.InUse)}]");
+    {
+        Assert.True(quic.InUse.SetEquals(streams), $"{when}: expected streams [{string.Join(", ", streams)}] in use, got [{string.Join(", ", quic.InUse)}]");
+        Assert.True(quic.UnmarkedTwice.Count == 0, $"{when}: streams [{string.Join(", ", quic.UnmarkedTwice)}] unmarked and not in use");
+    }
+
+    // A GET, or only its HEADERS, in a read of its own, which the run loop serves before this returns.
+    private static void Feed(RecordingQuic quic, long stream, bool fin)
+    {
+        Assert.True(quic.EnqueueStreamData(stream, Get, fin), "the recv ring rejected the item");
+        quic.SignalDataArrived();
+    }
 
     // What the transport reports of a request its client cancels.
     private static void Cancel(RecordingQuic quic, long stream)
     {
+        quic.Gone.Add(stream);
         foreach (QuicStreamEvent kind in new[] { QuicStreamEvent.Reset, QuicStreamEvent.StopSending, QuicStreamEvent.Closed })
         {
             Assert.True(quic.EnqueueStreamEvent(stream, kind, H3RequestCancelled), "the recv ring rejected the item");
@@ -203,7 +218,7 @@ internal static class H3UnansweredTests
         {
             long stream = _next;
             _next += 4;
-            Feed(Quic, stream, Headers(Get), fin: !_withReader);
+            Feed(Quic, stream, fin: !_withReader);
             return stream;
         }
 
@@ -211,6 +226,7 @@ internal static class H3UnansweredTests
 
         public void Close(long stream)
         {
+            Quic.Gone.Add(stream);
             Assert.True(Quic.EnqueueStreamEvent(stream, QuicStreamEvent.Closed, 0), "the recv ring rejected the item");
             Quic.SignalDataArrived();
         }

@@ -494,55 +494,6 @@ internal static class H3ErrorCodeTests
         /// <summary>Runs ahead of each send; a test throws from it for a transport that fails.</summary>
         public Action? OnSend { get; init; }
 
-        /// <summary>The connection holds all it is willing to of what the peer has not acknowledged.</summary>
-        public bool Full;
-
-        public override bool CanQueueSend => !Full;
-
-        /// <summary>The streams the h3 layer paces now, and what it credited of each.</summary>
-        public readonly HashSet<long> Paced = [];
-        public readonly Dictionary<long, long> Credited = [];
-
-        /// <summary>What arrived of each stream, and what of that was credited on arrival: all of it until the stream is paced, as the engine does.</summary>
-        public readonly Dictionary<long, (long Bytes, long Credited)> Arrived = [];
-
-        /// <summary>What a packet brings of a stream. The run loop sees it once it is signalled.</summary>
-        public void Deliver(long streamId, byte[] bytes, bool fin)
-        {
-            (long all, long credited) = Arrived.GetValueOrDefault(streamId);
-            Arrived[streamId] = (all + bytes.Length, credited + (Paced.Contains(streamId) ? 0 : bytes.Length));
-            Assert.True(EnqueueStreamData(streamId, bytes, fin), "the recv ring rejected the item");
-        }
-
-        public override void SetStreamPaced(long streamId, bool paced)
-        {
-            if (!paced)
-            {
-                Paced.Remove(streamId);
-                return;
-            }
-            Paced.Add(streamId);
-        }
-
-        public override void ConsumeStreamData(long streamId, long bytes)
-            => Credited[streamId] = Credited.GetValueOrDefault(streamId) + bytes;
-
-        /// <summary>The streams the h3 layer says it still works on, and those it was done with, each time it was.</summary>
-        public readonly HashSet<long> InUse = [];
-        public readonly List<long> DoneWith = [];
-
-        public override void SetStreamInUse(long streamId, bool inUse)
-        {
-            if (inUse)
-            {
-                InUse.Add(streamId);
-            }
-            else if (InUse.Remove(streamId))
-            {
-                DoneWith.Add(streamId);
-            }
-        }
-
         public RecordingQuic(string? alpn = "h3")
         {
             NegotiatedProtocol = alpn;
@@ -581,6 +532,32 @@ internal static class H3ErrorCodeTests
             CloseCalls++;
             ClosedWith ??= applicationErrorCode;
             MarkClosed();   // what the real engine does: parked reads resume with a closed snapshot
+        }
+
+        /// <summary>The connection holds all it is willing to of what the peer has not acknowledged.</summary>
+        public bool Full;
+
+        public override bool CanQueueSend => !Full;
+
+        /// <summary>The streams the h3 layer still works on, and those it was done with once more than it had them in use.</summary>
+        public readonly HashSet<long> InUse = [];
+        public readonly List<long> UnmarkedTwice = [];
+
+        /// <summary>The streams that have closed. As with the engine, one of them can't be marked any more.</summary>
+        public readonly HashSet<long> Gone = [];
+
+        public override bool SetStreamInUse(long streamId, bool inUse)
+        {
+            bool gone = Gone.Contains(streamId);
+            if (inUse && !gone)
+            {
+                InUse.Add(streamId);
+            }
+            else if (!inUse && !InUse.Remove(streamId))
+            {
+                UnmarkedTwice.Add(streamId);
+            }
+            return !gone;
         }
     }
 
