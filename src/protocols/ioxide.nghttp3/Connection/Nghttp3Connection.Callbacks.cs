@@ -82,6 +82,10 @@ public sealed partial class Nghttp3Connection
             (int Off, int Len) nameRange = request.Append(name, (int)nameLen);
             (int Off, int Len) valueDataRange = request.Append(value, (int)valueLen);
             request.HeaderRanges.Add((nameRange.Off, nameRange.Len, valueDataRange.Off, valueDataRange.Len));
+            if (headerName.SequenceEqual("host"u8))
+            {
+                request.HostR = valueDataRange;
+            }
         }
         catch (Exception e)
         {
@@ -104,6 +108,12 @@ public sealed partial class Nghttp3Connection
             // Here, in either mode: an assembled request is dispatched at its end, where a fin that
             // came with the HEADERS and one sent on its own after them can no longer be told apart.
             request.HasBody = fin == 0;
+
+            if (request.IsMalformed)
+            {
+                connection.Refuse(request, H3MessageError);
+                return;
+            }
 
             if (!connection._streamBodies)
             {
@@ -148,11 +158,11 @@ public sealed partial class Nghttp3Connection
                 return;
             }
 
-            if (connection._requests.TryGetValue(streamId, out Nghttp3Request? request) && !request.Overflowed)
+            if (connection._requests.TryGetValue(streamId, out Nghttp3Request? request) && !request.Refused)
             {
                 if (request.BodyLen + (long)dataLen > connection._options.MaxRequestBytes)
                 {
-                    connection.RefuseOverflowed(request);
+                    connection.Refuse(request, H3ExcessiveLoad);
                     return;
                 }
                 request.AppendBody(new ReadOnlySpan<byte>(data, (int)dataLen));
@@ -179,7 +189,7 @@ public sealed partial class Nghttp3Connection
                 return;
             }
 
-            if (connection._requests.TryGetValue(streamId, out Nghttp3Request? request) && !request.Complete && !request.Overflowed)
+            if (connection._requests.TryGetValue(streamId, out Nghttp3Request? request) && !request.Complete && !request.Refused)
             {
                 request.Complete = true;
                 connection._readyStreamIds.Add(streamId);
