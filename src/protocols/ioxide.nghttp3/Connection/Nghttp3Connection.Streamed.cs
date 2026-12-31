@@ -217,6 +217,7 @@ public sealed partial class Nghttp3Connection
             Nghttp3ResponseWriter writer = RentWriter(streamId);
             _writers[streamId] = writer;
             writer.HandlerRunning = true;
+            _quicConnection.SetStreamInUse(streamId, true);
 
             ValueTask pending;
             try
@@ -283,6 +284,7 @@ public sealed partial class Nghttp3Connection
     // close does it when the handler finished first; this does when the stream closed under it.
     private void HandlerExited(Nghttp3ResponseWriter writer)
     {
+        _quicConnection.SetStreamInUse(writer.StreamId, false);
         writer.HandlerRunning = false;
         if (_writers.ContainsKey(writer.StreamId))
         {

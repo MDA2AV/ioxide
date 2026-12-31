@@ -14,9 +14,9 @@ cd "$(dirname "$0")/.."
 . scripts/native-target.sh
 
 # PINNED, like build-ngtcp2-native.sh and for the same reasons: "master" meant two builds from one
-# repo state could differ. This is the commit the shipped .so was built from (nghttp3 1.18.90; a
-# build of it reproduces the shipped nghttp3 symbols exactly).
-NGHTTP3_REF=${NGHTTP3_REF:-b1d0596fee2efb1f265fb921e46ef8525267aefe}
+# repo state could differ. This is the commit of nghttp3 1.20.0, and a build of it reproduces the
+# shipped .so exactly.
+NGHTTP3_REF=${NGHTTP3_REF:-e06a4e9d4e40880e396484c29db30413ac0ffaba}
 WORK=${WORK:-/tmp/ioxide-h3-native}
 OUT=src/protocols/ioxide.nghttp3/runtimes/$RID/native
 

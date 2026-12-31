@@ -13,6 +13,9 @@ internal static class Qpack
 {
     // --- prefixed integers (RFC 7541 §5.1, reused by QPACK) ------------------------------------
 
+    // RFC 9204 4.1.1: 62 bits, as a QUIC varint holds.
+    private const long MaxInt = (1L << 62) - 1;
+
     public static bool TryReadInt(ReadOnlySpan<byte> input, int prefixBits, out long value, out int consumed)
     {
         value = 0;
@@ -40,17 +43,17 @@ internal static class Qpack
                 return false;
             }
             byte b = input[consumed++];
+            if (shift > 56 || (b & 0x7F) > (MaxInt - v) >> shift)
+            {
+                consumed = 0;
+                return false;   // too large: ahead of the add, which would wrap
+            }
             v += (long)(b & 0x7F) << shift;
             shift += 7;
             if ((b & 0x80) == 0)
             {
                 value = v;
                 return true;
-            }
-            if (shift > 56)
-            {
-                consumed = 0;
-                return false;   // absurd - treat as malformed
             }
         }
     }
@@ -92,9 +95,9 @@ internal static class Qpack
             return false;
         }
         input = input[c1..];
-        if (!TryReadInt(input, 7, out _, out int c2))
+        if (!TryReadInt(input, 7, out _, out int c2) || (input[0] & 0x80) != 0)
         {
-            return false;
+            return false;   // cut short, or a sign bit: Base would be negative (RFC 9204 4.5.1.2)
         }
         input = input[c2..];
 
@@ -176,15 +179,11 @@ internal static class Qpack
         }
 
         bool huffman = (input[0] & (1 << prefixBits)) != 0;
-        if (!TryReadInt(input, prefixBits, out long len, out int consumed) || len > 256 * 1024)
+        if (!TryReadInt(input, prefixBits, out long len, out int consumed) || len > input.Length - consumed)
         {
             return false;
         }
         input = input[consumed..];
-        if (input.Length < len)
-        {
-            return false;
-        }
 
         ReadOnlySpan<byte> raw = input[..(int)len];
         input = input[(int)len..];

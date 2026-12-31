@@ -217,7 +217,7 @@ public sealed unsafe partial class Reactor
                 // that every later empty-CID packet, from any peer, is delivered into, and with
                 // Initial keys derived from that DCID two peers would share one connection state.
                 // ngtcp2_accept does not stop it: it skips its minimum-DCID guard for a packet that
-                // carries a token, and this server checks none.
+                // carries a token, whoever made that token.
                 return false;
             }
             dcid = new QuicCid(packet.Slice(6, len));

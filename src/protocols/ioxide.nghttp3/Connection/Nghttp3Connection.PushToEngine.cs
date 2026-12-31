@@ -12,10 +12,13 @@ public sealed partial class Nghttp3Connection
         // state alive and can feed the peer a confusing half-open response).
         if (item.Kind != QuicStreamEvent.Data)
         {
+            bool dispatched = false;
             if (_requests.Remove(item.StreamId, out Nghttp3Request? gone))
             {
+                dispatched = gone.Dispatched;
                 if (!gone.Dispatched || gone.HandlerDone)
                 {
+                    gone.BodyReader?.Drop();   // what no handler will read is credited here
                     ReleaseRequest(gone);   // never exposed, or the handler already finished
                 }
                 else
@@ -46,18 +49,31 @@ public sealed partial class Nghttp3Connection
                 QuicStreamEvent.StopSending => Nghttp3.ih3_shutdown_stream_write(_nghttp3Handle, item.StreamId),
                 _                                  => Nghttp3.ih3_close_stream(_nghttp3Handle, item.StreamId, item.AppError),
             };
+            if (item.Kind == QuicStreamEvent.Closed)
+            {
+                _held.Remove(item.StreamId);   // after the close, which gives CallbackDeferredConsume what was still held
+            }
             if (eventResult < 0)
             {
                 Console.Error.WriteLine($"[ioxide.nghttp3] IOX-NGH3-011 stream {item.Kind} handling failed: {Nghttp3.StrError(eventResult)}");
                 FailProtocol(eventResult);
             }
 
+            // Cut short, or reset before anything of it arrived: with no handler to answer it, its stream would stay open
+            // for good (RFC 9114 4.1).
+            if (item.Kind == QuicStreamEvent.Reset && (item.StreamId & 0x3) == 0x0 && !dispatched)
+            {
+                _quicConnection.ResetStream(item.StreamId, H3RequestIncomplete);
+            }
+
             return;
         }
 
         // Asked before the read: that one can end the body, and take its sink away.
-        bool paced = _sinks.ContainsKey(item.StreamId);
+        bool paced = _sinks.ContainsKey(item.StreamId) || _held.ContainsKey(item.StreamId);
+        _credited = !paced || _pacedThisPass.Contains(item.StreamId);
         long readResult;
+        _bodyBytes = 0;
         ReadOnlySpan<byte> payload = item.AsSpan();   // covers arena-backed and pooled items alike
         fixed (byte* payloadPointer = payload)
         {
@@ -76,9 +92,22 @@ public sealed partial class Nghttp3Connection
 
         // Paced stream: readResult is nghttp3's creditable share of these bytes (framing/QPACK overhead,
         // excluding DATA payload - that credits as the handler consumes it from the sink).
-        if (readResult > 0 && paced)
+        if (readResult > 0 && !_credited)
         {
-            _quicConnection.ConsumeStreamData(item.StreamId, readResult);
+            CreditBody(item.StreamId, readResult);
+        }
+
+        // Neither read nor handed over: it came behind a field section that waits for the peer's QPACK encoder stream, and
+        // nghttp3 holds all of it. Paced from here on, that is a window of it at most.
+        long heldBack = payload.Length - readResult - _bodyBytes;
+        if (heldBack > 0)
+        {
+            (long held, long credited) = _held.GetValueOrDefault(item.StreamId);
+            _held[item.StreamId] = (held + heldBack, credited + (_credited ? heldBack : 0));
+            if (!paced)
+            {
+                Pace(item.StreamId);
+            }
         }
     }
 }

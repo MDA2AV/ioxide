@@ -72,11 +72,14 @@ internal static class Program
         QuicUnansweredStreamTests.Register(runner);
         QuicDeferredFaultTests.Register(runner);
         QuicStreamAllowanceTests.Register(runner);
+        QuicStreamsInUseTests.Register(runner);
+        H3UnansweredTests.Register(runner);
         QuicSendStreamTests.Register(runner);
         QuicTimerTests.Register(runner);
         QuicSniHostileTests.Register(runner);
         QuicTransportParameterTests.Register(runner);
         QuicDemuxRoutingTests.Register(runner);
+        QuicRetryTests.Register(runner);
         QuicMigrationTests.Register(runner);
         QuicFleetJoinTests.Register(runner);
         QuicClientCertTimingTests.Register(runner);
@@ -84,6 +87,9 @@ internal static class Program
         H3StopSendingTests.Register(runner);
         H3HeldChunkTests.Register(runner);
         H3ErrorCodeTests.Register(runner);
+        H3FieldSectionTests.Register(runner);
+        H3FieldValidityTests.Register(runner);
+        H3CutShortTests.Register(runner);
         Nghttp3ManyFieldsTests.Register(runner);
         H3CriticalStreamTests.Register(runner);
         H3AlpnTests.Register(runner);
@@ -96,6 +102,7 @@ internal static class Program
         Http3EarlyAnswerTests.Register(runner);
         QuicStreamingCreditTests.Register(runner);
         H3CreditTests.Register(runner);
+        Nghttp3HeldBackTests.Register(runner);
         Http3BodyTests.Register(runner);
         Http3RequestReuseTests.Register(runner);
         H3BodyModeTests.Register(runner);
